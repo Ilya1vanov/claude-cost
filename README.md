@@ -50,6 +50,7 @@ The dashboard's **Explore** page (`/explore`, CSV at `/explore.csv`) filters spe
 
 ```
 claude-cost today      # today's spend
+claude-cost skills [--period last7|week|month] [--top N] [--json]  # spend by skill: cost, share, invocations, average per invocation
 claude-cost serve      # dashboard on http://127.0.0.1:8765/; reuses an open Chrome tab (macOS), else opens one
 claude-cost serve --browser=none  # same, without opening a browser (or BROWSER=none)
 claude-cost --version  # installed version
