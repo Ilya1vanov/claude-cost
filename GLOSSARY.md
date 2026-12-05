@@ -5,8 +5,8 @@ Measures what Claude Code usage costs, from local transcripts, to find the parts
 ## Sources
 
 **Data root**:
-A Claude config folder whose transcripts are read, such as `~/.claude`, plus the optional Desktop session store that links sessions to each other.
-_Avoid_: claude folder, profile
+A Claude config folder whose transcripts are read, such as `~/.claude`, plus the optional Desktop session store that links sessions to each other; it has a name the user can edit and shows the account it is signed in with. Several can be read side by side, for the same account or different ones.
+_Avoid_: environment, claude folder, profile
 
 **Project**:
 The working directory Claude Code groups a session's transcripts under; a worktree is a project of its own.
