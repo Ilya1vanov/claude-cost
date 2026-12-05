@@ -303,7 +303,7 @@ def test_the_bare_context_is_loaded_only_when_a_wide_subagent_needs_it(root, ser
     from claude_cost import cache
     calls = []
     real = cache.bare_subagent_context
-    monkeypatch.setattr(cache, "bare_subagent_context", lambda conn: (calls.append(1), real(conn))[1])
+    monkeypatch.setattr(cache, "bare_subagent_context", lambda *a: (calls.append(1), real(*a))[1])
     root.write_transcript("p", "s1", [req("main", "2026-10-30T10:00:00Z", input=1_000)])
     service_for(root).findings()
     assert calls == []

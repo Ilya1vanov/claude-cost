@@ -86,8 +86,10 @@ def format_findings(findings) -> str:
     return "\n".join(lines)
 
 
-def cmd_drains(config: Config, now: datetime, out, err, since: str | None) -> int:
-    svc = _service(config, now, err)
+def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
+               selected: Sequence[DataRootInfo] | None = None) -> int:
+    svc = _service(config, now, err, selected)
+    _print_roots_line(config, selected if selected is not None else config.roots, out)
     print(format_findings(svc.findings(parse_since(since, svc.today(now)) if since else None)), file=out)
     return 0
 
@@ -114,8 +116,10 @@ def format_compact(analysis) -> str:
     return "\n".join(lines)
 
 
-def cmd_compact(config: Config, now: datetime, out, err) -> int:
-    print(format_compact(_service(config, now, err).compact_thresholds()), file=out)
+def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None) -> int:
+    svc = _service(config, now, err, selected)
+    _print_roots_line(config, selected if selected is not None else config.roots, out)
+    print(format_compact(svc.compact_thresholds()), file=out)
     return 0
 
 
@@ -687,7 +691,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         .add_argument("--root", action="append", default=[], help=root_help)
     p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
-    sub.add_parser("compact", help="show the learned Compact threshold per model")
+    p_drains.add_argument("--root", action="append", default=[], help=root_help)
+    sub.add_parser("compact", help="show the learned Compact threshold per model") \
+        .add_argument("--root", action="append", default=[], help=root_help)
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
     p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
     p_ingest.add_argument("--root", action="append", default=[], help="read only this Data root, by name or "
@@ -803,23 +809,23 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         except RootError as e:
             print(f"claude-cost: {e}", file=err)
             return 1
-    if args.command in ("today", "week"):
+    if args.command in ("today", "week", "drains", "compact"):
         try:
             selected = select_roots(config.roots, args.root, config_mod._home(env))
         except RootError as e:
             print(f"claude-cost: {e}", file=err)
             return 2
+        if args.command == "compact":
+            return cmd_compact(config, now_fn(), out, err, selected)
+        if args.command == "drains":
+            try:
+                return cmd_drains(config, now_fn(), out, err, args.since, selected)
+            except ConfigError as e:
+                print(f"claude-cost: {e}", file=err)
+                return 2
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected)
-    if args.command == "compact":
-        return cmd_compact(config, now_fn(), out, err)
     if args.command == "prices":
         return cmd_prices(config, now_fn(), out, err)
-    if args.command == "drains":
-        try:
-            return cmd_drains(config, now_fn(), out, err, args.since)
-        except ConfigError as e:
-            print(f"claude-cost: {e}", file=err)
-            return 2
     if args.command == "spotlight":
         try:
             return cmd_spotlight(args, config, now_fn(), out, err)
