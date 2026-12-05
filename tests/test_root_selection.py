@@ -75,35 +75,36 @@ def env2(two, configure):
 
 
 def test_today_without_root_counts_both_and_names_the_roots(env2):
-    code, out, _ = run(["today"], env2)
+    code, out, err = run(["today"], env2)
     assert code == 0
-    assert out.splitlines()[0] == "Data roots: home, work"
+    assert "Data roots: home, work" in err.splitlines() and "Data roots" not in out
+    assert out.startswith("Today (")
     assert "$80.00 across 4 requests" in out
 
 
 def test_root_matches_a_name_and_can_be_repeated(env2):
-    _, out, _ = run(["today", "--root", "work"], env2)
-    assert out.splitlines()[0] == "Data roots: work"
+    _, out, err = run(["today", "--root", "work"], env2)
+    assert "Data roots: work" in err.splitlines() and "Data roots" not in out
     assert "$60.00 across 3 requests" in out
-    _, out, _ = run(["today", "--root", "home", "--root", "work"], env2)
-    assert out.splitlines()[0] == "Data roots: home, work"
+    _, out, err = run(["today", "--root", "home", "--root", "work"], env2)
+    assert "Data roots: home, work" in err.splitlines() and "Data roots" not in out
     assert "across 4 requests" in out
 
 
 def test_root_matches_a_path_before_a_name_with_tilde_expanded(env2, two, tmp_path):
     one, two_ = two
-    _, out, _ = run(["today", "--root", str(one.path)], env2)
-    assert out.splitlines()[0] == "Data roots: home"
+    _, out, err = run(["today", "--root", str(one.path)], env2)
+    assert "Data roots: home" in err.splitlines() and "Data roots" not in out
     (tmp_path / "home" / "tilde").mkdir()  # HOME is tmp_path/home in tests
     write_config(env2, f'data_roots = [{{ path = "{tmp_path}/home/tilde", name = "x" }}, '
                        f'{{ path = "{two_.path}", name = "~/tilde" }}]')
-    _, out, _ = run(["today", "--root", "~/tilde"], env2)
-    assert out.splitlines()[0] == "Data roots: x"
+    _, out, err = run(["today", "--root", "~/tilde"], env2)
+    assert "Data roots: x" in err.splitlines() and "Data roots" not in out
 
 
 def test_week_takes_root_too(env2):
-    _, out, _ = run(["week", "--root", "home"], env2)
-    assert out.splitlines()[0] == "Data roots: home"
+    _, out, err = run(["week", "--root", "home"], env2)
+    assert "Data roots: home" in err.splitlines() and "Data roots" not in out
     assert "Cost: $20.00 vs" in out
 
 
@@ -119,5 +120,5 @@ def test_a_single_configured_root_prints_no_header_and_accepts_its_name(env2, tw
     _, out, _ = run(["today"], env)
     assert "Data roots:" not in out
     assert out.startswith("Today (2026-10-30): $20.00 across 1 requests")
-    _, out, _ = run(["week", "--root", one.path.name], env)
-    assert "Data roots:" not in out
+    _, out, err = run(["week", "--root", one.path.name], env)
+    assert "Data roots:" not in out + err

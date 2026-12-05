@@ -156,17 +156,18 @@ def env2(pair, configure):
 
 
 def test_compact_takes_root_and_names_the_selection(env2):
-    _, both, _ = run(["compact"], env2)
-    _, home, _ = run(["compact", "--root", "home"], env2)
-    _, work, _ = run(["compact", "--root", "work"], env2)
-    assert both.splitlines()[0] == "Data roots: home, work"
-    assert home.splitlines()[0] == "Data roots: home" and work.splitlines()[0] == "Data roots: work"
+    _, both, e_both = run(["compact"], env2)
+    _, home, e_home = run(["compact", "--root", "home"], env2)
+    _, work, e_work = run(["compact", "--root", "work"], env2)
+    assert "Data roots: home, work" in e_both.splitlines()
+    assert "Data roots: home" in e_home.splitlines() and "Data roots: work" in e_work.splitlines()
+    assert "Data roots" not in both + home + work
     assert home.splitlines()[1:] != work.splitlines()[1:]
 
 
 def test_drains_takes_root_and_names_the_selection(env2):
-    _, out, _ = run(["drains", "--root", "work"], env2)
-    assert out.splitlines()[0] == "Data roots: work"
+    _, out, err = run(["drains", "--root", "work"], env2)
+    assert "Data roots: work" in err.splitlines() and "Data roots" not in out
     assert "Drains:" in out
     code, _, err = run(["drains", "--root", "nope"], env2)
     assert code == 2 and "unknown Data root 'nope'" in err

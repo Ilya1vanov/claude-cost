@@ -90,7 +90,7 @@ def format_findings(findings) -> str:
 def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
                selected: Sequence[DataRootInfo] | None = None) -> int:
     svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected if selected is not None else config.roots, out)
+    _print_roots_line(config, selected if selected is not None else config.roots, err)
     print(format_findings(svc.findings(parse_since(since, svc.today(now)) if since else None)), file=out)
     return 0
 
@@ -119,7 +119,7 @@ def format_compact(analysis) -> str:
 
 def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None) -> int:
     svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected if selected is not None else config.roots, out)
+    _print_roots_line(config, selected if selected is not None else config.roots, err)
     print(format_compact(svc.compact_thresholds()), file=out)
     return 0
 
@@ -156,15 +156,16 @@ def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: li
     return 0
 
 
-def _print_roots_line(config: Config, selected: Sequence[DataRootInfo], out) -> None:
+def _print_roots_line(config: Config, selected: Sequence[DataRootInfo], err) -> None:
+    """The `Data roots:` line goes to stderr, so stdout's first line is unchanged for scripts."""
     line = data_roots_line(config.roots, selected)
     if line:
-        print(line, file=out)
+        print(line, file=err)
 
 
 def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
     svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected, out)
+    _print_roots_line(config, selected, err)
     day = svc.today(now)
     spend = svc.daily_spend(day, day)[0]
     print(f"Today ({day.isoformat()}): ${spend.cost:.2f} across {spend.requests} requests", file=out)
@@ -190,7 +191,7 @@ def format_week(c: PeriodComparison) -> str:
 
 def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
     service = _service(config, now, err, selected)
-    _print_roots_line(config, selected, out)
+    _print_roots_line(config, selected, err)
     print(format_week(service.period_comparison("week", now, top_n=config.top_n)), file=out)
     return 0
 
@@ -294,7 +295,7 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
     action = args.spotlight_action
     if action in ("list", "show", "suggestions", "search") and not args.json \
             and not (action == "list" and args.dismissed):  # Dismissed keys are not per root
-        _print_roots_line(config, selected, out)
+        _print_roots_line(config, selected, err)
     if action == "list" and args.dismissed:
         rows = svc.dismissed_key_rows()
         if args.json:

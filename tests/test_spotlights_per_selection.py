@@ -111,7 +111,7 @@ def test_cli_prints_data_roots_line_in_text_not_in_json(two, configure):
     env = cenv(two, configure)
     name_a = two[0].path.name
     for argv in (["list"], ["show", "PROJ-1"], ["suggestions"], ["search", "1"]):
-        _, out, _ = run([*argv, "--root", name_a], env)
-        assert out.splitlines()[0] == f"Data roots: {name_a}", argv
+        _, out, err = run([*argv, "--root", name_a], env)
+        assert f"Data roots: {name_a}" in err.splitlines() and "Data roots" not in out, argv
         _, out, _ = run([*argv, "--root", name_a, "--json"], env)
         json.loads(out)  # pure JSON: no Data roots line
