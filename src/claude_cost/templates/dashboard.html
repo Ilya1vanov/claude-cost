@@ -151,7 +151,7 @@
   <div class="grid grid-2">
     <section class="card">
       <h2>Cost components</h2>
-      <div class="table-wrap"><table>
+      <div class="table-wrap"><table class="wrap-head">
         <tr><th>Component</th><th class="num">This period</th><th class="num">Baseline</th>
           <th class="num">per Turn (this) {{ ui.info("per turn") }}</th><th class="num">per Turn (baseline)</th></tr>
         {% for x in c.components %}<tr><td>{{ ui.component(x.name) }} {{ ui.info(x.name) }}</td><td class="num">${{ "%.2f"|format(x.current) }}</td>

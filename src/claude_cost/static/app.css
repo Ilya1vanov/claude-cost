@@ -221,6 +221,8 @@ th {
   color: var(--muted); font-size: 12px; font-weight: 500; text-transform: uppercase;
   letter-spacing: 0.04em; white-space: nowrap; border-bottom-color: var(--border);
 }
+/* Five numeric columns do not fit a half-width card with nowrap headers */
+table.wrap-head th { white-space: normal; }
 tr:last-child td { border-bottom: none; }
 tr:hover td { background: var(--surface-2); }
 tr.row-link { cursor: pointer; }
