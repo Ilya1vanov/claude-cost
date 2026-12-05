@@ -37,6 +37,11 @@ def _entries(config: Config, home: Path) -> list:
     return list(raw) if raw else [str(home / ".claude")]
 
 
+def read_failed(root: DataRootInfo, error: Exception, retry: str) -> RootError:
+    """The refusal for a root that was added to the config but could not be read: the root stays."""
+    return RootError(f"Data root {root.name} added, but reading it failed: {str(error) or type(error).__name__}; {retry}")
+
+
 def _index(entries: list, path: Path) -> int:
     """Where the entry for the root at `path` sits among the `data_roots` entries."""
     for i, e in enumerate(entries):
@@ -167,7 +172,10 @@ class RootManager:
             root = add_root(self.config, self.home, path, (name or "").strip() or None,
                             (desktop_store or "").strip() or None)
             self._reload()  # the new root's Desktop store is read from the config as written
-            self.ingest(self.config, [root.path])
+            try:
+                self.ingest(self.config, [root.path])
+            except (sqlite3.Error, OSError, store.StoreError) as e:  # the root stays configured
+                raise read_failed(root, e, "press Refresh to retry") from e
             return root
 
     def rename(self, root: str, name: str) -> DataRootInfo:

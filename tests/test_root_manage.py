@@ -304,3 +304,17 @@ def test_remove_recounts_the_web_searches_of_a_request_another_root_holds(tmp_pa
     assert searches() == [2, 2]  # the fee is counted across every copy
     ok(["root", "remove", "a"], env)
     assert searches() == [0]  # the search calls went with the root that read them
+
+
+def test_cli_add_keeps_the_root_when_reading_it_fails(two, monkeypatch):
+    a, b, env = two
+    ok(["ingest"], env)
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+    monkeypatch.setattr(cli, "_ingest", boom)
+    code, out, err = run(["root", "add", str(b.path)], env)
+    assert code == 1 and "added, but reading it failed: disk full" in err[0] and "ingest" in err[0]
+    monkeypatch.undo()
+    assert names(env) == ["a", "b"]
+    assert stored(env) == 2  # `ingest` retries it

@@ -169,3 +169,17 @@ def test_rename_follows_a_config_changed_behind_its_back(stale):
     manager, env = stale
     assert manager.rename("c", "side").name == "side"
     assert names(env) == ["b", "side"]
+
+
+def test_a_failed_read_after_add_keeps_the_root_and_says_so(made):
+    client, a, b, env = made
+
+    def broken(config, roots):
+        raise OSError("disk full")
+    manager = next(c.cell_contents for c in client.application.view_functions["add_root"].__closure__
+                   if isinstance(c.cell_contents, RootManager))
+    manager.ingest = broken
+    code, body = post(client, "/roots/add", path=str(b.path), name="side")
+    assert code == 400
+    assert "added, but reading it failed: disk full" in body["error"] and "Refresh" in body["error"]
+    assert names(env) == ["a", "side"]  # kept, so a retry is a Refresh, not "already a Data root"

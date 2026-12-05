@@ -636,7 +636,10 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
         root = root_ops.add_root(config, home, args.path, args.name, args.desktop_store)
         new = load_config(env)  # the config as written, to ingest the new root with its Desktop store
         print(f"Added Data root {root.name} ({root.path}); reading it now", file=out)
-        _ingest(new, now, err, roots=[root.path])
+        try:
+            _ingest(new, now, err, roots=[root.path])
+        except (sqlite3.Error, OSError, store.StoreError) as e:  # the root stays configured
+            raise root_ops.read_failed(root, e, "run `claude-cost ingest` to retry") from e
         return 0
     if args.root_action == "rename":
         root = root_ops.rename_root(config, home, args.root, args.new_name)
