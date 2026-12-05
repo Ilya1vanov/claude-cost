@@ -8,8 +8,13 @@ about what you will notice as a user. Skip internal details. The release step ad
 the version it tags; the release check fails when the tag has no entry.
 -->
 
-## Unreleased
+## v0.5.0 - 2026-12-06
 
+See skills, agents and MCP servers side by side.
+
+- The Dashboard's Top skills card is now Top extensions: your 10 costliest skills, agents and MCP servers, each with a kind badge. One request can count toward a skill, an agent and an MCP server, so rows can add up to more than total spend. Pages are now up to 1450px wide.
+- Explore can group and filter by Extension, with Skills, Agents and MCP servers toggles. The Skill and Subagent type groupings are unchanged.
+- The first start after upgrading re-reads all your transcripts once, which takes a few minutes.
 - New `claude-cost extensions` command ranks skills, agents and MCP servers together by cost, with `--kind skill,agent,mcp`, `--period`, `--top N` and `--json`. An agent is a Subagent type such as `code-reviewer` or Explore; its cost is its Subagents' requests and its invocations are their runs. An MCP server's cost is an estimate from the size of its tool results; see the README's Limitations.
 
 ### Deprecated
