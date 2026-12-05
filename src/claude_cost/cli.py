@@ -25,7 +25,8 @@ from . import releases as releases_mod
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
-from .query import DEFAULT_PERIOD_MODE, PERIOD_MODES, PeriodComparison, QueryService, resolve_periods
+from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodComparison, QueryService,
+                    resolve_periods)
 from .spotlights import SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
@@ -174,22 +175,31 @@ def cmd_week(config: Config, now: datetime, out, err) -> int:
     return 0
 
 
-def cmd_skills(config: Config, now: datetime, out, err, period: str, top: int | None,
-               as_json: bool) -> int:
+def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: int | None,
+                   as_json: bool, kinds: tuple[str, ...]) -> int:
     svc = _service(config, now, err)
     current, _, _ = resolve_periods(period, svc.today(now))
-    rows = svc.top_skills(current, top)
+    rows = svc.top_extensions(current, kinds, top)
     if as_json:
         print(json.dumps([dataclasses.asdict(r) for r in rows], indent=2), file=out)
         return 0
     avg = lambda r: "—" if r.avg_per_invocation is None else f"${r.avg_per_invocation:.2f}"
-    width = max([len("skill")] + [len(r.skill) for r in rows])
-    print(f"{'skill':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  {'invocations':>11}  "
-          f"{'avg/invocation':>14}", file=out)
+    width = max([len("name")] + [len(r.name) for r in rows])
+    print(f"{'kind':<5}  {'name':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  "
+          f"{'invocations':>11}  {'avg/invocation':>14}", file=out)
     for r in rows:
-        print(f"{r.skill:<{width}}  {'$%.2f' % r.cost:>10}  {r.requests:>8}  {r.share:>6.1%}  "
-              f"{r.invocations:>11}  {avg(r):>14}", file=out)
+        print(f"{r.kind:<5}  {r.name:<{width}}  {'$%.2f' % r.cost:>10}  {r.requests:>8}  "
+              f"{r.share:>6.1%}  {r.invocations:>11}  {avg(r):>14}", file=out)
     return 0
+
+
+def _kinds(value: str) -> tuple[str, ...]:
+    kinds = tuple(dict.fromkeys(k.strip() for k in value.split(",")))
+    bad = [k for k in kinds if k not in EXTENSION_KINDS]
+    if bad:
+        raise argparse.ArgumentTypeError(
+            f"unknown kind {bad[0]!r}; choose from {', '.join(EXTENSION_KINDS)}")
+    return kinds
 
 
 def cmd_prices(config: Config, now: datetime, out, err) -> int:
@@ -662,11 +672,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     sub.add_parser("compact", help="show the learned Compact threshold per model")
-    p_skills = sub.add_parser("skills", help="spend by Skill: cost, share, invocations and average per invocation")
-    p_skills.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
-                          help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
-    p_skills.add_argument("--top", type=_positive_int, metavar="N", help="only the N costliest skills")
-    p_skills.add_argument("--json", action="store_true")
+    p_ext = sub.add_parser("extensions", help="spend by Extension (skills and agents): cost, share, "
+                                              "invocations and average per invocation")
+    p_skills = sub.add_parser("skills", help="deprecated: use `extensions --kind skill`")
+    for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
+        p_cmd.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
+                           help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
+        p_cmd.add_argument("--top", type=_positive_int, metavar="N", help=f"only the N costliest {noun}")
+        p_cmd.add_argument("--json", action="store_true")
+    p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS",
+                       help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
     p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
     p_ingest.add_argument("--rebuild", action="store_true",
@@ -767,8 +782,12 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_week(config, now_fn(), out, err)
     if args.command == "compact":
         return cmd_compact(config, now_fn(), out, err)
+    if args.command == "extensions":
+        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind)
     if args.command == "skills":
-        return cmd_skills(config, now_fn(), out, err, args.period, args.top, args.json)
+        print("`claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. "
+              "It will be removed in the next major release.", file=err)
+        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",))
     if args.command == "prices":
         return cmd_prices(config, now_fn(), out, err)
     if args.command == "drains":

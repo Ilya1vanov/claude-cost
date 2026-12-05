@@ -434,6 +434,22 @@ class SkillSpend:
 
 
 @dataclass(frozen=True)
+class ExtensionSpend:
+    """One Extension's row of the top-extensions query (the Dashboard card, Explore,
+    `claude-cost extensions`)."""
+    kind: str  # "skill" or "agent"
+    name: str
+    cost: float
+    requests: int
+    share: float  # cost / the Period's total spend
+    invocations: int
+    avg_per_invocation: float | None  # None when there were no invocations
+
+
+EXTENSION_KINDS = ("skill", "agent")
+
+
+@dataclass(frozen=True)
 class PeriodComparison:
     mode: str
     current: Period
@@ -1113,6 +1129,53 @@ class QueryService:
         return tuple(SkillSpend(s, c, n, c / total if total else 0.0, runs.get(s, 0),
                                 explore.avg_per_invocation(c, runs.get(s, 0)))
                      for s, c, n in spend[:limit])
+
+    def _top_agents(self, p: Period) -> list[tuple[str, float, int, int]]:
+        """(Subagent type, cost, requests, runs) of the named, plugin and built-in Subagent types
+        with requests in the Period, costliest first. A run is one Subagent transcript, counted in
+        the Period of its first request; `fork` and unknown types are left out."""
+        lo, hi = self._bounds(p)
+        types = (
+            "SELECT f.file_stem AS stem, sf.agent_id AS agent_id, MAX(sf.agent_type) AS agent_type "
+            "FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path "
+            "GROUP BY f.file_stem, sf.agent_id "
+            "HAVING MAX(sf.agent_type) IS NOT NULL AND MAX(sf.agent_type) != 'fork' "
+            "AND MAX(sf.is_fork) = 0")
+        rows = self._conn.execute(
+            f"SELECT t.agent_type AS agent, SUM({COST_SQL}) AS cost, COUNT(*) AS n "
+            "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+            f"JOIN ({types}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? GROUP BY t.agent_type", (lo, hi)).fetchall()
+        runs = {r["agent"]: r["n"] for r in self._conn.execute(
+            "SELECT agent_type AS agent, COUNT(*) AS n FROM ("
+            "SELECT t.agent_type AS agent_type, MIN(r.ts_epoch) AS first_ts "
+            "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+            f"JOIN ({types}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
+            "GROUP BY t.stem, t.agent_id, t.agent_type) "
+            "WHERE first_ts >= ? AND first_ts < ? GROUP BY agent_type", (lo, hi))}
+        names = {r["agent"] for r in rows} | runs.keys()
+        spend = {r["agent"]: (r["cost"], r["n"]) for r in rows}
+        return [(a, *spend.get(a, (0.0, 0)), runs.get(a, 0)) for a in names]
+
+    def top_extensions(self, p: Period, kinds: tuple[str, ...] = EXTENSION_KINDS,
+                       limit: int | None = None) -> tuple[ExtensionSpend, ...]:
+        """The Extensions of `kinds` ranked by cost in the Period, costliest first; "(none)" is left
+        out and an Extension invoked without cost ranks last. A skill's row is its `top_skills`
+        row; an agent's cost is its Subagents' requests and its invocations are their runs.
+        `limit` keeps the first N."""
+        total = self._conn.execute(
+            f"SELECT COALESCE(SUM({COST_SQL}), 0) FROM requests r "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ?", tuple(self._bounds(p))).fetchone()[0]
+        found = []
+        if "skill" in kinds:
+            found += [("skill", s.skill, s.cost, s.requests, s.invocations)
+                      for s in self.top_skills(p)]
+        if "agent" in kinds:
+            found += [("agent", a, c, n, runs) for a, c, n, runs in self._top_agents(p)]
+        found.sort(key=lambda e: (e[3] == 0, -e[2], e[0], e[1]))
+        return tuple(ExtensionSpend(k, name, c, n, c / total if total else 0.0, runs,
+                                    explore.avg_per_invocation(c, runs))
+                     for k, name, c, n, runs in found[:limit])
 
     def _top_sessions(self, p: Period, n: int) -> tuple[RankedSpend, ...]:
         """Top sessions with label, Subagent count/cost and Side session/Fork counts.

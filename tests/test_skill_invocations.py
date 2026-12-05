@@ -179,9 +179,9 @@ def test_skills_prints_a_table_sorted_by_cost_with_a_dash_for_no_average(cenv):
     code, out, _ = _run(["--period", "week"], cenv)
     lines = out.splitlines()
     assert code == 0
-    assert lines[0].split() == ["skill", "cost", "requests", "share", "invocations", "avg/invocation"]
-    assert lines[1].split() == ["big", "$80.00", "2", "66.7%", "1", "$80.00"]
-    assert lines[2].split() == ["idle", "$20.00", "1", "16.7%", "0", "—"]
+    assert lines[0].split() == ["kind", "name", "cost", "requests", "share", "invocations", "avg/invocation"]
+    assert lines[1].split() == ["skill", "big", "$80.00", "2", "66.7%", "1", "$80.00"]
+    assert lines[2].split() == ["skill", "idle", "$20.00", "1", "16.7%", "0", "—"]
     assert len(lines) == 3  # "(no skill)" left out
 
 
@@ -200,7 +200,7 @@ def test_skills_json_has_every_field(cenv):
     code, out, _ = _run(["--period", "week", "--json"], cenv)
     assert code == 0
     rows = json.loads(out)
-    assert rows[0] == {"skill": "big", "cost": pytest.approx(80), "requests": 2,
+    assert rows[0] == {"kind": "skill", "name": "big", "cost": pytest.approx(80), "requests": 2,
                        "share": pytest.approx(2 / 3), "invocations": 1,
                        "avg_per_invocation": pytest.approx(80)}
     assert rows[1]["avg_per_invocation"] is None
