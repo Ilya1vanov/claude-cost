@@ -919,11 +919,9 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
             cache.store_missing_baselines(conn)
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('last_ingest_epoch', ?)",
                      (str(now.timestamp()),))
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('explore_dims', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('turns', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('subagent_compactions_v2', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('advisor_calls', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('web_searches', '1')")
+        if set(root_order or roots) <= set(roots):  # a partial ingest leaves the other roots to rebuild
+            for marker in REBUILD_MARKERS:
+                conn.execute("INSERT OR REPLACE INTO meta VALUES (?, '1')", (marker,))
     reprice(conn, price_table)
     _store_compact(conn, price_table, compact_settings, changed or desktop_changed)
     spotlight_migration.run(conn)  # once, after the Sessions are grouped

@@ -68,7 +68,7 @@
     function post(url, data, onError, done) {
       fetch(url, { method: "POST", body: new URLSearchParams(data) }).then(function (r) {
         return r.json().then(function (j) { return [r.ok, j]; });
-      }).then(function (res) { if (res[0]) done(res[1].name); else onError(res[1].error); },
+      }).then(function (res) { if (res[0]) done(res[1].name, res[1].warning); else onError(res[1].error); },
               function () { onError("The dashboard did not answer."); });
     }
     function showAdd(on) {
@@ -118,7 +118,10 @@
     if (form) form.addEventListener("submit", function (e) {
       e.preventDefault();
       post("/roots/add", new FormData(form), function (m) { setError(form.querySelector("[data-root-error]"), m); },
-        function (name) { go([name], false); }); // the new root is selected
+        function (name, warning) { // the new root is selected; a failed first read is shown first
+          if (warning) alert(warning);
+          go([name], false);
+        });
     });
     host.addEventListener("click", function (e) {
       var only = e.target.closest("[data-root-only]");

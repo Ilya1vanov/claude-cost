@@ -347,10 +347,18 @@ def set_value(config_path: Path, name: str, text: str) -> str:
 def _toml(value: Any) -> str:
     """A TOML value: JSON text for scalars and arrays, inline tables for dicts."""
     if isinstance(value, dict):
-        return "{ " + ", ".join(f"{json.dumps(k)} = {_toml(v)}" for k, v in value.items()) + " }"
+        return "{ " + ", ".join(f"{_toml_string(k)} = {_toml(v)}" for k, v in value.items()) + " }"
     if isinstance(value, list):
         return "[" + ", ".join(_toml(v) for v in value) + "]"
+    if isinstance(value, str):
+        return _toml_string(value)
     return json.dumps(value)
+
+
+def _toml_string(text: str) -> str:
+    """A TOML basic string: JSON escapes, but non-ASCII text as is (TOML rejects JSON's surrogate
+    pairs for characters beyond the BMP) and DEL escaped (TOML forbids it raw)."""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def write_value(config_path: Path, name: str, value: Any) -> str:

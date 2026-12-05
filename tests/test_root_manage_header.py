@@ -180,6 +180,6 @@ def test_a_failed_read_after_add_keeps_the_root_and_says_so(made):
                    if isinstance(c.cell_contents, RootManager))
     manager.ingest = broken
     code, body = post(client, "/roots/add", path=str(b.path), name="side")
-    assert code == 400
-    assert "added, but reading it failed: disk full" in body["error"] and "Refresh" in body["error"]
+    assert code == 200 and body["name"] == "side"
+    assert "added, but reading it failed: disk full" in body["warning"] and "Refresh" in body["warning"]
     assert names(env) == ["a", "side"]  # kept, so a retry is a Refresh, not "already a Data root"

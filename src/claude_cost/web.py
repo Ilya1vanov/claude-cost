@@ -22,6 +22,7 @@ from .query import COMPARISON_MODES, CUSTOM_MODE, PERIOD_MODES, Period, QuerySer
 from .releases import Release
 from .root_ops import RootManager
 from .roots import DataRootInfo, RootError
+from .store import StoreError
 from .spotlights import SpotlightError
 from .tooltips import TOOLTIPS
 
@@ -202,13 +203,16 @@ def create_app(service_factory: Callable[..., QueryService],
         return g.project_names.get(key, key)
 
     if manage_roots is not None:
-        def root_change(action: Callable[[], DataRootInfo]):
-            """Run a root change; the answer is JSON for the header panel: the root's name, or an error to show inline."""
+        def root_change(action: Callable[[], DataRootInfo | tuple[DataRootInfo, str | None]]):
+            """Run a root change; the answer is JSON for the header panel: the root's name (with a
+            `warning` when the change was made but something after it failed), or an error to show inline."""
             try:
-                return jsonify(name=action().name)
+                done = action()
+                root, warning = done if isinstance(done, tuple) else (done, None)
+                return jsonify(name=root.name, **({"warning": warning} if warning else {}))
             except RootError as e:
                 return jsonify(error=str(e)), 400
-            except (ConfigError, OSError, sqlite3.Error) as e:  # the panel shows the real message
+            except (ConfigError, OSError, sqlite3.Error, StoreError) as e:  # the panel shows the real message
                 return jsonify(error=str(e) or type(e).__name__), 500
 
         @app.post("/roots/add")

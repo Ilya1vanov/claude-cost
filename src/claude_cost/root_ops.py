@@ -42,10 +42,15 @@ def read_failed(root: DataRootInfo, error: Exception, retry: str) -> RootError:
     return RootError(f"Data root {root.name} added, but reading it failed: {str(error) or type(error).__name__}; {retry}")
 
 
+def _abs(text: str) -> Path:
+    """A config entry path as `add_root` and `match_root` store and compare it."""
+    return Path(os.path.abspath(Path(text).expanduser()))
+
+
 def _index(entries: list, path: Path) -> int:
     """Where the entry for the root at `path` sits among the `data_roots` entries."""
     for i, e in enumerate(entries):
-        if Path((e["path"] if isinstance(e, dict) else e)).expanduser() == path:
+        if _abs(e["path"] if isinstance(e, dict) else e) == path:
             return i
     raise RootError(f"{path} is no longer in the config file; reload and try again")
 
@@ -133,10 +138,15 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
                 conn.execute(f"DELETE FROM {t} WHERE path = ?", (p,))
         kept = {m for m in set(mids) if conn.execute(
             "SELECT 1 FROM request_copies WHERE message_id = ?", (m,)).fetchone()}  # held by another root
-        for m in set(mids) - kept:  # the Request and its Advisor calls ("<id>#advisor-<n>")
-            like = m.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "#advisor-%"
-            for t in ("requests", *_REQUEST_TABLES):
-                conn.execute(f"DELETE FROM {t} WHERE message_id = ? OR message_id LIKE ? ESCAPE '\\'", (m, like))
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS _gone (message_id TEXT PRIMARY KEY)")
+        conn.execute("DELETE FROM _gone")
+        for m in set(mids) - kept:  # the Request and its Advisor calls ("<id>#advisor-<n>"), by index range
+            conn.execute("INSERT OR IGNORE INTO _gone VALUES (?)", (m,))
+            conn.execute("INSERT OR IGNORE INTO _gone SELECT message_id FROM requests "
+                         "WHERE message_id >= ? AND message_id < ?", (m + "#advisor-", m + "#advisor."))
+        for t in ("requests", *_REQUEST_TABLES):
+            conn.execute(f"DELETE FROM {t} WHERE message_id IN (SELECT message_id FROM _gone)")
+        conn.execute("DROP TABLE _gone")
         ingest_mod._sync_web_searches(conn, kept)  # the removed root's search calls no longer count
         ingest_mod._recompute(conn, sorted(kept), table)  # the other root's copy owns it now
         gone = [s for s in stems if not conn.execute(
@@ -165,7 +175,8 @@ class RootManager:
     def _reload(self) -> None:
         self.config = config_mod.load_config(self.env)
 
-    def add(self, path: str, name: str | None, desktop_store: str | None) -> DataRootInfo:
+    def add(self, path: str, name: str | None, desktop_store: str | None) -> tuple[DataRootInfo, str | None]:
+        """The new root, and a warning when it was added but its first read failed."""
         with self.lock:
             self._reload()  # a terminal may have changed the file since the last call
             root = add_root(self.config, self.home, path, (name or "").strip() or None,
@@ -174,8 +185,8 @@ class RootManager:
             try:
                 self.ingest(self.config, [root.path])
             except (sqlite3.Error, OSError, store.StoreError) as e:  # the root stays configured
-                raise read_failed(root, e, "press Refresh to retry") from e
-            return root
+                return root, str(read_failed(root, e, "press Refresh to retry"))
+            return root, None
 
     def rename(self, root: str, name: str) -> DataRootInfo:
         with self.lock:

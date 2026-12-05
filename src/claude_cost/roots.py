@@ -69,7 +69,7 @@ def resolve_roots(entries: list[Any], home: Path) -> list[DataRootInfo]:
     for e in entries:
         table = e if isinstance(e, dict) else {"path": e}
         store = table.get("desktop_session_store")
-        parsed.append((Path(table["path"]).expanduser(), table.get("name"),
+        parsed.append((Path(os.path.abspath(Path(table["path"]).expanduser())), table.get("name"),
                        Path(store).expanduser() if store else None))
     taken: dict[str, Path] = {}
     for path, name, _ in parsed:

@@ -48,7 +48,9 @@ By hand: `uv tool uninstall claude-cost`. Your data is the claude-cost data fold
 
 ```
 claude-cost today      # today's spend
-claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week; with 2+ roots, stderr names them
+claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week, drains, compact and
+                                      # spotlight list/show/suggestions/search; with 2+ roots, a `Data roots:` line
+                                      # on stderr names the roots counted (stdout is unchanged)
 claude-cost serve      # dashboard on http://127.0.0.1:8765/; reuses an open Chrome tab (macOS), else opens one
 claude-cost serve --browser=none  # same, without opening a browser (or BROWSER=none)
 claude-cost --version  # installed version
