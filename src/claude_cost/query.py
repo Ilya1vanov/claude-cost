@@ -1446,7 +1446,8 @@ class QueryService:
         """
         _, defs, member = self._spotlight_state()
         rows = self._request_rows()
-        out = [self._summary(d, member[d.id].members, rows) for d in defs]
+        out = [self._summary(d, member[d.id].members, rows) for d in defs
+               if not self._scoped or member[d.id].members]  # no members in the selection: hidden
         return sorted(out, key=lambda s: (-s.total, s.name))
 
     def _session_aggregates(self, lo: float, hi: float) -> dict[str, _SessionAggregate]:

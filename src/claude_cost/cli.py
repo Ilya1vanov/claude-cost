@@ -280,10 +280,11 @@ def _print_session_search(found, as_json: bool, out) -> None:
         print(f"{c.session_id}  {_money(c.cost)}  {c.label}{kind}", file=out)
 
 
-def cmd_spotlight(args, config: Config, now: datetime, out, err) -> int:
+def cmd_spotlight(args, config: Config, now: datetime, out, err,
+                  selected: Sequence[DataRootInfo] | None = None) -> int:
     """`spotlight` group: each subcommand calls the QueryService operation the web uses, which
     validates names and Sessions and raises SpotlightError."""
-    svc = _service(config, now, err)  # ingest first, so new Sessions can be picked
+    svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
     action = args.spotlight_action
     if action == "list" and args.dismissed:
         rows = svc.dismissed_key_rows()
@@ -681,6 +682,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     parser.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     sub = parser.add_subparsers(dest="command", required=True)
     root_help = "count only this Data root, by name or path (repeatable; default: all)"
+
+    def add_root(p):
+        p.add_argument("--root", action="append", default=[], help=root_help)
     sub.add_parser("today", help="print today's spend").add_argument(
         "--root", action="append", default=[], help=root_help)
     sub.add_parser("week", help="print this calendar week's spend compared with the previous week") \
@@ -707,11 +711,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp = spot_sub.add_parser("list", help="every Spotlight with its total")
     sp.add_argument("--json", action="store_true")
     sp.add_argument("--dismissed", action="store_true", help="list Dismissed keys instead")
+    add_root(sp)
     for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
                              ("restore-key", "show a Dismissed key's Auto-spotlight again, with everything it had")):
         spot_sub.add_parser(action, help=helptext).add_argument("key")
     sp = spot_sub.add_parser("show", help="one Spotlight: included Spotlights and sessions")
     sp.add_argument("name")
+    add_root(sp)
     sp.add_argument("--json", action="store_true")
     sp = spot_sub.add_parser("rename", help="rename a Spotlight (any Spotlight, to a non-empty name)")
     sp.add_argument("name", help="id, key or unique name")
@@ -721,9 +727,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                              ("unlock", "unlock an Auto-spotlight: Key matches join automatically again")):
         spot_sub.add_parser(action, help=helptext).add_argument("name", help="id or key of an Auto-spotlight")
     sp = spot_sub.add_parser("suggestions", help="every pending Suggested session, grouped by key")
+    add_root(sp)
     sp.add_argument("--json", action="store_true")
     sp = spot_sub.add_parser("search", help="find sessions by key or text, ranked as the web picker does")
     sp.add_argument("text")
+    add_root(sp)
     sp.add_argument("--json", action="store_true")
     sp = spot_sub.add_parser("create", help="create a Spotlight")
     sp.add_argument("name")
@@ -822,7 +830,11 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             return 2
     if args.command == "spotlight":
         try:
-            return cmd_spotlight(args, config, now_fn(), out, err)
+            selected = select_roots(config.roots, getattr(args, "root", []), config_mod._home(env))
+            return cmd_spotlight(args, config, now_fn(), out, err, selected)
+        except RootError as e:
+            print(f"claude-cost: {e}", file=err)
+            return 2
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1
