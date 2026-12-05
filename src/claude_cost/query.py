@@ -1135,12 +1135,7 @@ class QueryService:
         with requests in the Period, costliest first. A run is one Subagent transcript, counted in
         the Period of its first request; `fork` and unknown types are left out."""
         lo, hi = self._bounds(p)
-        types = (
-            "SELECT f.file_stem AS stem, sf.agent_id AS agent_id, MAX(sf.agent_type) AS agent_type "
-            "FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path "
-            "GROUP BY f.file_stem, sf.agent_id "
-            "HAVING MAX(sf.agent_type) IS NOT NULL AND MAX(sf.agent_type) != 'fork' "
-            "AND MAX(sf.is_fork) = 0")
+        types = explore.AGENT_TYPES_SQL
         rows = self._conn.execute(
             f"SELECT t.agent_type AS agent, SUM({COST_SQL}) AS cost, COUNT(*) AS n "
             "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
@@ -1170,6 +1165,19 @@ class QueryService:
             "SELECT name, COUNT(*) AS n FROM tool_uses WHERE kind = 'mcp' "
             "AND ts_epoch >= ? AND ts_epoch < ? GROUP BY name", (lo, hi))}
         return [(s, *spend.get(s, (0.0, 0)), calls.get(s, 0)) for s in spend.keys() | calls.keys()]
+
+    def _agent_run_events(self, lo: float, hi: float) -> list[explore.SkillInvocation]:
+        """One `agent:<type>` invocation per Subagent run whose first request is in [lo, hi), carrying
+        that first request (Explore's `kind:name` value)."""
+        first: dict[tuple[str, str], tuple[str, float, str]] = {}
+        for r in self._conn.execute(
+                "SELECT t.stem, t.agent_id, t.agent_type, r.ts_epoch, r.message_id "
+                "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+                f"JOIN ({explore.AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
+                "ORDER BY r.ts_epoch, r.message_id"):
+            first.setdefault((r["stem"], r["agent_id"]), (r["agent_type"], r["ts_epoch"], r["message_id"]))
+        return [explore.SkillInvocation(f"agent:{agent}", mid, ts)
+                for agent, ts, mid in first.values() if lo <= ts < hi]
 
     def top_extensions(self, p: Period, kinds: tuple[str, ...] = EXTENSION_KINDS,
                        limit: int | None = None) -> tuple[ExtensionSpend, ...]:
@@ -2082,11 +2090,19 @@ class QueryService:
     def explore(self, spec: explore.ExploreSpec) -> explore.ExploreResult:
         """Cost and requests per value of `spec.group`, over the requests the filters keep."""
         events = None
-        if spec.group == "skill":
+        if spec.group in ("skill", "extension"):
             days = spec.date_range()
             lo, hi = ((day_start(days[0], self._tz), day_end(days[1], self._tz)) if days
                       else (0.0, float("inf")))
-            events = self._with_requests(lo, hi)
+            if spec.group == "skill":
+                events = self._with_requests(lo, hi)
+            else:  # Extension values are `kind:name`; MCP tool calls join in with the MCP kind
+                events = []
+                if "skill" in spec.kinds:
+                    events += [explore.SkillInvocation(f"skill:{e.skill}", e.message_id, e.ts_epoch)
+                               for e in self._with_requests(lo, hi)]
+                if "agent" in spec.kinds:
+                    events += self._agent_run_events(lo, hi)
         return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels(),
                            invocations=events)
 

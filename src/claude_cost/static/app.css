@@ -134,7 +134,7 @@ h1 { font-size: 22px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
 h2 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
 h1 small { font-size: 14px; font-weight: 500; }
 
-.wrap { max-width: 1200px; margin: 0 auto; padding: 0 16px; }
+.wrap { max-width: 1450px; margin: 0 auto; padding: 0 16px; }
 
 /* Top bar */
 .topbar {
@@ -223,6 +223,14 @@ th {
 }
 /* Five numeric columns do not fit a half-width card with nowrap headers */
 table.wrap-head th { white-space: normal; }
+/* Top extensions: fixed layout so a long name ellipsises instead of widening the card */
+table.ext-table { table-layout: fixed; }
+table.ext-table th:first-child { width: 28px; }
+table.ext-table th.num { width: 14%; }
+table.ext-table th:nth-child(5), table.ext-table th:nth-child(6) { width: 19%; }
+table.ext-table th { font-size: 11px; letter-spacing: 0; overflow-wrap: anywhere; }
+table.ext-table th, table.ext-table td { padding-left: 6px; padding-right: 6px; }
+table.ext-table td.name-cell { max-width: none; }
 tr:last-child td { border-bottom: none; }
 tr:hover td { background: var(--surface-2); }
 tr.row-link { cursor: pointer; }
@@ -254,6 +262,9 @@ tr.baseline td { background: var(--surface-2); }
   display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500;
   background: var(--surface-2); color: var(--muted); white-space: nowrap;
 }
+.badge.skill { background: var(--info-soft); color: var(--info); }
+.badge.agent { background: var(--warn-soft); color: var(--warn); }
+.badge.mcp { background: var(--surface-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--border); }
 .badge.drain { background: var(--warn-soft); color: var(--warn); }
 .badge.opportunity { background: var(--info-soft); color: var(--info); }
 .badge.late-compact { background: var(--late-compact-soft); color: var(--late-compact); font-weight: 600; }

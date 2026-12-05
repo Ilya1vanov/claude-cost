@@ -12,6 +12,8 @@ _1H = ("Your main conversation, on a Claude subscription within its included usa
        "survives breaks of up to an hour, so a short break doesn't trigger a Cold write.")
 
 TOOLTIPS = {
+    "extensions": ("Rows can add up to more than total spend, because one request can count toward a "
+                   "skill, an agent and an MCP server. MCP cost is an estimate from result size."),
     "sessions": ("Sessions that made at least one request in the period. A Session is one logical "
                  "conversation, which may span several transcripts through resumes and clears."),
     "turns": ("Prompts you typed into a session, including slash commands and messages queued "
