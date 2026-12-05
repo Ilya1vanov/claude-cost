@@ -74,6 +74,14 @@ _Avoid_: command, plugin, active skill
 One start of a skill, either by the Skill tool or by the user typing its slash command; a built-in command such as `/model` is not one. A typed command counts when its skill body follows it, as a child record linked by parent uuid.
 _Avoid_: skill call, skill run, skill use
 
+**Extension**:
+A skill, an agent or an MCP server whose spend is reported side by side with the others; skill, agent and MCP server are its kinds. An agent is a Subagent type, named or built in, other than a fork; a main session run as an agent is not one. A request can count toward an extension of each kind at once.
+_Avoid_: connection, connector, integration, plugin
+
+**MCP result cost**:
+An MCP server's part of a request's input cost, in proportion to how much of the request's context is that server's tool results; a result is carried in its stream from the next request until a compact or clear, and never shares in output.
+_Avoid_: MCP spend, tool cost
+
 **Effort**:
 The reasoning effort level a request was made with, such as low, medium or high; older transcripts do not record it.
 _Avoid_: thinking level, reasoning budget
