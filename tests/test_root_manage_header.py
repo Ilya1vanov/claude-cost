@@ -1,6 +1,7 @@
 """Dashboard header: add, rename and remove Data roots through POST endpoints (#172)."""
 from __future__ import annotations
 
+import io
 import re
 import threading
 
@@ -141,3 +142,30 @@ def test_unexpected_failures_come_back_as_json_with_the_real_message(made, monke
     code, body = post(client, "/roots/remove", root="side")
     assert code == 500 and "database is locked" in body["error"]
     assert names(env) == ["a", "side"]
+
+
+@pytest.fixture
+def stale(tmp_path, configure):
+    """A manager started over roots a, b, c; then `root remove a` runs in a terminal, so its config is stale."""
+    roots = [DataRoot(tmp_path / n) for n in "abc"]
+    for r, n in zip(roots, "abc"):
+        r.write_transcript("p", f"s-{n}", [req(f"m-{n}", "2026-10-30T01:00:00Z", output=M)])
+    env = configure(*roots)
+    cli._ingest(cli.load_config(env), NOW)
+    manager = RootManager(env, lambda config, rs: cli._ingest(config, NOW, roots=rs), threading.Lock())
+    assert cli.main(["root", "remove", "a"], env=env, now=NOW, out=io.StringIO(),
+                    err=io.StringIO()) == 0
+    return manager, env
+
+
+def test_remove_follows_a_config_changed_behind_its_back(stale):
+    manager, env = stale
+    assert manager.remove("c").name == "c"
+    assert names(env) == ["b"]
+    assert [r.name for r in manager.config.roots] == ["b"]
+
+
+def test_rename_follows_a_config_changed_behind_its_back(stale):
+    manager, env = stale
+    assert manager.rename("c", "side").name == "side"
+    assert names(env) == ["b", "side"]

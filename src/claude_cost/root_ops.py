@@ -37,6 +37,14 @@ def _entries(config: Config, home: Path) -> list:
     return list(raw) if raw else [str(home / ".claude")]
 
 
+def _index(entries: list, path: Path) -> int:
+    """Where the entry for the root at `path` sits among the `data_roots` entries."""
+    for i, e in enumerate(entries):
+        if Path((e["path"] if isinstance(e, dict) else e)).expanduser() == path:
+            return i
+    raise RootError(f"{path} is no longer in the config file; reload and try again")
+
+
 def _save(config: Config, entries: list) -> None:
     config_mod.write_value(config.config_path, "data_roots", config_mod.SETTINGS["data_roots"].coerce(entries))
 
@@ -78,7 +86,7 @@ def rename_root(config: Config, home: Path, root: str, name: str) -> DataRootInf
     target = match_root(config.roots, root, home)
     _unused_name(config, name, except_path=target.path)
     entries = _entries(config, home)
-    i = config.roots.index(target)
+    i = _index(entries, target.path)
     entries[i] = {**(entries[i] if isinstance(entries[i], dict) else {"path": entries[i]}), "name": name}
     _save(config, entries)
     return DataRootInfo(target.path, name, target.account, target.desktop_session_store)
@@ -91,7 +99,7 @@ def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:
     if len(config.roots) == 1:
         raise RootError(f"{target.name} is the last Data root; add another before removing it")
     entries = _entries(config, home)
-    del entries[config.roots.index(target)]
+    del entries[_index(entries, target.path)]
     conn = store.connect(config.store_path)
     try:
         delete_root_data(conn, target.path, pricing.build_table(config.prices),
@@ -155,6 +163,7 @@ class RootManager:
 
     def add(self, path: str, name: str | None, desktop_store: str | None) -> DataRootInfo:
         with self.lock:
+            self._reload()  # a terminal may have changed the file since the last call
             root = add_root(self.config, self.home, path, (name or "").strip() or None,
                             (desktop_store or "").strip() or None)
             self._reload()  # the new root's Desktop store is read from the config as written
@@ -163,12 +172,14 @@ class RootManager:
 
     def rename(self, root: str, name: str) -> DataRootInfo:
         with self.lock:
+            self._reload()
             renamed = rename_root(self.config, self.home, root, name.strip())
             self._reload()
             return renamed
 
     def remove(self, root: str) -> DataRootInfo:
         with self.lock:
+            self._reload()
             gone = remove_root(self.config, self.home, root)
             self._reload()
             return gone
