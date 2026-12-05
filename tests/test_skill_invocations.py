@@ -21,6 +21,22 @@ def _top(svc, period=WEEK, limit=None):
     return {r.skill: r for r in svc.top_skills(period, limit)}
 
 
+def test_a_skill_invoked_only_by_a_subagent_still_has_a_zero_cost_row(root, service_for):
+    root.write_transcript("p", "s1", [req("m1", T.format(0), output=M, attribution_skill="big")])
+    root.write_subagent_transcript("p", "s1", "ag1", [req("m2", T.format(1), output=M, skills=("quiet",))])
+    rows = service_for(root).top_skills(WEEK)
+    assert [r.skill for r in rows] == ["big", "quiet"]
+    quiet = rows[1]
+    assert (quiet.cost, quiet.requests, quiet.share, quiet.invocations, quiet.avg_per_invocation) == (
+        0, 0, 0, 1, 0.0)
+
+
+def test_a_skill_attributed_in_two_copies_of_a_request_keeps_the_first_copys(root, service_for):
+    root.write_transcript("p", "a-first", [req("m1", T.format(0), output=M, attribution_skill="one")])
+    root.write_transcript("p", "b-second", [req("m1", T.format(0), output=M, attribution_skill="two")])
+    assert set(_top(service_for(root))) == {"one"}
+
+
 def test_a_skill_call_in_the_main_stream_and_one_in_a_subagent_each_count_once(root, service_for):
     root.write_transcript("p", "s1", [req("m1", T.format(0), output=M, skills=("a",), attribution_skill="a")])
     root.write_subagent_transcript("p", "s1", "ag1", [

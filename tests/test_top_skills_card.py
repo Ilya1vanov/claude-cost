@@ -41,6 +41,12 @@ def test_top_skills_card_lists_costliest_skills_with_their_columns(root, configu
     assert "$40.00" in big and "50.0%" in big and "$20.00" in big  # 2 of 4 requests, 2 invocations
 
 
+def test_top_skills_card_shows_a_dash_for_a_missing_average(root, configure):
+    root.write_transcript("p", "s1", [req("a", D + "10:00:00Z", output=M, attribution_skill="x")])
+    card = _card(_html(root, configure))
+    assert "—" in card and "n/a" not in card
+
+
 def test_top_skills_card_shows_at_most_ten_rows(root, configure):
     root.write_transcript("p", "s1", [
         req(f"m{i}", D + f"10:{i:02d}:00Z", output=M, attribution_skill=f"sk{i:02d}") for i in range(12)])

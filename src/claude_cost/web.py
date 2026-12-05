@@ -16,7 +16,7 @@ from .cache import COLD
 from .explore import ExploreSpec
 from .localtime import parse_since
 from .findings import DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, format_avoidable
-from .query import COMPARISON_MODES, CUSTOM_MODE, PERIOD_MODES, Period, QueryService, resolve_periods
+from .query import COMPARISON_MODES, CUSTOM_MODE, DEFAULT_PERIOD_MODE, PERIOD_MODES, Period, QueryService, resolve_periods
 from .releases import Release
 from .spotlights import SpotlightError
 from .tooltips import TOOLTIPS
@@ -159,7 +159,7 @@ def create_app(service_factory: Callable[[], QueryService],
     @app.get("/")
     def dashboard():
         service = helper_service()
-        mode = request.args.get("period", "last7")
+        mode = request.args.get("period", DEFAULT_PERIOD_MODE)
         if mode not in (*PERIOD_MODES, CUSTOM_MODE):
             abort(400, f"period must be one of {', '.join((*PERIOD_MODES, CUSTOM_MODE))}")
         custom = None

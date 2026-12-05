@@ -453,7 +453,7 @@ def _store_copies(conn: sqlite3.Connection, path: Path, reqs: dict[str, dict]) -
         conn.executemany("INSERT OR IGNORE INTO request_skills VALUES (?,?)",
                          [(mid, s) for s in sorted(r["skills"])])
         if r["attributed"]:
-            conn.execute("INSERT OR REPLACE INTO request_attribution VALUES (?,?)", (mid, r["attributed"]))
+            conn.execute("INSERT OR IGNORE INTO request_attribution VALUES (?,?)", (mid, r["attributed"]))
         conn.executemany(
             "INSERT INTO copy_advisors VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(path, message_id, n) "
             "DO UPDATE SET model = CASE WHEN model = 'unknown' THEN excluded.model ELSE model END, "

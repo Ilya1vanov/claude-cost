@@ -28,6 +28,24 @@ def _seed(root):
         req("m6", T.format(1), model="claude-sonnet-5", output=M, attribution_skill="a")])
 
 
+def test_a_skill_with_invocations_but_no_attributed_cost_gets_a_row(root, service_for):
+    root.write_transcript("proj-a", "s1", [req("m1", T.format(0), output=M, attribution_skill="big")])
+    root.write_subagent_transcript("proj-a", "s1", "ag1", [req("m2", T.format(1), output=M, skills=("quiet",))])
+    rows = {r.value: r for r in service_for(root).explore(_spec()).rows}
+    assert (rows["quiet"].cost, rows["quiet"].requests, rows["quiet"].invocations,
+            rows["quiet"].avg_cost, rows["quiet"].share) == (0, 0, 1, 0.0, 0)
+    other = {r.value for r in service_for(root).explore(_spec(project=["proj-b"])).rows}
+    assert "quiet" not in other
+
+
+def test_explore_bounded_by_a_date_range_counts_only_invocations_inside_it(root, service_for):
+    root.write_transcript("p", "s1", [
+        req("m1", "2026-10-20T10:00:00Z", output=M, skills=("a",), attribution_skill="a"),
+        req("m2", "2026-10-29T10:00:00Z", output=M, skills=("a",), attribution_skill="a")])
+    rows = {r.value: r for r in service_for(root).explore(_spec(date=["2026-10-28..2026-10-30"])).rows}
+    assert rows["a"].invocations == 1
+
+
 def test_skill_rows_carry_the_top_skills_figures(root, service_for):
     _seed(root)
     svc = service_for(root)

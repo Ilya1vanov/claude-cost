@@ -309,6 +309,14 @@ class ExploreSpec:
         dates = tuple(resolve_date(v, today) for v in self.filters["date"])
         return replace(self, filters={**self.filters, "date": dates})
 
+    def date_range(self) -> tuple[date, date] | None:
+        """The first and last day the (resolved) Date filter can keep; None without one."""
+        if "date" not in self.filters:
+            return None
+        bounds = [(lo, hi or lo) for lo, _, hi in (v.partition("..") for v in self.filters["date"])]
+        return (date.fromisoformat(min(lo for lo, _ in bounds)),
+                date.fromisoformat(max(hi for _, hi in bounds)))
+
     def drill(self, dim: str, value: str) -> "ExploreSpec":
         """The filters plus `dim = value`: the slice behind one Breakdown row, listed on Sessions."""
         return ExploreSpec(DEFAULT_GROUP, {**self.filters, dim: (value,)})
@@ -322,6 +330,19 @@ class ExploreSpec:
         if rest:
             filters[dim] = rest
         return ExploreSpec(self.group, filters, self.sort)
+
+
+def avg_per_invocation(cost: float, invocations: int) -> float | None:
+    """Cost per Skill invocation; None when there were none."""
+    return cost / invocations if invocations else None
+
+
+@dataclass(frozen=True)
+class SkillInvocation:
+    """One Skill invocation: the skill, the Request it belongs to ("" when none) and its start."""
+    skill: str
+    message_id: str
+    ts_epoch: float
 
 
 @dataclass(frozen=True)
@@ -393,7 +414,7 @@ def _items(conn: sqlite3.Connection, local_day: Callable[[float], date]) -> list
                                   "ORDER BY ts_epoch, message_id")]
 
 
-def _keep(item: Item, spec: ExploreSpec, data) -> Item | None:
+def _restrict(item: Item, spec: ExploreSpec, data) -> Item | None:
     """The item as the spec's filters leave it, or None when they exclude it."""
     for key, selected in spec.filters.items():
         item = DIMENSIONS[key].restrict(item, data[key], selected)  # type: ignore[assignment]
@@ -410,7 +431,7 @@ def _slice(conn, local_day, spec: ExploreSpec, extra: tuple[str, ...] = (), find
         findings = functools.cache(findings)
     data = {k: DIMENSIONS[k].load_with(conn, findings, labels) for k in used}
     items = [kept for item in (all_items if all_items is not None else _items(conn, local_day))
-             if (kept := _keep(item, spec, data)) is not None]
+             if (kept := _restrict(item, spec, data)) is not None]
     return items, data
 
 
@@ -433,13 +454,15 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
         # every filter applies to it as to a Request; one with no Request keeps only Date.
         by_id = {i.message_id: i for i in all_items}
         runs = {}
-        for skill, mid, ts in invocations:
-            base = by_id.get(mid) or Item("", ts, local_day(ts), {})
-            at = Item(base.message_id, ts, local_day(ts), base.components)
-            if _keep(at, spec, data) is not None:
-                runs[skill] = runs.get(skill, 0) + 1
+        for inv in invocations:
+            base = by_id.get(inv.message_id) or Item("", inv.ts_epoch, local_day(inv.ts_epoch), {})
+            stand_in = Item(base.message_id, inv.ts_epoch, local_day(inv.ts_epoch), base.components)
+            if _restrict(stand_in, spec, data) is not None:
+                runs[inv.skill] = runs.get(inv.skill, 0) + 1
+        for skill in runs:  # invoked in the slice without cost attributed to it
+            groups.setdefault(skill, [0.0, 0])
     rows = [ExploreRow(v, c, n, c / total if total else 0.0,
-                       *((runs.get(v, 0), c / runs[v] if runs.get(v) else None)
+                       *((runs.get(v, 0), avg_per_invocation(c, runs.get(v, 0)))
                          if runs is not None else (None, None)))
             for v, (c, n) in groups.items()]
     _sorted(rows, lambda r: getattr(r, key), lambda r: r.value, sort.startswith("-"))

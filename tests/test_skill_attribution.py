@@ -22,7 +22,7 @@ def test_a_request_groups_under_its_recorded_skill_only_even_when_it_calls_anoth
     root.write_transcript("p", "s1", [
         req("m1", "2026-10-29T10:00:00Z", output=M, attribution_skill="x", skills=("y",))])
     rows = _rows(service_for(root))
-    assert set(rows) == {"x"}
+    assert {k for k, r in rows.items() if r.requests} == {"x"}  # y is only invoked: no cost on it
     assert rows["x"].requests == 1
 
 
@@ -37,7 +37,8 @@ def test_the_calling_request_counts_toward_the_earlier_skill_and_later_ones_towa
 
 def test_a_request_without_attribution_is_no_skill_with_no_fallback_from_skill_calls(root, service_for):
     root.write_transcript("p", "s1", [req("m1", "2026-10-29T10:00:00Z", output=M, skills=("tdd",))])
-    assert set(_rows(service_for(root))) == {"(no skill)"}
+    rows = _rows(service_for(root))
+    assert {k for k, r in rows.items() if r.requests} == {"(no skill)"}
 
 
 def test_subagent_requests_group_under_their_recorded_skill(root, service_for):

@@ -25,7 +25,7 @@ from . import releases as releases_mod
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
-from .query import PeriodComparison, QueryService, resolve_periods
+from .query import DEFAULT_PERIOD_MODE, PERIOD_MODES, PeriodComparison, QueryService, resolve_periods
 from .spotlights import SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
@@ -656,8 +656,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     sub.add_parser("compact", help="show the learned Compact threshold per model")
     p_skills = sub.add_parser("skills", help="spend by Skill: cost, share, invocations and average per invocation")
-    p_skills.add_argument("--period", choices=["last7", "week", "month"], default="last7",
-                          help="the Period, as on the dashboard (default last7)")
+    p_skills.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
+                          help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
     p_skills.add_argument("--top", type=int, metavar="N", help="only the N costliest skills")
     p_skills.add_argument("--json", action="store_true")
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
