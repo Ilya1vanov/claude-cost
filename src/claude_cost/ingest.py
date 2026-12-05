@@ -19,6 +19,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 from . import cache, compact, ownership, pricing, sources, spotlight_migration
 from .localtime import price_day
@@ -85,14 +86,15 @@ def _result_text(content: object) -> str:
     return ""
 
 
-def _tool_results(rec: dict, ts: float) -> list[tuple]:
-    """(tool_use_id, ts, tokens) of each tool_result block of a user record; tokens estimated from
-    its text with the Listing rule. Storage keeps those of MCP calls (ADR-0012)."""
+def _tool_results(rec: dict, ts: float, is_mcp: Callable[[str], bool]) -> list[tuple]:
+    """(tool_use_id, ts, tokens) of each tool_result block of a user record answering an MCP call
+    (`is_mcp(tool_use_id)`); tokens estimated from its text with the Listing rule (ADR-0012).
+    Only the text is sized: an image block counts as about one token."""
     content = (rec.get("message") or {}).get("content")
     return [(blk["tool_use_id"], ts, listing_tokens(_result_text(blk.get("content"))))
             for blk in (content if isinstance(content, list) else [])
             if isinstance(blk, dict) and blk.get("type") == "tool_result"
-            and isinstance(blk.get("tool_use_id"), str)]
+            and isinstance(blk.get("tool_use_id"), str) and is_mcp(blk["tool_use_id"])]
 
 
 def _tool_uses(rec: dict, ts: float) -> list[tuple]:
@@ -340,10 +342,12 @@ def _search_results(rec: dict, parsed: Parsed) -> None:
                 parsed.search_shaped.add(blk["tool_use_id"])
 
 
-def _parse_lines(lines: list[bytes], stem: str) -> Parsed:
+def _parse_lines(lines: list[bytes], stem: str,
+                 stored_mcp: Callable[[str], bool] = lambda tool_use_id: False) -> Parsed:
     """Group assistant lines by message id: first line wins, output = max over lines."""
     parsed = Parsed()
     reqs = parsed.reqs
+    mcp_ids: set[str] = set()  # tool_use ids of MCP calls seen in these lines
     for raw in lines:
         try:
             rec = json.loads(raw.decode("utf-8", errors="replace"))
@@ -390,13 +394,17 @@ def _parse_lines(lines: list[bytes], stem: str) -> Parsed:
             _search_results(rec, parsed)
             _skill_command(rec, parsed)
             try:
-                parsed.results.extend(_tool_results(rec, _parse_ts(rec["timestamp"]).timestamp()))
+                parsed.results.extend(_tool_results(
+                    rec, _parse_ts(rec["timestamp"]).timestamp(),
+                    lambda tid: tid in mcp_ids or stored_mcp(tid)))
             except (KeyError, TypeError, ValueError):
                 pass
         if kind != "assistant":
             continue
         try:
-            parsed.uses.extend(_tool_uses(rec, _parse_ts(rec["timestamp"]).timestamp()))
+            uses = _tool_uses(rec, _parse_ts(rec["timestamp"]).timestamp())
+            parsed.uses.extend(uses)
+            mcp_ids.update(u[0] for u in uses if u[1] == "mcp")
         except (KeyError, TypeError, ValueError):
             pass
         msg = rec.get("message") or {}
@@ -637,13 +645,14 @@ def _recompute(conn: sqlite3.Connection, mids: list[str], table: dict) -> None:
 
 def _streams_of(conn: sqlite3.Connection, mids: set[str]) -> set[tuple[str, str]]:
     """The Streams (transcript stem, agent id with '' = main) of the stored Requests `mids`."""
-    out = set()
-    for mid in mids:
-        row = conn.execute("SELECT r.session_id, COALESCE(s.agent_id, '') FROM requests r "
-                           "LEFT JOIN request_surface s ON s.message_id = r.message_id "
-                           "WHERE r.message_id = ?", (mid,)).fetchone()
-        if row:
-            out.add((row[0], row[1]))
+    out: set[tuple[str, str]] = set()
+    ids = list(mids)
+    for i in range(0, len(ids), 500):  # chunked to stay under SQLite's variable limit
+        chunk = ids[i:i + 500]
+        out.update((r[0], r[1]) for r in conn.execute(
+            "SELECT DISTINCT r.session_id, COALESCE(s.agent_id, '') FROM requests r "
+            "LEFT JOIN request_surface s ON s.message_id = r.message_id "
+            f"WHERE r.message_id IN ({','.join('?' * len(chunk))})", chunk))
     return out
 
 
@@ -946,7 +955,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 if row and new_offset == offset:
                     continue
                 changed = True
-                parsed = _parse_lines(lines, stem)
+                parsed = _parse_lines(lines, stem, lambda tid: conn.execute(
+                    "SELECT 1 FROM tool_uses WHERE tool_use_id = ? AND kind = 'mcp'", (tid,)).fetchone() is not None)
                 first = min((r["ts"].timestamp() for r in parsed.reqs.values()), default=None)
                 conn.execute(
                     "INSERT INTO ingest_files VALUES (?,?,?,?,?,?,?) "

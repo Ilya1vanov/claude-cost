@@ -446,7 +446,7 @@ class ExtensionSpend:
     avg_per_invocation: float | None  # None when there were no invocations
 
 
-EXTENSION_KINDS = ("skill", "agent", "mcp")
+EXTENSION_KINDS = explore.EXTENSION_KINDS
 
 
 @dataclass(frozen=True)

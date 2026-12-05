@@ -139,3 +139,25 @@ def test_a_store_in_the_previous_shape_migrates_and_reingests_mcp_figures(root, 
     assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 8
     ingest.ingest(conn, [root.path])
     assert _mcp(QueryService(conn, "UTC"))["figma"].cost == pytest.approx(TENTH)
+
+
+def test_only_results_of_mcp_calls_are_sized(root, service_for, monkeypatch):
+    sized = []
+    real = ingest.listing_tokens
+    monkeypatch.setattr(ingest, "listing_tokens", lambda text: sized.append(text) or real(text))
+    other = [tool_use_line(T.format(2), "bash1", "Bash"), mcp_result_line(T.format(2), "bash1", "y" * 100)]
+    root.write_transcript("p", "s1", _reqs(1, 3), extra_lines=_call(1, 2) + other)
+    assert _mcp(service_for(root))["figma"].requests == 1
+    assert sized == [TEXT]
+
+
+def test_streams_of_resolves_many_requests_in_one_query(root, service_for):
+    root.write_transcript("p", "s1", _reqs(1, 3))
+    root.write_subagent_transcript("p", "s1", "a1", _reqs(5, 6), meta={"agentType": "Explore"})
+    conn = service_for(root)._conn
+    statements = []
+    conn.set_trace_callback(statements.append)
+    streams = ingest._streams_of(conn, {"m1", "m3", "m5", "m6", "nope"})
+    conn.set_trace_callback(None)
+    assert streams == {("s1", ""), ("s1", "a1")}
+    assert len(statements) == 1

@@ -10,7 +10,7 @@ the version it tags; the release check fails when the tag has no entry.
 
 ## Unreleased
 
-- New `claude-cost extensions` command ranks skills and agents together by cost, with `--kind skill,agent`, `--period`, `--top N` and `--json`. An agent is a Subagent type such as `code-reviewer` or Explore; its cost is its Subagents' requests and its invocations are their runs.
+- New `claude-cost extensions` command ranks skills, agents and MCP servers together by cost, with `--kind skill,agent,mcp`, `--period`, `--top N` and `--json`. An agent is a Subagent type such as `code-reviewer` or Explore; its cost is its Subagents' requests and its invocations are their runs. An MCP server's cost is an estimate from the size of its tool results; see the README's Limitations.
 
 ### Deprecated
 

@@ -672,8 +672,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     sub.add_parser("compact", help="show the learned Compact threshold per model")
-    p_ext = sub.add_parser("extensions", help="spend by Extension (skills and agents): cost, share, "
-                                              "invocations and average per invocation")
+    p_ext = sub.add_parser("extensions", help="spend by Extension (skills, agents and MCP servers; MCP cost "
+                                              "is an estimate): cost, share, invocations and average per invocation")
     p_skills = sub.add_parser("skills", help="deprecated: use `extensions --kind skill`")
     for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
         p_cmd.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
