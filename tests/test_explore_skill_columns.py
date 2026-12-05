@@ -108,3 +108,39 @@ def test_csv_includes_the_columns_only_when_grouped_by_skill(root, configure):
     assert by["(no skill)"].endswith(",0,")
     assert client.get("/explore.csv?group=project").get_data(as_text=True).splitlines()[0] == \
         "Project,Cost,Requests,Share %"
+
+
+def test_a_skill_filter_matches_the_invoked_skill_not_the_calling_request(root, service_for):
+    _seed(root)  # `a` is invoked from m1 and m5, requests attributed to no skill
+    res = service_for(root).explore(_spec(skill=["a"]))
+    assert {r.value: r.invocations for r in res.rows} == {"a": 2}
+    res = service_for(root).explore(_spec(skill=["a"], project=["proj-a"]))
+    assert {r.value: r.invocations for r in res.rows} == {"a": 1}
+
+
+def test_a_malformed_date_filter_does_not_fail_the_skill_grouping(root, service_for):
+    _seed(root)
+    svc = service_for(root)
+    for bad in ("garbage", "2026-13-45..x"):
+        svc.explore(_spec(date=[bad]))  # no exception
+
+
+def test_invocations_match_their_requests_when_the_session_id_differs_from_the_file_stem(root, service_for):
+    root.write_transcript("proj-a", "s1", [
+        req("m1", T.format(0), model="claude-sonnet-5", output=M, skills=("a",), forked_from="orig"),
+        req("m2", T.format(1), output=M)])
+    root.write_transcript("proj-a", "s2", [  # the owner copy of m1: the call is stored under s1
+        req("m1", T.format(0), model="claude-sonnet-5", output=M, skills=("a",), session_id="zz")])
+    svc = service_for(root)
+    other = {r.value: r.invocations for r in svc.explore(_spec(model=["claude-opus-5-5"])).rows}
+    assert "a" not in other  # the call was made by a Sonnet request
+    same = {r.value: r.invocations for r in svc.explore(_spec(model=["claude-sonnet-5"])).rows}
+    assert same["a"] == 1
+
+
+def test_a_skill_filter_keeps_only_that_skills_invocations_and_rows(root, service_for):
+    root.write_transcript("proj-a", "s1", [
+        req("m1", T.format(0), output=M, skills=("a",), attribution_skill="a"),
+        req("m2", T.format(1), output=M, skills=("other",), attribution_skill="a")])
+    res = service_for(root).explore(_spec(skill=["a"]))
+    assert {r.value: r.invocations for r in res.rows} == {"a": 1}

@@ -313,9 +313,12 @@ class ExploreSpec:
         """The first and last day the (resolved) Date filter can keep; None without one."""
         if "date" not in self.filters:
             return None
-        bounds = [(lo, hi or lo) for lo, _, hi in (v.partition("..") for v in self.filters["date"])]
-        return (date.fromisoformat(min(lo for lo, _ in bounds)),
-                date.fromisoformat(max(hi for _, hi in bounds)))
+        try:
+            bounds = [(lo, hi or lo) for lo, _, hi in (v.partition("..") for v in self.filters["date"])]
+            return (date.fromisoformat(min(lo for lo, _ in bounds)),
+                    date.fromisoformat(max(hi for _, hi in bounds)))
+        except ValueError:  # malformed: unbounded, as the other groupings treat it
+            return None
 
     def drill(self, dim: str, value: str) -> "ExploreSpec":
         """The filters plus `dim = value`: the slice behind one Breakdown row, listed on Sessions."""
@@ -451,13 +454,18 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
     runs = None
     if invocations is not None:
         # Each invocation stands in as the Request it belongs to, dated by its own timestamp, so
-        # every filter applies to it as to a Request; one with no Request keeps only Date.
+        # every filter applies to it as to a Request; one with no Request keeps only Date. The
+        # Skill filter matches the invoked skill, not the Request that made the call.
+        wanted = spec.filters.get("skill")
+        stand_spec = spec.without_dim("skill") if wanted else spec
         by_id = {i.message_id: i for i in all_items}
         runs = {}
         for inv in invocations:
+            if wanted and inv.skill not in wanted:
+                continue
             base = by_id.get(inv.message_id) or Item("", inv.ts_epoch, local_day(inv.ts_epoch), {})
             stand_in = Item(base.message_id, inv.ts_epoch, local_day(inv.ts_epoch), base.components)
-            if _restrict(stand_in, spec, data) is not None:
+            if _restrict(stand_in, stand_spec, data) is not None:
                 runs[inv.skill] = runs.get(inv.skill, 0) + 1
         for skill in runs:  # invoked in the slice without cost attributed to it
             groups.setdefault(skill, [0.0, 0])

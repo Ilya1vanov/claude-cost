@@ -156,6 +156,11 @@ def skill_body_line(uuid: str, ts: str, prompt_id: str) -> str:
                  isMeta=True, promptId=prompt_id)
 
 
+def meta_line(uuid: str, ts: str, prompt_id: str, text: str) -> str:
+    """Any `isMeta` record sharing a typed command's promptId, with the given text."""
+    return _user(uuid, ts, [{"type": "text", "text": text}], isMeta=True, promptId=prompt_id)
+
+
 def tool_result_line(uuid: str, ts: str) -> str:
     """A user record that carries a tool result: not a prompt."""
     return _user(uuid, ts, [{"type": "tool_result", "tool_use_id": "t0", "content": "ok"}])

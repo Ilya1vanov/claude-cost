@@ -10,7 +10,7 @@ import pytest
 from claude_cost import cli, ingest, store
 from claude_cost.query import Period, QueryService
 from conftest import NOW
-from helpers import req, skill_body_line, slash_command_line
+from helpers import meta_line, req, skill_body_line, slash_command_line
 
 M = 1_000_000  # claude-opus-5-5 output: $20 per M
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -59,6 +59,34 @@ def test_a_typed_skill_command_counts_and_a_builtin_command_does_not(root, servi
     rows = _top(service_for(root))
     assert rows["review"].invocations == 1
     assert "model" not in rows and "/model" not in rows
+
+
+def test_a_builtin_command_with_a_caveat_record_is_not_an_invocation(root, service_for):
+    root.write_transcript("p", "s1", [req("m1", T.format(3), output=M, attribution_skill="a")], extra_lines=[
+        slash_command_line("c1", T.format(0), "/model", "p1"),
+        meta_line("b1", T.format(1), "p1", "<local-command-caveat>Caveat: ignore these.</local-command-caveat>"),
+        slash_command_line("c2", T.format(2), "/status", "p2"),
+        meta_line("b2", T.format(2), "p2", "<local-command-stdout>ok</local-command-stdout>"),
+        slash_command_line("c3", T.format(2), "/foo", "p3"),
+        meta_line("b3", T.format(2), "p3", "Another Claude session sent a message")])
+    assert "model" not in _top(service_for(root)) and _top(service_for(root))["a"].invocations == 0
+    assert set(service_for(root).skill_invocations(WEEK)) == set()
+
+
+def test_a_bundled_skill_with_another_body_still_counts(root, service_for):
+    root.write_transcript("p", "s1", [req("m1", T.format(2), output=M)], extra_lines=[
+        slash_command_line("c1", T.format(0), "/init", "p1"),
+        meta_line("b1", T.format(1), "p1", "Please analyze this codebase and create a CLAUDE.md")])
+    assert service_for(root).skill_invocations(WEEK) == {"init": 1}
+
+
+def test_a_typed_name_matching_two_plugins_keeps_the_bare_name(root, service_for):
+    root.write_transcript("p", "s1", [
+        req("m1", T.format(2), output=M, attribution_skill="one:review"),
+        req("m2", T.format(3), output=M, attribution_skill="two:review")],
+        extra_lines=[slash_command_line("c1", T.format(0), "/review", "p1"),
+                     skill_body_line("b1", T.format(1), "p1")])
+    assert service_for(root).skill_invocations(WEEK) == {"review": 1}
 
 
 def test_a_typed_name_without_prefix_lands_on_the_plugin_qualified_row(root, service_for):
@@ -152,6 +180,12 @@ def test_skills_top_limits_rows(cenv):
     assert len(out.splitlines()) == 2
 
 
+def test_skills_top_must_be_at_least_one(cenv):
+    for bad in ("0", "-1"):
+        with pytest.raises(SystemExit):
+            _run(["--period", "week", "--top", bad], cenv)
+
+
 def test_skills_json_has_every_field(cenv):
     code, out, _ = _run(["--period", "week", "--json"], cenv)
     assert code == 0
@@ -180,3 +214,30 @@ def test_a_store_from_before_invocations_counts_them_at_the_next_ingest(root, tm
     conn = store.connect(db)  # migrates
     ingest.ingest(conn, [root.path])
     assert _top(QueryService(conn, "UTC"))["a"].invocations == 1
+
+
+def test_a_store_with_wrongly_confirmed_builtins_is_corrected_at_the_next_ingest(root, tmp_path):
+    root.write_transcript("p", "s1", [req("m1", T.format(2), output=M)], extra_lines=[
+        slash_command_line("c1", T.format(0), "/model", "p1"),
+        meta_line("b1", T.format(1), "p1", "<local-command-caveat>x</local-command-caveat>")])
+    db = tmp_path / "old.sqlite"
+    conn = store.connect(db)
+    ingest.ingest(conn, [root.path])
+    conn.close()
+    raw = sqlite3.connect(db)  # the previous shape: version 5, the built-in wrongly confirmed
+    raw.executescript("UPDATE skill_commands SET confirmed = 1; PRAGMA user_version = 5;"
+                      "DELETE FROM meta WHERE key = 'skill_confirmation';")
+    raw.commit()
+    raw.close()
+    conn = store.connect(db)
+    ingest.ingest(conn, [root.path])
+    assert QueryService(conn, "UTC").skill_invocations(WEEK) == {}
+
+
+def test_a_typed_name_that_is_itself_attributed_stays_bare(root, service_for):
+    root.write_transcript("p", "s1", [
+        req("m1", T.format(2), output=M, attribution_skill="review"),
+        req("m2", T.format(3), output=M, attribution_skill="plug:review")],
+        extra_lines=[slash_command_line("c1", T.format(0), "/review", "p1"),
+                     skill_body_line("b1", T.format(1), "p1")])
+    assert service_for(root).skill_invocations(WEEK) == {"review": 1}

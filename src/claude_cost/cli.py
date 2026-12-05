@@ -634,6 +634,13 @@ def cmd_config(args, path, env: Mapping[str, str], out, run_editor: Callable[[li
     return 0
 
 
+def _positive_int(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
          now: datetime | None = None, out=None, err=None, run_server: Callable | None = None,
          open_browser: Callable[[str], object] = webbrowser.open,
@@ -658,7 +665,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_skills = sub.add_parser("skills", help="spend by Skill: cost, share, invocations and average per invocation")
     p_skills.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
                           help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
-    p_skills.add_argument("--top", type=int, metavar="N", help="only the N costliest skills")
+    p_skills.add_argument("--top", type=_positive_int, metavar="N", help="only the N costliest skills")
     p_skills.add_argument("--json", action="store_true")
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
     p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")

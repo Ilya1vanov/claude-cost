@@ -32,7 +32,7 @@ def _parse_ts(value: str) -> datetime:
 # `meta` rows a store gets once it holds what a newer version records; a store lacking one re-reads
 # every transcript once (Explore attributes, Turns, Subagent compactions keyed by stem and agent)
 REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_calls",
-                   "web_searches", "skill_attribution", "skill_invocations")
+                   "web_searches", "skill_attribution", "skill_invocations", "skill_confirmation")
 
 RETENTION_DAYS = 60
 
@@ -184,13 +184,27 @@ def typed_prompt(rec: dict) -> tuple[str, float, str] | None:
 _COMMAND_NAME = re.compile(r"<command-name>\s*/?([^<\s]+)\s*</command-name>")
 
 
+_NOT_SKILL_BODY = ("<local-command-caveat>", "<local-command-stdout>", "<cross-session-message",
+                   "Another Claude session sent")
+
+
+def _not_a_skill_body(rec: dict) -> bool:
+    """An `isMeta` record a built-in command or another session writes under the same promptId."""
+    content = (rec.get("message") or {}).get("content")
+    if isinstance(content, list):
+        content = next((b.get("text") for b in content
+                        if isinstance(b, dict) and b.get("type") == "text"), None)
+    return isinstance(content, str) and content.lstrip().startswith(_NOT_SKILL_BODY)
+
+
 def _skill_command(rec: dict, parsed: Parsed) -> None:
     """Typed slash commands and the skill-body records that confirm them as Skill invocations."""
     prompt_id = rec.get("promptId")
     if not isinstance(prompt_id, str) or not prompt_id:
         return
     if rec.get("isMeta"):
-        parsed.skill_bodies.add(prompt_id)
+        if not _not_a_skill_body(rec):
+            parsed.skill_bodies.add(prompt_id)
         return
     prompt = typed_prompt(rec)
     match = _COMMAND_NAME.search(prompt[2]) if prompt else None
@@ -945,6 +959,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('web_searches', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_attribution', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_invocations', '1')")
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_confirmation', '1')")
     reprice(conn, price_table)
     _store_compact(conn, price_table, compact_settings, changed or desktop_changed)
     spotlight_migration.run(conn)  # once, after the Sessions are grouped

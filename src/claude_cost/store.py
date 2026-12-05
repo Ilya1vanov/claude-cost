@@ -356,9 +356,17 @@ def _to_v5(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'skill_invocations'")
 
 
+def _to_v6(conn: sqlite3.Connection) -> None:
+    """Skill invocation confirmation narrowed: built-in commands also write an `isMeta` record
+    (caveat, stdout) under the typed command's promptId, so earlier `confirmed` flags are void. The
+    next ingest re-reads every transcript while its `skill_confirmation` marker is absent."""
+    conn.execute("UPDATE skill_commands SET confirmed = 0")
+    conn.execute("DELETE FROM meta WHERE key = 'skill_confirmation'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6]
 LATEST_VERSION = len(MIGRATIONS)
 
 

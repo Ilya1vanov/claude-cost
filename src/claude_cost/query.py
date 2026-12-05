@@ -1031,8 +1031,9 @@ class QueryService:
             "AND ts_epoch >= ? AND ts_epoch < ?", (lo, hi, lo, hi))]
 
     def _skill_name(self, name: str, qualified: dict[str, str]) -> str:
-        """A typed name without a plugin prefix takes the plugin-qualified name of an attributed
-        skill with that suffix (the first by name when several have it)."""
+        """A typed name without a plugin prefix takes the plugin-qualified name of the one
+        attributed skill with that suffix; it stays bare when it is attributed itself or when
+        several skills share the suffix."""
         return name if ":" in name else qualified.get(name, name)
 
     def _invocation_events(self, lo: float, hi: float) -> list[explore.SkillInvocation]:
@@ -1042,28 +1043,39 @@ class QueryService:
                 for name, ts, _, _ in self._raw_invocations(lo, hi)]
 
     def _qualified_skills(self) -> dict[str, str]:
-        qualified: dict[str, str] = {}
-        for (skill,) in self._conn.execute(
-                "SELECT DISTINCT skill FROM request_attribution ORDER BY skill DESC"):
+        """Bare suffix -> the plugin-qualified attributed skill, for suffixes that name exactly one
+        and are not an attributed skill themselves."""
+        skills = [r[0] for r in self._conn.execute("SELECT DISTINCT skill FROM request_attribution")]
+        by_suffix: dict[str, list[str]] = {}
+        for skill in skills:
             if ":" in skill:
-                qualified[skill.split(":", 1)[1]] = skill  # DESC order: the first by name wins
-        return qualified
+                by_suffix.setdefault(skill.split(":", 1)[1], []).append(skill)
+        bare = set(skills)
+        return {suffix: found[0] for suffix, found in by_suffix.items()
+                if len(found) == 1 and suffix not in bare}
 
     def _with_requests(self, lo: float, hi: float) -> list[explore.SkillInvocation]:
         """The invocations in [lo, hi), each with the id of the Request it belongs to (a tool call:
         the latest of its stream at or before it; a typed command: the first of the session after
-        it), "" when there is none."""
+        it), "" when there is none. A stream is every copy of the Requests in one transcript file,
+        keyed by file stem as the invocations are."""
         qualified = self._qualified_skills()
+        raw = self._raw_invocations(lo, hi)
+        stems = sorted({stem for _, _, stem, _ in raw})
         streams: dict[tuple[str, str], tuple[list[float], list[str]]] = {}
-        for r in self._conn.execute(
-                "SELECT r.session_id, COALESCE(s.agent_id, '') AS agent, r.ts_epoch, r.message_id "
-                "FROM requests r LEFT JOIN request_surface s ON s.message_id = r.message_id "
-                "ORDER BY r.ts_epoch, r.message_id"):
-            times, ids = streams.setdefault((r["session_id"], r["agent"]), ([], []))
-            times.append(r["ts_epoch"])
-            ids.append(r["message_id"])
+        for i in range(0, len(stems), 500):
+            chunk = stems[i:i + 500]
+            for r in self._conn.execute(
+                    "SELECT f.file_stem AS stem, COALESCE(s.agent_id, '') AS agent, c.ts_epoch, c.message_id "
+                    "FROM request_copies c JOIN ingest_files f ON f.path = c.path "
+                    "LEFT JOIN request_surface s ON s.message_id = c.message_id "
+                    f"WHERE f.file_stem IN ({','.join('?' * len(chunk))}) "
+                    "ORDER BY c.ts_epoch, c.message_id", chunk):
+                times, ids = streams.setdefault((r["stem"], r["agent"]), ([], []))
+                times.append(r["ts_epoch"])
+                ids.append(r["message_id"])
         events = []
-        for name, ts, stem, agent in self._raw_invocations(lo, hi):
+        for name, ts, stem, agent in raw:
             mid = ""
             times, ids = streams.get((stem, agent or ""), ([], []))
             if agent is None:  # a typed command: the request it starts
