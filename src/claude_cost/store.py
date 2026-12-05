@@ -344,9 +344,21 @@ def _to_v4(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'skill_attribution'")
 
 
+def _to_v5(conn: sqlite3.Connection) -> None:
+    """Typed skill slash commands (Skill invocations, #162): one row per typed prompt carrying
+    `<command-name>`, `confirmed` once its `isMeta` skill-body record (same promptId) is seen, which
+    built-in commands never have. Skill tool calls are already in `tool_uses`. The next ingest
+    re-reads every transcript while its `skill_invocations` marker is absent."""
+    conn.execute("CREATE TABLE IF NOT EXISTS skill_commands (prompt_id TEXT PRIMARY KEY, "
+                 "stem TEXT NOT NULL, ts_epoch REAL NOT NULL, name TEXT NOT NULL, "
+                 "confirmed INTEGER NOT NULL DEFAULT 0)")
+    conn.execute("CREATE INDEX IF NOT EXISTS skill_commands_ts ON skill_commands (ts_epoch)")
+    conn.execute("DELETE FROM meta WHERE key = 'skill_invocations'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5]
 LATEST_VERSION = len(MIGRATIONS)
 
 

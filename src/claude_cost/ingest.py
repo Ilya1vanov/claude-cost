@@ -13,6 +13,7 @@ recomputes all Requests from the kept copies.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -31,7 +32,7 @@ def _parse_ts(value: str) -> datetime:
 # `meta` rows a store gets once it holds what a newer version records; a store lacking one re-reads
 # every transcript once (Explore attributes, Turns, Subagent compactions keyed by stem and agent)
 REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_calls",
-                   "web_searches", "skill_attribution")
+                   "web_searches", "skill_attribution", "skill_invocations")
 
 RETENTION_DAYS = 60
 
@@ -110,6 +111,8 @@ class Parsed:
     listings: list[tuple] = field(default_factory=list)  # (kind, name, ts, tokens)
     removals: list[tuple] = field(default_factory=list)  # (kind, name, ts)
     uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
+    commands: list[tuple] = field(default_factory=list)  # (prompt_id, ts, name): typed slash commands
+    skill_bodies: set[str] = field(default_factory=set)  # promptIds of isMeta skill-body records
     search_calls: dict[str, str] = field(default_factory=dict)  # WebSearch tool_use_id -> message id
     search_results: dict[str, int] = field(default_factory=dict)  # tool_use_id -> searches it ran
     search_shaped: set[str] = field(default_factory=set)  # result ids that look like WebSearch's
@@ -176,6 +179,23 @@ def typed_prompt(rec: dict) -> tuple[str, float, str] | None:
         return rec["uuid"], _parse_ts(rec["timestamp"]).timestamp(), text
     except (KeyError, TypeError, ValueError):
         return None
+
+
+_COMMAND_NAME = re.compile(r"<command-name>\s*/?([^<\s]+)\s*</command-name>")
+
+
+def _skill_command(rec: dict, parsed: Parsed) -> None:
+    """Typed slash commands and the skill-body records that confirm them as Skill invocations."""
+    prompt_id = rec.get("promptId")
+    if not isinstance(prompt_id, str) or not prompt_id:
+        return
+    if rec.get("isMeta"):
+        parsed.skill_bodies.add(prompt_id)
+        return
+    prompt = typed_prompt(rec)
+    match = _COMMAND_NAME.search(prompt[2]) if prompt else None
+    if prompt and match:
+        parsed.commands.append((prompt_id, prompt[1], match.group(1)))
 
 
 def _scan_meta(rec: dict, parsed: Parsed) -> None:
@@ -343,6 +363,7 @@ def _parse_lines(lines: list[bytes], stem: str) -> Parsed:
             continue
         if kind == "user":
             _search_results(rec, parsed)
+            _skill_command(rec, parsed)
         if kind != "assistant":
             continue
         try:
@@ -888,6 +909,11 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 conn.executemany("INSERT OR IGNORE INTO tool_uses VALUES (?,?,?,?,?,?,?)",
                                  [(uid, stem, agent, project, k, n, ts)
                                   for uid, k, n, ts in parsed.uses])
+                if sub is None:
+                    conn.executemany("INSERT OR IGNORE INTO skill_commands VALUES (?,?,?,?,0)",
+                                     [(pid, stem, ts, name) for pid, ts, name in parsed.commands])
+                    conn.executemany("UPDATE skill_commands SET confirmed = 1 WHERE prompt_id = ?",
+                                     [(pid,) for pid in parsed.skill_bodies])
                 touched.update(parsed.reqs)
                 if parsed.relocated:  # a relocated flag changes ownership of all its requests
                     touched.update(r[0] for r in conn.execute(
@@ -918,6 +944,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('advisor_calls', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('web_searches', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_attribution', '1')")
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_invocations', '1')")
     reprice(conn, price_table)
     _store_compact(conn, price_table, compact_settings, changed or desktop_changed)
     spotlight_migration.run(conn)  # once, after the Sessions are grouped

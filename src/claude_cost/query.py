@@ -421,6 +421,17 @@ class RankedSpend:
 
 
 @dataclass(frozen=True)
+class SkillSpend:
+    """One Skill's row of the top-skills query (the Dashboard card, `claude-cost skills`)."""
+    skill: str
+    cost: float
+    requests: int
+    share: float  # cost / the Period's total spend, requests without a Skill included
+    invocations: int
+    avg_per_invocation: float | None  # None when there were no invocations
+
+
+@dataclass(frozen=True)
 class PeriodComparison:
     mode: str
     current: Period
@@ -1006,6 +1017,45 @@ class QueryService:
             "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? GROUP BY k ORDER BY cost DESC, k LIMIT ?",
             (lo, hi, n)).fetchall()
         return tuple(RankedSpend(r["k"], r["cost"], r["n"]) for r in rows)
+
+    def skill_invocations(self, p: Period) -> dict[str, int]:
+        """Skill invocations started in the Period, by skill: Skill tool calls (any stream) and
+        typed skill commands. A typed name without a plugin prefix takes the plugin-qualified name
+        of an attributed skill with that suffix (the first by name when several have it)."""
+        lo, hi = self._bounds(p)
+        names = [r[0] for r in self._conn.execute(
+            "SELECT name FROM tool_uses WHERE kind = 'skill' AND ts_epoch >= ? AND ts_epoch < ? "
+            "UNION ALL SELECT name FROM skill_commands WHERE confirmed = 1 "
+            "AND ts_epoch >= ? AND ts_epoch < ?", (lo, hi, lo, hi))]
+        qualified: dict[str, str] = {}
+        for (skill,) in self._conn.execute(
+                "SELECT DISTINCT skill FROM request_attribution ORDER BY skill DESC"):
+            if ":" in skill:
+                qualified[skill.split(":", 1)[1]] = skill  # DESC order: the first by name wins
+        counts: dict[str, int] = {}
+        for name in names:
+            name = qualified.get(name, name) if ":" not in name else name
+            counts[name] = counts.get(name, 0) + 1
+        return counts
+
+    def top_skills(self, p: Period, limit: int | None = None) -> tuple[SkillSpend, ...]:
+        """Skills ranked by the cost of the Requests attributed to them in the Period, costliest
+        first; "(no skill)" is left out. `limit` keeps the first N."""
+        lo, hi = self._bounds(p)
+        total = self._conn.execute(
+            f"SELECT COALESCE(SUM({COST_SQL}), 0) FROM requests r "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ?", (lo, hi)).fetchone()[0]
+        rows = self._conn.execute(
+            f"SELECT a.skill AS skill, SUM({COST_SQL}) AS cost, COUNT(*) AS n FROM requests r "
+            "JOIN request_attribution a ON a.message_id = r.message_id "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? GROUP BY a.skill "
+            "ORDER BY cost DESC, a.skill" + ("" if limit is None else " LIMIT ?"),
+            (lo, hi) if limit is None else (lo, hi, limit)).fetchall()
+        runs = self.skill_invocations(p)
+        return tuple(SkillSpend(r["skill"], r["cost"], r["n"], r["cost"] / total if total else 0.0,
+                                runs.get(r["skill"], 0),
+                                r["cost"] / runs[r["skill"]] if runs.get(r["skill"]) else None)
+                     for r in rows)
 
     def _top_sessions(self, p: Period, n: int) -> tuple[RankedSpend, ...]:
         """Top sessions with label, Subagent count/cost and Side session/Fork counts.

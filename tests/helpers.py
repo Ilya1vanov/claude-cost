@@ -110,7 +110,7 @@ def assistant_lines(r: Req, session_id: str) -> list[dict]:
                 for n, t in enumerate(r.tools)]
         if i == r.lines - 1:
             rec["message"]["content"] += [
-                {"type": "tool_use", "id": f"s{n}", "name": "Skill", "input": {"skill": s}}
+                {"type": "tool_use", "id": f"s{r.message_id}-{n}", "name": "Skill", "input": {"skill": s}}
                 for n, s in enumerate(r.skills)]
             rec["message"]["content"] += [
                 {"type": "tool_use", "id": f"c{n}", "name": name, "input": inp}
@@ -143,10 +143,17 @@ def prompt_line(uuid: str, ts: str, text: str = "do the thing",
     return _user(uuid, ts, text, session_id, origin={"kind": "human"})
 
 
-def slash_command_line(uuid: str, ts: str, name: str = "/review") -> str:
+def slash_command_line(uuid: str, ts: str, name: str = "/review", prompt_id: str | None = None) -> str:
     """A slash command the user typed (stored wrapped in `<command-name>`)."""
+    extra = {"promptId": prompt_id} if prompt_id else {}
     return _user(uuid, ts, f"<command-message>{name[1:]}</command-message>\n"
-                           f"<command-name>{name}</command-name>")
+                           f"<command-name>{name}</command-name>", **extra)
+
+
+def skill_body_line(uuid: str, ts: str, prompt_id: str) -> str:
+    """The `isMeta` record carrying a skill's body, which follows a typed skill command."""
+    return _user(uuid, ts, [{"type": "text", "text": "Base directory for this skill: ..."}],
+                 isMeta=True, promptId=prompt_id)
 
 
 def tool_result_line(uuid: str, ts: str) -> str:

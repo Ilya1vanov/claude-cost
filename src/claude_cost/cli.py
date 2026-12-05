@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import shlex
@@ -24,7 +25,7 @@ from . import releases as releases_mod
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
-from .query import PeriodComparison, QueryService
+from .query import PeriodComparison, QueryService, resolve_periods
 from .spotlights import SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
@@ -170,6 +171,24 @@ def format_week(c: PeriodComparison) -> str:
 def cmd_week(config: Config, now: datetime, out, err) -> int:
     service = _service(config, now, err)
     print(format_week(service.period_comparison("week", now, top_n=config.top_n)), file=out)
+    return 0
+
+
+def cmd_skills(config: Config, now: datetime, out, err, period: str, top: int | None,
+               as_json: bool) -> int:
+    svc = _service(config, now, err)
+    current, _, _ = resolve_periods(period, svc.today(now))
+    rows = svc.top_skills(current, top)
+    if as_json:
+        print(json.dumps([dataclasses.asdict(r) for r in rows], indent=2), file=out)
+        return 0
+    avg = lambda r: "—" if r.avg_per_invocation is None else f"${r.avg_per_invocation:.2f}"
+    width = max([len("skill")] + [len(r.skill) for r in rows])
+    print(f"{'skill':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  {'invocations':>11}  "
+          f"{'avg/invocation':>14}", file=out)
+    for r in rows:
+        print(f"{r.skill:<{width}}  {'$%.2f' % r.cost:>10}  {r.requests:>8}  {r.share:>6.1%}  "
+              f"{r.invocations:>11}  {avg(r):>14}", file=out)
     return 0
 
 
@@ -636,6 +655,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     sub.add_parser("compact", help="show the learned Compact threshold per model")
+    p_skills = sub.add_parser("skills", help="spend by Skill: cost, share, invocations and average per invocation")
+    p_skills.add_argument("--period", choices=["last7", "week", "month"], default="last7",
+                          help="the Period, as on the dashboard (default last7)")
+    p_skills.add_argument("--top", type=int, metavar="N", help="only the N costliest skills")
+    p_skills.add_argument("--json", action="store_true")
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
     p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
     p_ingest.add_argument("--rebuild", action="store_true",
@@ -736,6 +760,8 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_week(config, now_fn(), out, err)
     if args.command == "compact":
         return cmd_compact(config, now_fn(), out, err)
+    if args.command == "skills":
+        return cmd_skills(config, now_fn(), out, err, args.period, args.top, args.json)
     if args.command == "prices":
         return cmd_prices(config, now_fn(), out, err)
     if args.command == "drains":
