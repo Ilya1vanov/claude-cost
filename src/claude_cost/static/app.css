@@ -197,6 +197,9 @@ main.wrap { padding-top: 24px; padding-bottom: 64px; }
 .grid > .card { margin-bottom: 0; }
 .grid-2 { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
 @media (max-width: 480px) { .grid-2 { grid-template-columns: 1fr; } }
+.grid-half { grid-template-columns: repeat(2, 1fr); }
+.grid-half > .card { grid-column: 1; }
+@media (max-width: 760px) { .grid-half { grid-template-columns: 1fr; } }
 
 /* KPI tiles */
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 16px; }

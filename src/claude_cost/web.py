@@ -209,6 +209,7 @@ def create_app(service_factory: Callable[[], QueryService],
             unpriced=service.unpriced_models(),
             spotlights=service.top_spotlights(mode, now(), include_today, top_n, custom),
             top_findings=service.top_findings(mode, now(), include_today, top_n, custom),
+            top_skills=service.top_skills(cur, 10),
             chart_data=[{"day": d.day.isoformat(), "cost": round(d.cost, 4)} for d in days],
         )
 
