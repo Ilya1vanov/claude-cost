@@ -3,7 +3,7 @@
 {% block title %}Compare periods · claude-cost{% endblock %}
 {% block content %}
   <div class="page-head"><h1>Compare periods</h1></div>
-  <form method="get" action="{{ url_for('compare') }}" class="card">
+  <form method="get" action="{{ url_for('compare') }}" class="card">{{ root_inputs() }}
     <div class="form-row">
       <nav class="seg" aria-label="Period kind">{% for m in modes %}
         <label><input type="radio" name="mode" value="{{ m }}" {{ "checked" if m == mode }} onchange="this.form.querySelectorAll('[name=p],[name=baseline]').forEach(function (e) { e.disabled = true; }); this.form.submit()">

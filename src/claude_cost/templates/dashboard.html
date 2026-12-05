@@ -28,7 +28,7 @@
         </div>
       </details>
       {% if c.mode == "last7" %}
-      <form method="get" action="/" class="form-row">
+      <form method="get" action="{{ url_for('dashboard') }}" class="form-row">{{ root_inputs() }}
         <input type="hidden" name="period" value="last7">
         <input type="hidden" name="include_today" value="0">
         <label><input type="checkbox" name="include_today" value="1" {{ "checked" if include_today }} onchange="this.form.submit()"> Include today</label>

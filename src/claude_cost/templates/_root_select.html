@@ -1,0 +1,47 @@
+{# Data root multi-select (#158): a checklist popover between the nav and Refresh. Server-rendered from `data_roots`
+   ((root, selected, color) per configured root); static/root_select.js turns a change into `?root=<name>` and
+   remembers it. Hooks for more panel actions: put them in [data-root-foot]; per-row actions go in [data-root-actions]. #}
+{% if data_roots %}
+{% set picked = data_roots | selectattr("1") | list %}
+<div id="root-select" class="root-select">
+  <button type="button" class="root-trigger" aria-haspopup="true" aria-expanded="false" data-root-trigger>
+    <span class="root-dots">{% for r, on, color in picked %}<span class="root-dot" style="background:{{ color }}"></span>{% endfor %}</span>
+    <span class="root-label">{% if all_roots_selected %}All roots{% elif picked | length == 1 %}{{ picked[0][0].name }}{% else %}{{ picked | length }} roots{% endif %}</span>
+    <span class="root-caret">▾</span>
+  </button>
+  <div class="root-panel" hidden data-root-panel>
+    <div class="root-row root-head"><strong class="grow">Data roots</strong>
+      {% if not all_roots_selected %}<button type="button" class="root-link" data-root-all>Select all</button>{% endif %}</div>
+    <div data-root-rows>
+      {% for r, on, color in data_roots %}
+      <div class="root-row" data-root-row>
+        <label class="root-pick">
+          <input type="checkbox" data-root="{{ r.name }}"{% if on %} checked{% endif %}{% if on and picked | length == 1 %} disabled title="At least one Data root stays selected"{% endif %}>
+          <span class="root-dot" style="background:{{ color }}"></span>
+          <span class="grow"><span class="root-name">{{ r.name }}</span>
+            <span class="root-meta">{{ r.account.email if r.account else "account unknown" }} · <code>{{ r.path }}</code></span></span>
+        </label>
+        <span data-root-actions><button type="button" class="root-link root-only" data-root-only="{{ r.name }}">only</button>
+          {%- if can_manage_roots %}<button type="button" class="root-link root-manage-only" data-root-rename="{{ r.name }}">Rename</button>
+          {%- if data_roots | length > 1 %}<button type="button" class="root-link root-manage-only root-danger" data-root-remove="{{ r.name }}">Remove</button>{% endif %}{% endif %}</span>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="root-foot" data-root-foot>
+      {%- if can_manage_roots %}
+      <div class="root-row" data-root-links>
+        <button type="button" class="root-link" data-root-add>+ Add Data root…</button><span class="grow"></span>
+        <button type="button" class="root-link" data-root-manage>Manage</button>
+      </div>
+      <form class="root-form" data-root-form hidden>
+        <label>Path <input name="path" required placeholder="/path/to/.claude"></label>
+        <label>Desktop session store (optional) <input name="desktop_store"></label>
+        <label>Name (optional) <input name="name" placeholder="default: from the path"></label>
+        <div class="root-error" data-root-error role="alert" hidden></div>
+        <div class="root-form-actions"><button type="button" class="ghost small" data-root-cancel>Cancel</button><button class="small">Add and ingest</button></div>
+      </form>
+      {%- endif %}
+    </div>
+  </div>
+</div>
+{% endif %}

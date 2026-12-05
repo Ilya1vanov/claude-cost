@@ -235,7 +235,9 @@
     var seq = ++st.seq, key = st.dim.key;
     var params = new URLSearchParams(window.location.search);
     params.set("dimension", key); params.set("q", st.q);
-    fetch(optionsUrl + "?" + params.toString()).then(function (r) { return r.json(); }).then(function (data) {
+    var url = new URL(optionsUrl, location.href);   // the page query already carries any ?root=
+    url.search = params.toString();
+    fetch(url).then(function (r) { return r.json(); }).then(function (data) {
       if (!st || st.dim.key !== key || seq !== st.seq) return;  // a newer search or another editor took over
       st.options = data.options; st.loaded = true; fillOptions(); updateNote();
     });

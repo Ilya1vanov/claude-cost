@@ -13,6 +13,7 @@ import threading
 import webbrowser
 from datetime import date, datetime, timedelta
 from importlib import metadata
+from pathlib import Path
 from typing import Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
@@ -22,11 +23,14 @@ from . import pricing
 from . import store
 from . import config as config_mod
 from . import releases as releases_mod
+from . import root_ops
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
 from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodComparison, QueryService,
                     resolve_periods)
+from .root_ops import RootManager
+from .roots import DataRootInfo, RootError, UnknownRootError, data_roots_line, match_root, select_roots
 from .spotlights import SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
@@ -44,9 +48,12 @@ def _now(config: Config) -> datetime:
     return datetime.now(ZoneInfo(config.timezone) if config.timezone else None).astimezone()
 
 
-def _open(config: Config) -> QueryService:
-    """A service on the store; callers ingest first (which creates the schema)."""
+def _open(config: Config, selected: Sequence[DataRootInfo] | None = None) -> QueryService:
+    """A service on the store, scoped to the `selected` Data roots (None = all); callers ingest
+    first (which creates the schema)."""
     return QueryService(store.connect(config.store_path, schema=False), config.timezone,
+                        roots=None if selected is None or len(selected) == len(config.roots)
+                        else [r.path for r in selected],  # all roots: no scope
                         price_table=pricing.build_table(config.prices),
                         thresholds=config.thresholds,
                         compare_model=config.fable_compare_model,
@@ -82,8 +89,10 @@ def format_findings(findings) -> str:
     return "\n".join(lines)
 
 
-def cmd_drains(config: Config, now: datetime, out, err, since: str | None) -> int:
-    svc = _service(config, now, err)
+def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
+               selected: Sequence[DataRootInfo] | None = None) -> int:
+    svc = _service(config, now, err, selected)
+    _print_roots_line(config, selected if selected is not None else config.roots, err)
     print(format_findings(svc.findings(parse_since(since, svc.today(now)) if since else None)), file=out)
     return 0
 
@@ -110,42 +119,55 @@ def format_compact(analysis) -> str:
     return "\n".join(lines)
 
 
-def cmd_compact(config: Config, now: datetime, out, err) -> int:
-    print(format_compact(_service(config, now, err).compact_thresholds()), file=out)
+def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None) -> int:
+    svc = _service(config, now, err, selected)
+    _print_roots_line(config, selected if selected is not None else config.roots, err)
+    print(format_compact(svc.compact_thresholds()), file=out)
     return 0
 
 
-def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False) -> int:
-    """Run ingest; on the first run print retention warnings to `err` (stderr)."""
+def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
+            roots: list[Path] | None = None) -> int:
+    """Run ingest (of `roots`, default every Data root); on the first run print retention warnings to `err`."""
     conn = store.connect(config.store_path)
     try:
         if err is not None and ingest_mod.is_first_run(conn):
-            for warning in ingest_mod.retention_warnings(config.data_roots):
+            for warning in ingest_mod.retention_warnings(roots or config.data_roots):
                 print(warning, file=err)
-        return ingest_mod.ingest(conn, config.data_roots, rebuild=rebuild, now=now,
+        return ingest_mod.ingest(conn, roots or config.data_roots, rebuild=rebuild, now=now,
                                  price_table=pricing.build_table(config.prices),
                                  desktop_stores=config.desktop_stores,
                                  compact_settings=tuple(
                                      config.thresholds.get(n, all_thresholds()[n].default)
                                      for n in ("compact_min_sample", "compact_step")),
-                                 key_pattern=config.spotlight_key_pattern)
+                                 key_pattern=config.spotlight_key_pattern,
+                                 root_order=config.data_roots)
     finally:
         conn.close()
 
 
-def _service(config: Config, now: datetime, err=None) -> QueryService:
+def _service(config: Config, now: datetime, err=None,
+             selected: Sequence[DataRootInfo] | None = None) -> QueryService:
     _ingest(config, now, err)
-    return _open(config)
+    return _open(config, selected)
 
 
-def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool) -> int:
-    total = _ingest(config, now, err, rebuild)
+def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: list[Path] | None = None) -> int:
+    total = _ingest(config, now, err, rebuild, roots)
     print(f"Ingested: {total} requests in the store", file=out)
     return 0
 
 
-def cmd_today(config: Config, now: datetime, out, err) -> int:
-    svc = _service(config, now, err)
+def _print_roots_line(config: Config, selected: Sequence[DataRootInfo], err) -> None:
+    """The `Data roots:` line goes to stderr, so stdout's first line is unchanged for scripts."""
+    line = data_roots_line(config.roots, selected)
+    if line:
+        print(line, file=err)
+
+
+def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
+    svc = _service(config, now, err, selected)
+    _print_roots_line(config, selected, err)
     day = svc.today(now)
     spend = svc.daily_spend(day, day)[0]
     print(f"Today ({day.isoformat()}): ${spend.cost:.2f} across {spend.requests} requests", file=out)
@@ -169,8 +191,9 @@ def format_week(c: PeriodComparison) -> str:
     return "\n".join(lines)
 
 
-def cmd_week(config: Config, now: datetime, out, err) -> int:
-    service = _service(config, now, err)
+def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
+    service = _service(config, now, err, selected)
+    _print_roots_line(config, selected, err)
     print(format_week(service.period_comparison("week", now, top_n=config.top_n)), file=out)
     return 0
 
@@ -305,11 +328,15 @@ def _print_session_search(found, as_json: bool, out) -> None:
         print(f"{c.session_id}  {_money(c.cost)}  {c.label}{kind}", file=out)
 
 
-def cmd_spotlight(args, config: Config, now: datetime, out, err) -> int:
+def cmd_spotlight(args, config: Config, now: datetime, out, err,
+                  selected: Sequence[DataRootInfo] | None = None) -> int:
     """`spotlight` group: each subcommand calls the QueryService operation the web uses, which
     validates names and Sessions and raises SpotlightError."""
-    svc = _service(config, now, err)  # ingest first, so new Sessions can be picked
+    svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
     action = args.spotlight_action
+    if action in ("list", "show", "suggestions", "search") and not args.json \
+            and not (action == "list" and args.dismissed):  # Dismissed keys are not per root
+        _print_roots_line(config, selected, err)
     if action == "list" and args.dismissed:
         rows = svc.dismissed_key_rows()
         if args.json:
@@ -434,7 +461,8 @@ def _update_checker(config: Config, now_fn: Callable[[], datetime],
 
 def cmd_serve(config: Config, now_fn: Callable[[], datetime], out, err, run_server: Callable,
               show_tab: Callable[[str], object], probe_server: Callable[[str], str | None],
-              update_available: Callable[[], releases_mod.Release | None]) -> int:
+              update_available: Callable[[], releases_mod.Release | None],
+              env: Mapping[str, str] | None = None) -> int:
     from .web import HEALTH, create_app
 
     url = f"http://{HOST}:{config.port}/"
@@ -449,13 +477,19 @@ def cmd_serve(config: Config, now_fn: Callable[[], datetime], out, err, run_serv
         return 1
     lock = threading.Lock()
 
+    manager = RootManager(env, lambda config, roots: _ingest(config, now_fn(), roots=roots), lock) \
+        if env is not None else None
+
+    def current() -> Config:  # the config as the header last changed it
+        return manager.config if manager else config
+
     def refresh() -> None:
         with lock:
-            _ingest(config, now_fn())
+            _ingest(current(), now_fn())
 
     _ingest(config, now_fn(), err)  # ingest on start
-    app = create_app(lambda: _open(config), now_fn, refresh, top_n=config.top_n,
-                     update_available=update_available)
+    app = create_app(lambda selected=None: _open(current(), selected), now_fn, refresh, top_n=config.top_n,
+                     update_available=update_available, roots=lambda: current().roots, manage_roots=manager)
     print(f"Serving {url}", file=out, flush=True)  # stdout is block-buffered when redirected
     run_server(app, HOST, config.port, lambda: show_tab(url))
     return 0
@@ -636,6 +670,37 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, installer: Installer
     return 0
 
 
+def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err) -> int:
+    """`root list` shows every Data root; `add`, `rename` and `remove` change them (root_ops)."""
+    home = config_mod.home(env)
+    if args.root_action == "add":
+        root = root_ops.add_root(config, home, args.path, args.name, args.desktop_store)
+        new = load_config(env)  # the config as written, to ingest the new root with its Desktop store
+        print(f"Added Data root {root.name} ({root.path}); reading it now", file=out)
+        try:
+            _ingest(new, now, err, roots=[root.path])
+        except (sqlite3.Error, OSError, store.StoreError) as e:  # the root stays configured
+            raise root_ops.read_failed(root, e, "run `claude-cost ingest` to retry") from e
+        return 0
+    if args.root_action == "rename":
+        root = root_ops.rename_root(config, home, args.root, args.new_name)
+        print(f"Renamed Data root {args.root} to {root.name}", file=out)
+        return 0
+    if args.root_action == "remove":
+        root = root_ops.remove_root(config, home, args.root)
+        print(f"Removed Data root {root.name} ({root.path}) and its data from the store", file=out)
+        return 0
+    if args.json:
+        print(json.dumps([r.to_json() for r in config.roots], indent=2), file=out)
+        return 0
+    for r in config.roots:
+        account = f"{r.account.email} ({r.account.organization})" if r.account and r.account.organization \
+            else r.account.email if r.account else "account unknown"
+        print(f"{r.name}\n  path: {r.path}\n  account: {account}\n"
+              f"  desktop store: {r.desktop_session_store or 'none'}", file=out)
+    return 0
+
+
 def cmd_config(args, path, env: Mapping[str, str], out, run_editor: Callable[[list[str]], object]) -> int:
     """`config` shows every setting; get/set/path/edit work on the file. Works even if the file is broken."""
     config_mod.ensure_config_file(path, env)
@@ -679,11 +744,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     parser = argparse.ArgumentParser(prog="claude-cost")
     parser.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("today", help="print today's spend")
-    sub.add_parser("week", help="print this calendar week's spend compared with the previous week")
+    root_help = "count only this Data root, by name or path (repeatable; default: all)"
+
+    def add_root(p, help=root_help):
+        p.add_argument("--root", action="append", default=[], help=help)
+    add_root(sub.add_parser("today", help="print today's spend"))
+    add_root(sub.add_parser("week", help="print this calendar week's spend compared with the previous week"))
     p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
-    sub.add_parser("compact", help="show the learned Compact threshold per model")
+    add_root(p_drains)
+    add_root(sub.add_parser("compact", help="show the learned Compact threshold per model"))
     p_ext = sub.add_parser("extensions", help="spend by Extension (skills, agents and MCP servers; MCP cost "
                                               "is an estimate): cost, share, invocations and average per invocation")
     p_skills = sub.add_parser("skills", help="deprecated: use `extensions --kind skill`")
@@ -696,6 +766,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                        help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
     p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
+    add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
     p_ingest.add_argument("--rebuild", action="store_true",
                           help="re-read every transcript that still exists and recompute all requests")
     p_update = sub.add_parser("update", help="install the latest Release")
@@ -711,11 +782,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp = spot_sub.add_parser("list", help="every Spotlight with its total")
     sp.add_argument("--json", action="store_true")
     sp.add_argument("--dismissed", action="store_true", help="list Dismissed keys instead")
+    add_root(sp)
     for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
                              ("restore-key", "show a Dismissed key's Auto-spotlight again, with everything it had")):
         spot_sub.add_parser(action, help=helptext).add_argument("key")
     sp = spot_sub.add_parser("show", help="one Spotlight: included Spotlights and sessions")
     sp.add_argument("name")
+    add_root(sp)
     sp.add_argument("--json", action="store_true")
     sp = spot_sub.add_parser("rename", help="rename a Spotlight (any Spotlight, to a non-empty name)")
     sp.add_argument("name", help="id, key or unique name")
@@ -725,9 +798,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                              ("unlock", "unlock an Auto-spotlight: Key matches join automatically again")):
         spot_sub.add_parser(action, help=helptext).add_argument("name", help="id or key of an Auto-spotlight")
     sp = spot_sub.add_parser("suggestions", help="every pending Suggested session, grouped by key")
+    add_root(sp)
     sp.add_argument("--json", action="store_true")
     sp = spot_sub.add_parser("search", help="find sessions by key or text, ranked as the web picker does")
     sp.add_argument("text")
+    add_root(sp)
     sp.add_argument("--json", action="store_true")
     sp = spot_sub.add_parser("create", help="create a Spotlight")
     sp.add_argument("name")
@@ -744,6 +819,19 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         sp = spot_sub.add_parser(action, help=helptext)
         sp.add_argument("name")
         sp.add_argument("other", nargs="+")
+    root = sub.add_parser("root", help="list, add, rename and remove Data roots")
+    root_sub = root.add_subparsers(dest="root_action", required=True)
+    sp = root_sub.add_parser("add", help="add a Data root and read it")
+    sp.add_argument("path")
+    sp.add_argument("--name", help="a unique name (default: the account email, then the folder name)")
+    sp.add_argument("--desktop-store", help="Desktop session store folder of this root")
+    sp = root_sub.add_parser("rename", help="change a Data root's name; its data stays")
+    sp.add_argument("root", help="name or path")
+    sp.add_argument("new_name")
+    root_sub.add_parser("remove", help="remove a Data root and delete its requests from the store") \
+        .add_argument("root", help="name or path")
+    root_sub.add_parser("list", help="every Data root: name, path, account and Desktop session store") \
+        .add_argument("--json", action="store_true")
     cfg = sub.add_parser("config", help="show or change settings in config.toml")
     cfg_sub = cfg.add_subparsers(dest="config_action")
     cfg_sub.add_parser("path", help="print the config file location")
@@ -770,6 +858,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                          probe_server, update_available, releases, installer, dashboard, ask)
     except store.StoreError as e:
         return _store_failure(e, config.store_path, err)
+    except RootError as e:  # an unknown root reference exits 2; any other refusal 1
+        print(f"claude-cost: {e}", file=err)
+        return 2 if isinstance(e, UnknownRootError) else 1
     if args.command not in ("serve", "config", "update", "uninstall") and not getattr(args, "json", False) and code == 0:
         if update_available():
             print(UPDATE_NOTICE, file=err)
@@ -788,12 +879,19 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                              ask=ask)
     if args.command == "migrate":
         return cmd_migrate(config, out)
-    if args.command == "today":
-        return cmd_today(config, now_fn(), out, err)
-    if args.command == "week":
-        return cmd_week(config, now_fn(), out, err)
-    if args.command == "compact":
-        return cmd_compact(config, now_fn(), out, err)
+    if args.command == "root":
+        return cmd_root(args, config, env, now_fn(), out, err)
+    if args.command in ("today", "week", "drains", "compact"):
+        selected = select_roots(config.roots, args.root, config_mod.home(env))
+        if args.command == "compact":
+            return cmd_compact(config, now_fn(), out, err, selected)
+        if args.command == "drains":
+            try:
+                return cmd_drains(config, now_fn(), out, err, args.since, selected)
+            except ConfigError as e:
+                print(f"claude-cost: {e}", file=err)
+                return 2
+        return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected)
     if args.command == "extensions":
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind)
     if args.command == "skills":
@@ -803,21 +901,18 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                               legacy_skills=True)
     if args.command == "prices":
         return cmd_prices(config, now_fn(), out, err)
-    if args.command == "drains":
-        try:
-            return cmd_drains(config, now_fn(), out, err, args.since)
-        except ConfigError as e:
-            print(f"claude-cost: {e}", file=err)
-            return 2
     if args.command == "spotlight":
         try:
-            return cmd_spotlight(args, config, now_fn(), out, err)
+            selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
+            return cmd_spotlight(args, config, now_fn(), out, err, selected)
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1
     if args.command == "ingest":
         try:
-            return cmd_ingest(config, now_fn(), out, err, args.rebuild)
+            home = config_mod.home(env)
+            roots = [match_root(config.roots, r, home).path for r in args.root]
+            return cmd_ingest(config, now_fn(), out, err, args.rebuild, roots)
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1
@@ -827,7 +922,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     else:
         show_tab = lambda url: focus(url) or open_browser(url)
     return cmd_serve(config, now_fn, out, err, run_server or _run_server, show_tab,
-                     probe_server or _probe_server, update_available)
+                     probe_server or _probe_server, update_available, env)
 
 
 def main_entry() -> None:

@@ -50,6 +50,9 @@ The dashboard's **Explore** page (`/explore`, CSV at `/explore.csv`) filters spe
 
 ```
 claude-cost today      # today's spend
+claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week, drains, compact and
+                                      # spotlight list/show/suggestions/search; with 2+ roots, a `Data roots:` line
+                                      # on stderr names the roots counted (stdout is unchanged)
 claude-cost extensions [--kind skill,agent,mcp] [--period last7|week|month] [--top N] [--json]  # spend by skill, agent and MCP server (MCP cost is an estimate): cost, share, invocations, average per invocation
 claude-cost skills [same flags except --kind]  # deprecated alias for `extensions --kind skill`, removed in the next major release
 claude-cost serve      # dashboard on http://127.0.0.1:8765/; reuses an open Chrome tab (macOS), else opens one
@@ -58,6 +61,11 @@ claude-cost --version  # installed version
 claude-cost update [--yes]        # install the latest release, backing up and upgrading your data
 claude-cost uninstall [--purge]   # remove claude-cost; asks before deleting your data
 claude-cost migrate    # upgrade the data store to this version's format (also done automatically on use)
+claude-cost root list [--json]    # every Data root: name, path, account, Desktop session store
+claude-cost root add <path> [--name N] [--desktop-store DIR]   # check, save to config.toml, read it
+claude-cost root rename <root> <name>   # <root> is a name or a path
+claude-cost root remove <root>          # also deletes its requests from the store; Spotlights stay
+claude-cost ingest --root <root>        # read only these roots (repeatable)
 
 # Spotlights from Bash (any Claude session can drive these; no LLM or Jira inside claude-cost)
 claude-cost spotlight list [--json]

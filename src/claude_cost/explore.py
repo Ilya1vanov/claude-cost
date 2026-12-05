@@ -459,6 +459,9 @@ class ExploreRow:
     share: float  # of the slice's total cost, 0..1
     invocations: int | None = None  # Skill grouping only
     avg_cost: float | None = None  # cost per invocation; None without invocations
+    # Project rows only: (Data root, cost, requests) per root the Project's spend is owned
+    # under, in root-path order; empty for other groups.
+    by_root: tuple[tuple[str, float, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -546,9 +549,12 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
         invocations=None) -> ExploreResult:
     dim = DIMENSIONS[spec.group]
     key, sort = _resolve_sort(spec.sort, BREAKDOWN_SORTS, "-value" if dim.chronological else "-cost")
+    split = spec.group == "project"
     all_items = _items(conn, local_day)
-    items, data = _slice(conn, local_day, spec, findings=findings, labels=labels, all_items=all_items)
+    items, data = _slice(conn, local_day, spec, extra=("data_root",) if split else (),
+                         findings=findings, labels=labels, all_items=all_items)
     groups: dict[str, list] = {}
+    roots: dict[str, dict[str, list]] = {}
     for item in items:
         selected = spec.filters.get(spec.group, ())
         for value, keys in dim.parts(item, data[spec.group]):
@@ -557,6 +563,11 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
             g = groups.setdefault(value, [0.0, 0])
             g[0] += dim.cost_of(item, keys)
             g[1] += 1
+            if split:
+                root = (data["data_root"].get(item.message_id) or [NONE])[0]
+                r = roots.setdefault(value, {}).setdefault(root, [0.0, 0])
+                r[0] += dim.cost_of(item, keys)
+                r[1] += 1
     total = sum(i.cost for i in items)
     runs = None
     if invocations is not None:
@@ -578,7 +589,8 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
             groups.setdefault(skill, [0.0, 0])
     rows = [ExploreRow(v, c, n, c / total if total else 0.0,
                        *((runs.get(v, 0), avg_per_invocation(c, runs.get(v, 0)))
-                         if runs is not None else (None, None)))
+                         if runs is not None else (None, None)),
+                       by_root=tuple((p, rc, rn) for p, (rc, rn) in sorted(roots.get(v, {}).items())))
             for v, (c, n) in groups.items()]
     _sorted(rows, lambda r: getattr(r, key), lambda r: r.value, sort.startswith("-"))
     return ExploreResult(spec.group, dim.label, tuple(rows), total, len(items), dim.overlaps(spec), sort,

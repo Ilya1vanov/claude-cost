@@ -3,7 +3,7 @@
 {% block content %}
   <div class="page-head">
     <h1>Drains and Opportunities</h1>
-    <form method="get" action="{{ url_for('findings') }}" class="form-row">
+    <form method="get" action="{{ url_for('findings') }}" class="form-row">{{ root_inputs() }}
       <label>Since <input type="date" name="since" value="{{ since.isoformat() if since }}"></label>
       <button type="submit">Show</button>
     </form>

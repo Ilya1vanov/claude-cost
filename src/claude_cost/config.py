@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .findings import DEFAULT_COMPARE_MODEL, all_thresholds
+from .roots import DataRootInfo, RootNameError, resolve_roots
 
 DEFAULT_PORT = 8765
 DEFAULT_TOP_N = 10
@@ -35,6 +36,7 @@ class Config:
     timezone: str | None = None  # IANA name; None = system local time
     port: int = DEFAULT_PORT
     top_n: int = DEFAULT_TOP_N
+    roots: list[DataRootInfo] = field(default_factory=list)  # data_roots with name, account and own Desktop store
     desktop_stores: list[Path] = field(default_factory=list)  # Desktop session store folders (global + per Data root)
     prices: dict[str, dict[str, float]] = field(default_factory=dict)  # model -> price override
     spotlight_key_pattern: str | None = None  # regex; one Auto-spotlight per key it finds
@@ -102,15 +104,22 @@ def _root_ok(x: Any) -> bool:
     if isinstance(x, str):
         return bool(x)
     return (isinstance(x, dict) and isinstance(x.get("path"), str) and bool(x["path"])
-            and set(x) <= {"path", "desktop_session_store"}
-            and isinstance(x.get("desktop_session_store", ""), str))
+            and set(x) <= {"path", "name", "desktop_session_store"}
+            and isinstance(x.get("desktop_session_store", ""), str)
+            and isinstance(x.get("name", "n"), str) and bool(x.get("name", "n")))
 
 
 def _coerce_roots(v: Any) -> list[Any]:
     if not isinstance(v, list) or not v or not all(_root_ok(x) for x in v):
         raise ConfigError(
-            "data_roots must be a non-empty list of paths or { path = ..., desktop_session_store = ... } "
-            f"tables, got {v!r}")
+            "data_roots must be a non-empty list of paths or { path = ..., name = ..., "
+            "desktop_session_store = ... } tables, got " + repr(v))
+    named: dict[str, str] = {}
+    for x in v:
+        if isinstance(x, dict) and "name" in x:
+            if x["name"] in named:
+                raise ConfigError(f"data_roots: name {x['name']!r} is used by both {named[x['name']]} and {x['path']}")
+            named[x["name"]] = x["path"]
     return v
 
 
@@ -174,8 +183,8 @@ def _parse_prices(text: str) -> Any:
 
 SETTINGS: dict[str, Setting] = {s.name: s for s in [
     Setting("data_roots", "Claude config folders to read (Data roots); CLI: comma-separated. An entry "
-            "can be { path = \"~/.claude\", desktop_session_store = \"...\" } to add that root's Desktop "
-            "session store.",
+            "can be { path = \"~/.claude\", name = \"work\", desktop_session_store = \"...\" } to name "
+            "that root (unique; default: its account email) and add its Desktop session store.",
             None, '["~/.claude"]', '["~/.claude"]', _coerce_roots, _parse_roots),
     Setting("port", "Port for `claude-cost serve` (always bound to 127.0.0.1).",
             DEFAULT_PORT, str(DEFAULT_PORT), str(DEFAULT_PORT),
@@ -216,19 +225,19 @@ for _t in all_thresholds().values():
                                 _int_in(_t.name, _t.minimum), _parse_int(_t.name))
 
 
-def _home(env: Mapping[str, str] | None) -> Path:
+def home(env: Mapping[str, str] | None) -> Path:
     return Path((os.environ if env is None else env).get("HOME", str(Path.home())))
 
 
 def config_path_for(env: Mapping[str, str]) -> Path:
-    home = _home(env)
-    return Path(env.get("CLAUDE_COST_CONFIG_DIR") or home / ".config" / "claude-cost") / "config.toml"
+    home_dir = home(env)
+    return Path(env.get("CLAUDE_COST_CONFIG_DIR") or home_dir / ".config" / "claude-cost") / "config.toml"
 
 
 def default_file_text(env: Mapping[str, str] | None = None) -> str:
     parts = ["# claude-cost settings. Uncomment a line to override its default.\n"]
     for s in SETTINGS.values():
-        found = s.detect(_home(env)) if s.detect else None
+        found = s.detect(home(env)) if s.detect else None
         example = json.dumps(found) if found else s.example
         parts.append(f"\n# {s.doc}\n# {s.name} = {example}\n")
     return "".join(parts)
@@ -259,8 +268,8 @@ def _setting(name: str) -> Setting:
 
 
 def load_config(env: Mapping[str, str]) -> Config:
-    home = _home(env)
-    data_dir = Path(env.get("CLAUDE_COST_DATA_DIR") or home / ".local" / "share" / "claude-cost")
+    home_dir = home(env)
+    data_dir = Path(env.get("CLAUDE_COST_DATA_DIR") or home_dir / ".local" / "share" / "claude-cost")
     config_path = config_path_for(env)
     raw = _read_raw(config_path)
     values: dict[str, Any] = {}
@@ -269,17 +278,21 @@ def load_config(env: Mapping[str, str]) -> Config:
         if name in raw:
             values[name], sources[name] = s.coerce(raw[name]), "config"
         else:
-            found = s.detect(home) if s.detect else None
+            found = s.detect(home_dir) if s.detect else None
             values[name], sources[name] = (found, "default (detected)") if found else (s.default, "default")
     entries = values["data_roots"] or []
-    roots = [Path(e["path"] if isinstance(e, dict) else e).expanduser() for e in entries] \
-        or [home / ".claude"]
+    try:
+        named = resolve_roots(entries or [str(home_dir / ".claude")], home_dir)
+    except RootNameError as e:
+        raise ConfigError(str(e)) from None
+    roots = [r.path for r in named]
     root_stores = [Path(e["desktop_session_store"]).expanduser() for e in entries
                    if isinstance(e, dict) and e.get("desktop_session_store")]
     stores = [Path(p).expanduser() for p in values["desktop_session_stores"]]
     stores += [p for p in root_stores if p not in stores]
     return Config(
         data_roots=roots,
+        roots=named,
         store_path=data_dir / "store.sqlite",
         config_path=config_path,
         timezone=values["timezone"],
@@ -306,13 +319,13 @@ class SettingView:
 
 def describe_settings(config_path: Path, env: Mapping[str, str] | None = None) -> list[SettingView]:
     raw = _read_raw(config_path)
-    home = _home(env)
+    home_dir = home(env)
     out = []
     for name, s in SETTINGS.items():
         if name in raw:
             out.append(SettingView(name, json.dumps(s.coerce(raw[name])), s.default_text, "config"))
         else:
-            found = s.detect(home) if s.detect else None
+            found = s.detect(home_dir) if s.detect else None
             if found:
                 out.append(SettingView(name, json.dumps(found), s.default_text, "default (detected)"))
             else:
@@ -328,11 +341,32 @@ def get_setting(config_path: Path, name: str, env: Mapping[str, str] | None = No
 def set_value(config_path: Path, name: str, text: str) -> str:
     """Validate and write one setting, keeping the file's comments. Returns the stored value."""
     s = _setting(name)
-    value = s.coerce(s.parse(text))
+    return write_value(config_path, name, s.coerce(s.parse(text)))
+
+
+def _toml(value: Any) -> str:
+    """A TOML value: JSON text for scalars and arrays, inline tables for dicts."""
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{_toml_string(k)} = {_toml(v)}" for k, v in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(v) for v in value) + "]"
+    if isinstance(value, str):
+        return _toml_string(value)
+    return json.dumps(value)
+
+
+def _toml_string(text: str) -> str:
+    """A TOML basic string: JSON escapes, but non-ASCII text as is (TOML rejects JSON's surrogate
+    pairs for characters beyond the BMP) and DEL escaped (TOML forbids it raw)."""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def write_value(config_path: Path, name: str, value: Any) -> str:
+    """Write one already validated setting, keeping the file's comments. Returns the stored value."""
     ensure_config_file(config_path)
     _read_raw(config_path)  # refuse to edit a file that is already broken
     lines = config_path.read_text().splitlines()
-    new_line = f"{name} = {json.dumps(value)}"
+    new_line = f"{name} = {_toml(value)}"
     active = re.compile(rf"^{re.escape(name)}\s*=")
     commented = re.compile(rf"^#\s*{re.escape(name)}\s*=")
     start = next((i for i, l in enumerate(lines) if active.match(l)), None)

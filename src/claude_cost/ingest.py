@@ -602,6 +602,8 @@ def _recompute_advisors(conn: sqlite3.Connection, mid: str, owner: dict, attrs, 
 
 def _recompute(conn: sqlite3.Connection, mids: list[str], table: dict) -> None:
     """(Re)decide the owner of each message id from all kept copies and upsert the Request."""
+    order = conn.execute("SELECT value FROM meta WHERE key = 'root_order'").fetchone()
+    rank = {r: i for i, r in enumerate(json.loads(order["value"]) if order else [])}
     for mid in mids:
         rows = conn.execute(
             "SELECT c.*, f.data_root, f.project, f.file_stem, f.first_ts_epoch, f.relocated, "
@@ -615,6 +617,7 @@ def _recompute(conn: sqlite3.Connection, mids: list[str], table: dict) -> None:
         cands = [{
             "file_stem": row["file_stem"], "session_id": row["session_id"],
             "file_first_ts": _epoch_dt(row["first_ts_epoch"]), "root": row["data_root"],
+            "root_rank": rank.get(row["data_root"], len(rank)),
             "project": row["project"], "is_copy": bool(row["is_copy"]),
             "relocated": bool(row["relocated"]), "path": row["path"],
             "is_subagent": row["agent_id"] is not None, "agent_id": row["agent_id"],
@@ -888,7 +891,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
            now: datetime | None = None, price_table: dict | None = None,
            desktop_stores: list[Path] | None = None,
            compact_settings: tuple[int, int] = (compact.MIN_SAMPLE, compact.STEP),
-           key_pattern: str | None = None) -> int:
+           key_pattern: str | None = None,
+           root_order: list[Path] | None = None) -> int:
     """Ingest all Data roots; returns the number of Requests in the store afterwards.
 
     `desktop_stores` are Desktop session store folders (scanned recursively) that link Side
@@ -896,6 +900,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
     the kept Desktop records (empty = no Desktop links); None leaves them as they are.
     `key_pattern` (the configured Spotlight key pattern) lets the one-time migration turn a user
     Spotlight named like a key into that key's Locked auto-spotlight.
+    `root_order` is the configured Data root order (default: `roots`); it breaks ownership
+    ties between copies of a Request under different roots (ADR-0011).
     """
     price_table = pricing.PRICE_TABLE if price_table is None else price_table
     now = now or datetime.now(timezone.utc)
@@ -929,6 +935,14 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                         conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
             touched.update(r[0] for r in conn.execute(
                 "SELECT message_id FROM requests").fetchall())
+        order = json.dumps([str(r) for r in (root_order if root_order is not None else roots)])
+        old_order = conn.execute("SELECT value FROM meta WHERE key = 'root_order'").fetchone()
+        if old_order is None or old_order["value"] != order:
+            # a new root order can move a request whose copies tie across roots
+            touched.update(r[0] for r in conn.execute(
+                "SELECT c.message_id FROM request_copies c JOIN ingest_files f ON f.path = c.path "
+                "GROUP BY c.message_id HAVING COUNT(DISTINCT f.data_root) > 1"))
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('root_order', ?)", (order,))
         stored_mcp = {r[0] for r in conn.execute("SELECT tool_use_id FROM tool_uses WHERE kind = 'mcp'")}
         for root in roots:
             for path, project, stem, sub in _transcripts(root):
@@ -1036,16 +1050,9 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
             cache.store_missing_baselines(conn)
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('last_ingest_epoch', ?)",
                      (str(now.timestamp()),))
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('explore_dims', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('turns', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('subagent_compactions_v2', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('advisor_calls', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('web_searches', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_attribution', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_invocations', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_confirmation', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_body_link', '1')")
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('mcp_results', '1')")
+        if set(root_order or roots) <= set(roots):  # a partial ingest leaves the other roots to rebuild
+            for marker in REBUILD_MARKERS:
+                conn.execute("INSERT OR REPLACE INTO meta VALUES (?, '1')", (marker,))
     reprice(conn, price_table)
     _store_compact(conn, price_table, compact_settings, changed or desktop_changed)
     spotlight_migration.run(conn)  # once, after the Sessions are grouped

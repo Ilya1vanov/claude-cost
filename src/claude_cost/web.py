@@ -3,21 +3,26 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import sqlite3
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-from typing import Callable
+from typing import Callable, Sequence
 from urllib.parse import urlsplit
 
-from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, url_for
+from flask import Flask, Response, abort, g, has_request_context, jsonify, redirect, render_template, request, url_for
 from markupsafe import Markup, escape
 
 from . import explore
 from .cache import COLD
+from .config import ConfigError
 from .explore import ExploreSpec
 from .localtime import parse_since
 from .findings import DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, format_avoidable
 from .query import COMPARISON_MODES, CUSTOM_MODE, DEFAULT_PERIOD_MODE, PERIOD_MODES, Period, QueryService, resolve_periods
 from .releases import Release
+from .root_ops import RootManager
+from .roots import DataRootInfo, RootError
+from .store import StoreError
 from .spotlights import SpotlightError
 from .tooltips import TOOLTIPS
 
@@ -74,15 +79,24 @@ def _host_name(netloc: str) -> str:
     return netloc.rpartition(":")[0] if netloc.rpartition(":")[2].isdigit() else netloc
 
 
+DOT_COLORS = [f"var(--s{n})" for n in range(1, 7)]  # a Data root keeps its color by config position
+
 HEALTH = "claude-cost"  # what GET /healthz answers, so `serve` recognises a running instance
 
 
-def create_app(service_factory: Callable[[], QueryService],
+def create_app(service_factory: Callable[..., QueryService],
                now: Callable[[], datetime],
                refresh: Callable[[], object] | None = None, top_n: int = 10,
-               update_available: Callable[[], Release | None] | None = None) -> Flask:
-    """`service_factory` is called per request. `refresh` runs ingest: on page load when the
-    last ingest is older than the refresh_stale_seconds setting (60 s), and on POST /refresh (the Refresh button)."""
+               update_available: Callable[[], Release | None] | None = None,
+               roots: Callable[[], Sequence[DataRootInfo]] | None = None,
+               manage_roots: RootManager | None = None) -> Flask:
+    """`service_factory` is called per request; with `roots` (the configured Data roots, read per request)
+    it gets the selected roots (a list, in config order; None when no `root` parameter picks a subset),
+    else no argument. The selection is the repeated `root=<name>` query parameter; names that are not
+    configured are ignored, and none left means every root. `refresh` runs ingest: on page load when the
+    last ingest is older than the refresh_stale_seconds setting (60 s), and on POST /refresh (the Refresh button).
+    `manage_roots` (add, rename, remove; each raises RootError when it refuses) turns on POST /roots/add,
+    /roots/rename and /roots/remove and the matching controls in the header panel."""
     app = Flask(__name__)
 
     @app.before_request
@@ -106,8 +120,45 @@ def create_app(service_factory: Callable[[], QueryService],
     app.jinja_env.globals["tooltip"] = TOOLTIPS.__getitem__  # a missing key raises KeyError
     make_service = service_factory
 
+    def selected_roots() -> list[DataRootInfo]:
+        """The Data roots this request counts: the valid `root` names in the URL, else every root."""
+        every = list(roots())
+        names = set(request.args.getlist("root"))
+        return [r for r in every if r.name in names] or every
+
+    def explicit_root_names() -> list[str]:
+        """`root` names to carry in links: only when the URL picks a proper subset."""
+        if roots is None or not has_request_context():
+            return []
+        chosen = selected_roots()
+        return [] if len(chosen) == len(roots()) else [r.name for r in chosen]
+
+    @app.template_global()
+    def root_inputs() -> Markup:
+        """Hidden `root` fields for a GET form: a browser replaces the action's query with the form's
+        fields, so the picked Data roots must ride as fields."""
+        return Markup("".join(f'<input type="hidden" name="root" value="{escape(n)}">'
+                              for n in explicit_root_names()))
+
+    @app.url_defaults
+    def keep_root_selection(endpoint, values):
+        if endpoint != "static" and "root" not in values and (names := explicit_root_names()):
+            values["root"] = names
+
+    @app.context_processor
+    def root_select():
+        if roots is None:
+            return {}
+        chosen = selected_roots()
+        return {"data_roots": [(i, i in chosen, DOT_COLORS[n % len(DOT_COLORS)]) for n, i in enumerate(roots())],
+                "all_roots_selected": len(chosen) == len(roots()), "can_manage_roots": manage_roots is not None}
+
     def service_factory() -> QueryService:
-        svc = make_service()
+        if roots is None:
+            svc = make_service()
+        else:
+            chosen = selected_roots()
+            svc = make_service(None if len(chosen) == len(roots()) else chosen)
         g.setdefault("services", []).append(svc)
         return svc
 
@@ -135,6 +186,11 @@ def create_app(service_factory: Callable[[], QueryService],
         return Markup(f'<a href="{escape(url_for("session_timeline", session_id=session_id, **args))}" '
                       f'class="id" title="{sid}">{label}</a>')
 
+    @app.template_global()
+    def root_name(path: str) -> str:
+        """A Data root by its configured name, the path when it is no longer configured."""
+        return next((r.name for r in roots() if str(r.path) == path), path) if roots else path
+
     app.add_template_global(short_model)
     app.add_template_global(model_family)
     app.add_template_global(setting_change_label)
@@ -146,6 +202,32 @@ def create_app(service_factory: Callable[[], QueryService],
             g.project_names = helper_service().project_names()
         return g.project_names.get(key, key)
 
+    if manage_roots is not None:
+        def root_change(action: Callable[[], DataRootInfo | tuple[DataRootInfo, str | None]]):
+            """Run a root change; the answer is JSON for the header panel: the root's name (with a
+            `warning` when the change was made but something after it failed), or an error to show inline."""
+            try:
+                done = action()
+                root, warning = done if isinstance(done, tuple) else (done, None)
+                return jsonify(name=root.name, **({"warning": warning} if warning else {}))
+            except RootError as e:
+                return jsonify(error=str(e)), 400
+            except (ConfigError, OSError, sqlite3.Error, StoreError) as e:  # the panel shows the real message
+                return jsonify(error=str(e) or type(e).__name__), 500
+
+        @app.post("/roots/add")
+        def add_root():
+            f = request.form
+            return root_change(lambda: manage_roots.add(f.get("path", ""), f.get("name"), f.get("desktop_store")))
+
+        @app.post("/roots/rename")
+        def rename_root():
+            return root_change(lambda: manage_roots.rename(request.form.get("root", ""), request.form.get("name", "")))
+
+        @app.post("/roots/remove")
+        def remove_root():
+            return root_change(lambda: manage_roots.remove(request.form.get("root", "")))
+
     @app.get("/healthz")
     def healthz():
         return HEALTH, 200, {"Content-Type": "text/plain"}
@@ -154,7 +236,7 @@ def create_app(service_factory: Callable[[], QueryService],
     def force_refresh():
         if refresh:
             refresh()
-        return redirect(url_for("dashboard"))
+        return redirect(url_for("dashboard"))  # url_defaults carries the selection
 
     @app.get("/")
     def dashboard():

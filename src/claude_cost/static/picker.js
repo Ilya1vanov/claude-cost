@@ -77,7 +77,9 @@
       var n = ++latest;
       var params = new URLSearchParams({ q: input.value, name: root.dataset.name || "" });
       picked.forEach(function (id) { params.append("exclude", id); });
-      fetch(root.dataset.searchUrl + "?" + params)
+      var url = new URL(root.dataset.searchUrl, location.href);   // may already carry ?root=
+      params.forEach(function (v, k) { url.searchParams.append(k, v); });
+      fetch(url)
         .then(function (r) { return r.json(); })
         .then(function (d) { if (n === latest) show(d.results, input.value.trim() === ""); })
         .catch(function () { if (n === latest) { list.replaceChildren(); list.hidden = true; } });
