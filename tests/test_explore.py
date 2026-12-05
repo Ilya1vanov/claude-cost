@@ -22,7 +22,7 @@ def _rows(svc, group, **filters):
 def svc(root, service_for):
     root.write_transcript("proj-a", "s1", [
         req("m1", "2026-10-29T10:00:00Z", output=M, git_branch="main", effort="high",
-            tools=("Bash", "Read"), skills=("tdd",)),
+            tools=("Bash", "Read"), attribution_skill="tdd"),
         req("m2", "2026-10-29T11:00:00Z", model="claude-sonnet-5", output=M, git_branch="feat",
             effort="low", tools=("Bash",), speed="fast", lines=2),
     ])
@@ -64,14 +64,13 @@ def test_group_by_date_lists_local_days_newest_first(svc):
     assert [r.value for r in res.rows] == ["2026-10-30", "2026-10-29"]
 
 
-def test_tool_and_skill_groups_overlap_and_are_flagged(svc):
+def test_tool_group_overlaps_and_is_flagged(svc):
     res = svc.explore(_spec("tool"))
     rows = {r.value: r for r in res.rows}
     assert res.overlapping
     assert rows["Bash"].requests == 2 and rows["Read"].requests == 1
     assert rows["Bash"].cost == pytest.approx(20.0 + _sonnet_cost(svc))
     assert rows["(none)"].requests == 3
-    assert _rows(svc, "skill")["tdd"].requests == 1
     assert res.total_requests == 5  # distinct requests, not the sum of the groups
 
 
@@ -129,7 +128,7 @@ def test_tools_on_later_streamed_lines_are_unioned(root, service_for):
     root.write_transcript("p", "s", [req("m", "2026-10-30T10:00:00Z", output=10, lines=3,
                                           tools=("Bash",), skills=("x:y",))])
     svc = service_for(root)
-    assert set(_rows(svc, "tool")) == {"Bash", "Skill"} and set(_rows(svc, "skill")) == {"x:y"}
+    assert set(_rows(svc, "tool")) == {"Bash", "Skill"}
 
 
 def test_spec_url_round_trip_and_drill_down():

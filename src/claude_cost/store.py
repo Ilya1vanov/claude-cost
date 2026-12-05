@@ -335,9 +335,18 @@ def _to_v3(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'web_searches'")
 
 
+def _to_v4(conn: sqlite3.Connection) -> None:
+    """Skill attribution (ADR-0010): the `attributionSkill` each Request was recorded with, kept
+    apart from `request_skills` (the union Unused listing reads). The next ingest re-reads every
+    transcript while its `skill_attribution` marker is absent (see `ingest.REBUILD_MARKERS`)."""
+    conn.execute("CREATE TABLE IF NOT EXISTS request_attribution "
+                 "(message_id TEXT PRIMARY KEY, skill TEXT NOT NULL)")
+    conn.execute("DELETE FROM meta WHERE key = 'skill_attribution'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4]
 LATEST_VERSION = len(MIGRATIONS)
 
 

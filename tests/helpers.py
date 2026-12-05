@@ -43,6 +43,7 @@ class Req:
     effort: str | None = None  # record effort ("low" | "medium" | "high")
     tools: tuple[str, ...] = ()  # tool_use blocks (names) on the first streamed line
     skills: tuple[str, ...] = ()  # Skill tool calls (input.skill) on the last streamed line
+    attribution_skill: str | None = None  # record attributionSkill; None = key absent
     text: str = "x"  # assistant text block, on the first streamed line ("" = none)
     tool_calls: tuple[tuple[str, dict], ...] = ()  # (name, input) tool_use blocks, last streamed line
     advisor: Advisor | None = None  # usage.iterations = [message, advisor_message, message]
@@ -101,6 +102,8 @@ def assistant_lines(r: Req, session_id: str) -> list[dict]:
             rec["gitBranch"] = r.git_branch
         if r.effort:
             rec["effort"] = r.effort
+        if r.attribution_skill:
+            rec["attributionSkill"] = r.attribution_skill
         if i == 0:
             rec["message"]["content"] += [
                 {"type": "tool_use", "id": f"t{n}", "name": t, "input": {}}

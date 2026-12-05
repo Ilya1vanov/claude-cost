@@ -31,7 +31,7 @@ def _parse_ts(value: str) -> datetime:
 # `meta` rows a store gets once it holds what a newer version records; a store lacking one re-reads
 # every transcript once (Explore attributes, Turns, Subagent compactions keyed by stem and agent)
 REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_calls",
-                   "web_searches")
+                   "web_searches", "skill_attribution")
 
 RETENTION_DAYS = 60
 
@@ -359,10 +359,12 @@ def _parse_lines(lines: list[bytes], stem: str) -> Parsed:
             continue
         out = usage.get("output_tokens") or 0
         tools, skills = _tool_use(msg.get("content"), rec.get("attributionSkill"))
+        attributed = _str_or_empty(rec.get("attributionSkill"))
         if mid in reqs:
             reqs[mid]["output"] = max(reqs[mid]["output"], out)
             reqs[mid]["tools"] |= tools  # one streamed line per content block: union them
             reqs[mid]["skills"] |= skills
+            reqs[mid]["attributed"] = reqs[mid]["attributed"] or attributed
             _merge_advisors(reqs[mid]["advisors"], _advisor_iterations(usage))
             continue
         fork = rec.get("forkedFrom")
@@ -392,6 +394,7 @@ def _parse_lines(lines: list[bytes], stem: str) -> Parsed:
             "effort": _str_or_empty(rec.get("effort")),
             "tools": tools,
             "skills": skills,
+            "attributed": attributed,
             "advisors": _advisor_iterations(usage),  # every streamed line repeats them
         }
     return parsed
@@ -428,6 +431,8 @@ def _store_copies(conn: sqlite3.Connection, path: Path, reqs: dict[str, dict]) -
                          [(mid, t) for t in sorted(r["tools"])])
         conn.executemany("INSERT OR IGNORE INTO request_skills VALUES (?,?)",
                          [(mid, s) for s in sorted(r["skills"])])
+        if r["attributed"]:
+            conn.execute("INSERT OR REPLACE INTO request_attribution VALUES (?,?)", (mid, r["attributed"]))
         conn.executemany(
             "INSERT INTO copy_advisors VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(path, message_id, n) "
             "DO UPDATE SET model = CASE WHEN model = 'unknown' THEN excluded.model ELSE model END, "
@@ -511,7 +516,7 @@ def _recompute_advisors(conn: sqlite3.Connection, mid: str, owner: dict, attrs, 
     prefix = f"{mid}#advisor-"
     old = [x[0] for x in conn.execute(ADVISOR_LOOKUP_SQL, (prefix, prefix + "$"))]
     for table_name in ("requests", "request_surface", "request_attrs", "request_dims",
-                       "request_tools"):
+                       "request_tools", "request_attribution"):
         conn.executemany(f"DELETE FROM {table_name} WHERE message_id = ?", [(i,) for i in old])
     parent = owner["req"]
     dims = conn.execute("SELECT git_branch FROM request_dims WHERE message_id = ?", (mid,)).fetchone()
@@ -533,6 +538,8 @@ def _recompute_advisors(conn: sqlite3.Connection, mid: str, owner: dict, attrs, 
         conn.execute("INSERT OR REPLACE INTO request_dims VALUES (?,?,?)",
                      (aid, dims["git_branch"] if dims else "", ""))
         conn.execute("INSERT OR REPLACE INTO request_tools VALUES (?,?)", (aid, "advisor"))
+        conn.execute("INSERT OR REPLACE INTO request_attribution "
+                     "SELECT ?, skill FROM request_attribution WHERE message_id = ?", (aid, mid))
 
 
 def _recompute(conn: sqlite3.Connection, mids: list[str], table: dict) -> None:
@@ -910,6 +917,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('subagent_compactions_v2', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('advisor_calls', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('web_searches', '1')")
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_attribution', '1')")
     reprice(conn, price_table)
     _store_compact(conn, price_table, compact_settings, changed or desktop_changed)
     spotlight_migration.run(conn)  # once, after the Sessions are grouped

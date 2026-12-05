@@ -8,7 +8,7 @@ group-by with no further wiring (web form, URL and CSV are generated from the re
 
 Semantics:
 - Filters on different dimensions AND together; several values of one dimension OR.
-- A request may have several values on a dimension (tool, skill): it then counts in each
+- A request may have several values on a dimension (tool): it then counts in each
   group (`overlapping`), while the total counts it once.
 - Cost component and Cache event split a request's cost across their values; filtering
   by them also restricts the cost counted to the selected parts.
@@ -264,7 +264,7 @@ for _d in (
     FindingDimension("drain", "Drain", "drain"),
     FindingDimension("opportunity", "Opportunity", "opportunity"),
     _scalar("tool", "Tool", "SELECT message_id, tool FROM request_tools", overlapping=True),
-    _scalar("skill", "Skill", "SELECT message_id, skill FROM request_skills", overlapping=True),
+    _scalar("skill", "Skill", "SELECT message_id, skill FROM request_attribution", missing="(no skill)"),
 ):
     register(_d)
 
