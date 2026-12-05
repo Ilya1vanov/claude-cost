@@ -561,3 +561,25 @@ td.tree-node { min-width: 280px; }
 .fp-calbox .period-cal { border-left: 0; padding-left: 0; }
 .fp-calbox .cal-nav { left: 0; }
 .fp-range { margin: 0; font-size: 13px; color: var(--muted); min-height: 1.45em; }
+
+/* Data root select (header) */
+.root-select { position: relative; }
+.root-trigger { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; font-weight: 500; white-space: nowrap; display: inline-flex; gap: 8px; align-items: center; color: var(--text); }
+.root-trigger:hover { background: var(--surface-2); filter: none; }
+.root-dots { display: inline-flex; gap: 2px; }
+.root-label { display: inline-block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.root-caret { color: var(--muted); }
+.root-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+.root-panel { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 8px; min-width: 340px; max-width: min(520px, 90vw); }
+.root-row { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 6px; }
+.root-row:hover { background: var(--surface-2); }
+.root-head:hover { background: none; }
+.root-pick { display: flex; gap: 10px; align-items: center; flex: 1; min-width: 0; cursor: pointer; }
+.root-row .grow { flex: 1; min-width: 0; }
+.root-name { display: block; font-weight: 600; }
+.root-meta { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.root-link { background: none; border: 0; color: var(--accent); padding: 4px 8px; min-height: 0; font-weight: 500; cursor: pointer; }
+.root-link:hover { text-decoration: underline; filter: none; }
+.root-only { visibility: hidden; font-size: 12px; }
+.root-row:hover .root-only, .root-row:focus-within .root-only { visibility: visible; }
+@media (max-width: 720px) { .root-select { margin-left: auto; } .topbar form { margin-left: 0; } }

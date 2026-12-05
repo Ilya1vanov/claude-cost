@@ -31,7 +31,7 @@
     <div class="table-wrap"><table id="breakdowns-table">
       <tr>{{ ui.sort_th('breakdowns_page', spec, result.sort, 'value', result.label) }}{{ ui.sort_th('breakdowns_page', spec, result.sort, 'cost', 'Cost', 'num') }}{{ ui.sort_th('breakdowns_page', spec, result.sort, 'requests', 'Requests', 'num') }}{{ ui.sort_th('breakdowns_page', spec, result.sort, 'share', 'Share %', 'num') }}<th></th></tr>
       {% for r in result.shown %}
-      <tr><td>{% if result.group == "component" %}{{ ui.component(r.value) }}{% elif result.group == "project" %}<span{% if r.by_root|length > 1 %} class="root-split" title="{% for p, c, n in r.by_root %}{{ p }}: ${{ fmt_cost(c) }} ({{ n }} requests){{ '; ' if not loop.last }}{% endfor %}"{% endif %}>{{ project_name(r.value) }}</span>{% else %}{{ r.value }}{% endif %}</td>
+      <tr><td>{% if result.group == "component" %}{{ ui.component(r.value) }}{% elif result.group == "project" %}<span{% if r.by_root|length > 1 %} class="root-split" title="{% for p, c, n in r.by_root %}{{ root_name(p) }}: ${{ fmt_cost(c) }} ({{ n }} requests){{ '; ' if not loop.last }}{% endfor %}"{% endif %}>{{ project_name(r.value) }}</span>{% else %}{{ r.value }}{% endif %}</td>
         <td class="num">${{ fmt_cost(r.cost) }}</td><td class="num">{{ r.requests }}</td><td class="num">{{ fmt_share(r.share) }}</td>
         <td class="num"><a href="{{ page_url('sessions_page', spec.drill(result.group, r.value)) }}">sessions</a></td></tr>
       {% endfor %}
