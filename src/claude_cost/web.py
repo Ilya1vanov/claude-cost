@@ -510,7 +510,7 @@ def create_app(service_factory: Callable[[], QueryService],
         result = run_page(service, service.explore, spec)
         top = top_by_cost(result.rows, lambda r: r.value)
         return render_template(
-            "explore.html", spec=spec, result=result, breakdown_dims=explore.breakdowns(),
+            "explore.html", spec=spec, result=result, split_extension=explore.split_extension, breakdown_dims=explore.breakdowns(),
             filters=filter_ui(service, spec), fmt_cost=explore.fmt_cost,
             fmt_share=explore.fmt_share,
             chart_data={"label": result.label,
