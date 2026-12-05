@@ -186,6 +186,18 @@ def test_removing_the_last_root_is_refused(two):
     assert names(env) == ["a"] and stored(env) == 1
 
 
+@pytest.mark.parametrize("argv", [["root", "rename", "nope", "x"], ["root", "remove", "nope"],
+                                  ["ingest", "--root", "nope"], ["today", "--root", "nope"]])
+def test_an_unknown_root_reference_exits_2(two, argv):
+    assert run(argv, two[2])[0] == 2
+
+
+def test_other_root_refusals_exit_1(two):
+    a, b, env = two
+    assert run(["root", "remove", "a"], env)[0] == 1  # the last root
+    assert run(["root", "add", str(a.path)], env)[0] == 1  # already a root
+
+
 def test_remove_of_an_unknown_root_is_refused(two):
     a, b, env = two
     fails(["root", "remove", "nope"], env, "nope", "a")

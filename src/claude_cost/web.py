@@ -5,7 +5,7 @@ import dataclasses
 import re
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-from typing import Callable, Protocol, Sequence
+from typing import Callable, Sequence
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, abort, g, has_request_context, jsonify, redirect, render_template, request, url_for
@@ -18,6 +18,7 @@ from .localtime import parse_since
 from .findings import DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, format_avoidable
 from .query import COMPARISON_MODES, CUSTOM_MODE, PERIOD_MODES, Period, QueryService, resolve_periods
 from .releases import Release
+from .root_ops import RootManager
 from .roots import DataRootInfo, RootError
 from .spotlights import SpotlightError
 from .tooltips import TOOLTIPS
@@ -73,13 +74,6 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 def _host_name(netloc: str) -> str:
     """The host of a Host header or Origin netloc, without its port."""
     return netloc.rpartition(":")[0] if netloc.rpartition(":")[2].isdigit() else netloc
-
-
-class RootManager(Protocol):
-    """Changes the configured Data roots (cli.RootManager); each method raises RootError when it refuses."""
-    def add(self, path: str, name: str | None, desktop_store: str | None) -> DataRootInfo: ...
-    def rename(self, root: str, name: str) -> DataRootInfo: ...
-    def remove(self, root: str) -> DataRootInfo: ...
 
 
 DOT_COLORS = [f"var(--s{n})" for n in range(1, 7)]  # a Data root keeps its color by config position

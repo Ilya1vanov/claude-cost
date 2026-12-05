@@ -1452,8 +1452,12 @@ class QueryService:
         """
         _, defs, member = self._spotlight_state()
         rows = self._request_rows()
+        by_id = {d.id: d for d in defs}
+
+        def has_any(d, seen=frozenset()) -> bool:  # picks of its own or in an included Spotlight, in any root
+            return bool(d.picked) or any(has_any(by_id[i], seen | {d.id}) for i in d.includes - seen)
         out = [self._summary(d, member[d.id].members, rows) for d in defs
-               if not self._scoped or member[d.id].members]  # no members in the selection: hidden
+               if not self._scoped or member[d.id].members or not has_any(d)]  # members, none selected: hidden
         return sorted(out, key=lambda s: (-s.total, s.name))
 
     def _session_aggregates(self, lo: float, hi: float) -> dict[str, _SessionAggregate]:

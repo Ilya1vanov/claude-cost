@@ -1,5 +1,6 @@
 """Spotlights under a Data root selection (#168): members, totals, hiding, suggestions, CLI --root."""
 import io
+import json
 import os
 
 import pytest
@@ -99,3 +100,18 @@ def test_cli_commands_take_root(two, configure):
     assert code == 0 and "a1" in out and "b1" not in out
     code, _, err = run(["list", "--root", "nope"], env)
     assert code == 2 and "nope" in err
+
+
+def test_a_spotlight_with_no_members_at_all_stays_visible_under_a_selection(service_for, two):
+    build(service_for, two, "ab").create_spotlight("Fresh", [])
+    assert "Fresh" in {x.name for x in build(service_for, two, "b").spotlights()}
+
+
+def test_cli_prints_data_roots_line_in_text_not_in_json(two, configure):
+    env = cenv(two, configure)
+    name_a = two[0].path.name
+    for argv in (["list"], ["show", "PROJ-1"], ["suggestions"], ["search", "1"]):
+        _, out, _ = run([*argv, "--root", name_a], env)
+        assert out.splitlines()[0] == f"Data roots: {name_a}", argv
+        _, out, _ = run([*argv, "--root", name_a, "--json"], env)
+        json.loads(out)  # pure JSON: no Data roots line

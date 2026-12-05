@@ -27,7 +27,8 @@ from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
 from .query import PeriodComparison, QueryService
-from .roots import DataRootInfo, RootError, data_roots_line, match_root, select_roots
+from .root_ops import RootManager
+from .roots import DataRootInfo, RootError, UnknownRootError, data_roots_line, match_root, select_roots
 from .spotlights import SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
@@ -291,6 +292,9 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
     validates names and Sessions and raises SpotlightError."""
     svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
     action = args.spotlight_action
+    if action in ("list", "show", "suggestions", "search") and not args.json \
+            and not (action == "list" and args.dismissed):  # Dismissed keys are not per root
+        _print_roots_line(config, selected, out)
     if action == "list" and args.dismissed:
         rows = svc.dismissed_key_rows()
         if args.json:
@@ -413,45 +417,6 @@ def _update_checker(config: Config, now_fn: Callable[[], datetime],
         enabled=config.update_check)
 
 
-class RootManager:
-    """What the dashboard header calls to add, rename and remove Data roots (the same root_ops as the
-    `root` subcommands). `config` is the config as last written: every change reloads it, so the
-    running dashboard follows. `lock` is shared with Refresh so ingests do not overlap."""
-
-    def __init__(self, env: Mapping[str, str], now_fn: Callable[[], datetime], lock: threading.Lock) -> None:
-        self.env, self.now_fn, self.lock = env, now_fn, lock
-        self.home = config_mod._home(env)
-        self.config = load_config(env)
-
-    def _reload(self) -> None:
-        self.config = load_config(self.env)
-
-    def add(self, path: str, name: str | None, desktop_store: str | None) -> DataRootInfo:
-        with self.lock:
-            root = root_ops.add_root(self.config, self.home, path, (name or "").strip() or None,
-                                     (desktop_store or "").strip() or None)
-            self._reload()  # the new root's Desktop store is read from the config as written
-            _ingest(self.config, self.now_fn(), roots=[root.path])
-            return root
-
-    def rename(self, root: str, name: str) -> DataRootInfo:
-        with self.lock:
-            renamed = root_ops.rename_root(self.config, self.home, root, name.strip())
-            self._reload()
-            return renamed
-
-    def remove(self, root: str) -> DataRootInfo:
-        with self.lock:
-            gone = root_ops.remove_root(self.config, self.home, root)
-            conn = store.connect(self.config.store_path)
-            try:
-                root_ops.delete_root_data(conn, gone.path, pricing.build_table(self.config.prices))
-            finally:
-                conn.close()
-            self._reload()
-            return gone
-
-
 def cmd_serve(config: Config, now_fn: Callable[[], datetime], out, err, run_server: Callable,
               show_tab: Callable[[str], object], probe_server: Callable[[str], str | None],
               update_available: Callable[[], releases_mod.Release | None],
@@ -470,7 +435,8 @@ def cmd_serve(config: Config, now_fn: Callable[[], datetime], out, err, run_serv
         return 1
     lock = threading.Lock()
 
-    manager = RootManager(env, now_fn, lock) if env is not None else None
+    manager = RootManager(env, lambda config, roots: _ingest(config, now_fn(), roots=roots), lock) \
+        if env is not None else None
 
     def current() -> Config:  # the config as the header last changed it
         return manager.config if manager else config
@@ -664,7 +630,7 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, installer: Installer
 
 def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err) -> int:
     """`root list` shows every Data root; `add`, `rename` and `remove` change them (root_ops)."""
-    home = config_mod._home(env)
+    home = config_mod.home(env)
     if args.root_action == "add":
         root = root_ops.add_root(config, home, args.path, args.name, args.desktop_store)
         new = load_config(env)  # the config as written, to ingest the new root with its Desktop store
@@ -733,21 +699,17 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sub = parser.add_subparsers(dest="command", required=True)
     root_help = "count only this Data root, by name or path (repeatable; default: all)"
 
-    def add_root(p):
-        p.add_argument("--root", action="append", default=[], help=root_help)
-    sub.add_parser("today", help="print today's spend").add_argument(
-        "--root", action="append", default=[], help=root_help)
-    sub.add_parser("week", help="print this calendar week's spend compared with the previous week") \
-        .add_argument("--root", action="append", default=[], help=root_help)
+    def add_root(p, help=root_help):
+        p.add_argument("--root", action="append", default=[], help=help)
+    add_root(sub.add_parser("today", help="print today's spend"))
+    add_root(sub.add_parser("week", help="print this calendar week's spend compared with the previous week"))
     p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
-    p_drains.add_argument("--root", action="append", default=[], help=root_help)
-    sub.add_parser("compact", help="show the learned Compact threshold per model") \
-        .add_argument("--root", action="append", default=[], help=root_help)
+    add_root(p_drains)
+    add_root(sub.add_parser("compact", help="show the learned Compact threshold per model"))
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
     p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
-    p_ingest.add_argument("--root", action="append", default=[], help="read only this Data root, by name or "
-                          "path (repeatable)")
+    add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
     p_ingest.add_argument("--rebuild", action="store_true",
                           help="re-read every transcript that still exists and recompute all requests")
     p_update = sub.add_parser("update", help="install the latest Release")
@@ -839,6 +801,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                          probe_server, update_available, releases, installer, dashboard, ask)
     except store.StoreError as e:
         return _store_failure(e, config.store_path, err)
+    except RootError as e:  # an unknown root reference exits 2; any other refusal 1
+        print(f"claude-cost: {e}", file=err)
+        return 2 if isinstance(e, UnknownRootError) else 1
     if args.command not in ("serve", "config", "update", "uninstall") and not getattr(args, "json", False) and code == 0:
         if update_available():
             print(UPDATE_NOTICE, file=err)
@@ -858,17 +823,9 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command == "migrate":
         return cmd_migrate(config, out)
     if args.command == "root":
-        try:
-            return cmd_root(args, config, env, now_fn(), out, err)
-        except RootError as e:
-            print(f"claude-cost: {e}", file=err)
-            return 1
+        return cmd_root(args, config, env, now_fn(), out, err)
     if args.command in ("today", "week", "drains", "compact"):
-        try:
-            selected = select_roots(config.roots, args.root, config_mod._home(env))
-        except RootError as e:
-            print(f"claude-cost: {e}", file=err)
-            return 2
+        selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.command == "compact":
             return cmd_compact(config, now_fn(), out, err, selected)
         if args.command == "drains":
@@ -882,22 +839,16 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_prices(config, now_fn(), out, err)
     if args.command == "spotlight":
         try:
-            selected = select_roots(config.roots, getattr(args, "root", []), config_mod._home(env))
+            selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
             return cmd_spotlight(args, config, now_fn(), out, err, selected)
-        except RootError as e:
-            print(f"claude-cost: {e}", file=err)
-            return 2
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1
     if args.command == "ingest":
         try:
-            home = config_mod._home(env)
+            home = config_mod.home(env)
             roots = [match_root(config.roots, r, home).path for r in args.root]
             return cmd_ingest(config, now_fn(), out, err, args.rebuild, roots)
-        except RootError as e:
-            print(f"claude-cost: {e}", file=err)
-            return 1
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1

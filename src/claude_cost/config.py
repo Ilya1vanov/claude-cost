@@ -219,19 +219,19 @@ for _t in all_thresholds().values():
                                 _int_in(_t.name, _t.minimum), _parse_int(_t.name))
 
 
-def _home(env: Mapping[str, str] | None) -> Path:
+def home(env: Mapping[str, str] | None) -> Path:
     return Path((os.environ if env is None else env).get("HOME", str(Path.home())))
 
 
 def config_path_for(env: Mapping[str, str]) -> Path:
-    home = _home(env)
-    return Path(env.get("CLAUDE_COST_CONFIG_DIR") or home / ".config" / "claude-cost") / "config.toml"
+    home_dir = home(env)
+    return Path(env.get("CLAUDE_COST_CONFIG_DIR") or home_dir / ".config" / "claude-cost") / "config.toml"
 
 
 def default_file_text(env: Mapping[str, str] | None = None) -> str:
     parts = ["# claude-cost settings. Uncomment a line to override its default.\n"]
     for s in SETTINGS.values():
-        found = s.detect(_home(env)) if s.detect else None
+        found = s.detect(home(env)) if s.detect else None
         example = json.dumps(found) if found else s.example
         parts.append(f"\n# {s.doc}\n# {s.name} = {example}\n")
     return "".join(parts)
@@ -262,8 +262,8 @@ def _setting(name: str) -> Setting:
 
 
 def load_config(env: Mapping[str, str]) -> Config:
-    home = _home(env)
-    data_dir = Path(env.get("CLAUDE_COST_DATA_DIR") or home / ".local" / "share" / "claude-cost")
+    home_dir = home(env)
+    data_dir = Path(env.get("CLAUDE_COST_DATA_DIR") or home_dir / ".local" / "share" / "claude-cost")
     config_path = config_path_for(env)
     raw = _read_raw(config_path)
     values: dict[str, Any] = {}
@@ -272,11 +272,11 @@ def load_config(env: Mapping[str, str]) -> Config:
         if name in raw:
             values[name], sources[name] = s.coerce(raw[name]), "config"
         else:
-            found = s.detect(home) if s.detect else None
+            found = s.detect(home_dir) if s.detect else None
             values[name], sources[name] = (found, "default (detected)") if found else (s.default, "default")
     entries = values["data_roots"] or []
     try:
-        named = resolve_roots(entries or [str(home / ".claude")], home)
+        named = resolve_roots(entries or [str(home_dir / ".claude")], home_dir)
     except RootNameError as e:
         raise ConfigError(str(e)) from None
     roots = [r.path for r in named]
@@ -313,13 +313,13 @@ class SettingView:
 
 def describe_settings(config_path: Path, env: Mapping[str, str] | None = None) -> list[SettingView]:
     raw = _read_raw(config_path)
-    home = _home(env)
+    home_dir = home(env)
     out = []
     for name, s in SETTINGS.items():
         if name in raw:
             out.append(SettingView(name, json.dumps(s.coerce(raw[name])), s.default_text, "config"))
         else:
-            found = s.detect(home) if s.detect else None
+            found = s.detect(home_dir) if s.detect else None
             if found:
                 out.append(SettingView(name, json.dumps(found), s.default_text, "default (detected)"))
             else:

@@ -7,6 +7,7 @@ import threading
 import pytest
 
 from claude_cost import cli
+from claude_cost.root_ops import RootManager
 from claude_cost.roots import DataRootInfo
 from claude_cost.web import create_app
 from conftest import NOW
@@ -24,7 +25,7 @@ def made(tmp_path, configure):
     b.write_transcript("p", "s-b", [req("m2", "2026-10-30T02:00:00Z", output=M)])
     env = configure(a)
     cli._ingest(cli.load_config(env), NOW)
-    manager = cli.RootManager(env, lambda: NOW, threading.Lock())
+    manager = RootManager(env, lambda config, roots: cli._ingest(config, NOW, roots=roots), threading.Lock())
     app = create_app(lambda selected=None: cli._open(manager.config, selected), lambda: NOW,
                      roots=lambda: manager.config.roots, manage_roots=manager)
     return app.test_client(), a, b, env

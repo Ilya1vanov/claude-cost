@@ -20,6 +20,10 @@ class RootError(ValueError):
     """A Data root operation was refused; the message is safe to show to the user."""
 
 
+class UnknownRootError(RootError):
+    """A name or path that matches no configured Data root."""
+
+
 @dataclass(frozen=True)
 class Account:
     email: str
@@ -97,7 +101,7 @@ def match_root(roots: list[DataRootInfo], text: str, home: Path) -> DataRootInfo
     for r in roots:
         if r.name == text:
             return r
-    raise RootError(f"unknown Data root {text!r}; configured roots: "
+    raise UnknownRootError(f"unknown Data root {text!r}; configured roots: "
                     + ", ".join(f"{r.name} ({r.path})" for r in roots))
 
 

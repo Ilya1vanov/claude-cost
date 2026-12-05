@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from pathlib import Path
+from typing import Callable, Mapping
 
 from . import config as config_mod
 from . import ingest as ingest_mod
-from . import pricing
+from . import pricing, store
 from .config import Config
 from .roots import DataRootInfo, RootError, match_root, resolve_roots
 
@@ -109,3 +111,44 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
             for t in ("requests", *_REQUEST_TABLES):
                 conn.execute(f"DELETE FROM {t} WHERE message_id = ? OR message_id LIKE ? ESCAPE '\\'", (m, like))
         ingest_mod._recompute(conn, sorted(kept), table)  # the other root's copy owns it now
+
+
+class RootManager:
+    """What the dashboard header calls to add, rename and remove Data roots (the same functions as the
+    `root` subcommands). `config` is the config as last written: every change reloads it, so the
+    running dashboard follows. `ingest(config, roots)` reads the given roots; `lock` is shared with
+    Refresh so ingests do not overlap. Each method raises RootError when it refuses."""
+
+    def __init__(self, env: Mapping[str, str], ingest: Callable[[Config, list[Path]], object],
+                 lock: threading.Lock) -> None:
+        self.env, self.ingest, self.lock = env, ingest, lock
+        self.home = config_mod.home(env)
+        self.config = config_mod.load_config(env)
+
+    def _reload(self) -> None:
+        self.config = config_mod.load_config(self.env)
+
+    def add(self, path: str, name: str | None, desktop_store: str | None) -> DataRootInfo:
+        with self.lock:
+            root = add_root(self.config, self.home, path, (name or "").strip() or None,
+                            (desktop_store or "").strip() or None)
+            self._reload()  # the new root's Desktop store is read from the config as written
+            self.ingest(self.config, [root.path])
+            return root
+
+    def rename(self, root: str, name: str) -> DataRootInfo:
+        with self.lock:
+            renamed = rename_root(self.config, self.home, root, name.strip())
+            self._reload()
+            return renamed
+
+    def remove(self, root: str) -> DataRootInfo:
+        with self.lock:
+            gone = remove_root(self.config, self.home, root)
+            conn = store.connect(self.config.store_path)
+            try:
+                delete_root_data(conn, gone.path, pricing.build_table(self.config.prices))
+            finally:
+                conn.close()
+            self._reload()
+            return gone
