@@ -1,0 +1,92 @@
+"""Seams: Explore grouped by skill through the query service, the page and the CSV (#163)."""
+import re
+from datetime import date
+
+from claude_cost.explore import ExploreSpec
+from claude_cost.query import Period
+from helpers import req, skill_body_line, slash_command_line
+
+from test_adapters import _client
+
+M = 1_000_000
+T = "2026-10-29T10:0{}:00Z"
+DAY = Period(date(2026, 10, 29), date(2026, 10, 29))
+
+
+def _spec(group="skill", **filters):
+    return ExploreSpec(group, {k: tuple(v) for k, v in filters.items()})
+
+
+def _seed(root):
+    root.write_transcript("proj-a", "s1", [
+        req("m1", T.format(0), output=M, skills=("a",)),
+        req("m2", T.format(1), output=M, attribution_skill="a"),
+        req("m3", T.format(2), output=M, attribution_skill="a"),
+        req("m4", T.format(3), output=M)])
+    root.write_transcript("proj-b", "s2", [
+        req("m5", T.format(0), model="claude-sonnet-5", output=M, skills=("a",)),
+        req("m6", T.format(1), model="claude-sonnet-5", output=M, attribution_skill="a")])
+
+
+def test_skill_rows_carry_the_top_skills_figures(root, service_for):
+    _seed(root)
+    svc = service_for(root)
+    rows = {r.value: r for r in svc.explore(_spec()).rows}
+    top = {r.skill: r for r in svc.top_skills(DAY)}
+    assert top["a"].invocations == 2
+    assert (rows["a"].invocations, rows["a"].avg_cost) == (2, top["a"].avg_per_invocation)
+    assert rows["a"].avg_cost == rows["a"].cost / 2
+
+
+def test_no_skill_is_a_row_with_no_average(root, service_for):
+    _seed(root)
+    row = {r.value: r for r in service_for(root).explore(_spec()).rows}["(no skill)"]
+    assert (row.invocations, row.avg_cost) == (0, None)
+
+
+def test_invocations_respect_the_filters(root, service_for):
+    _seed(root)
+    svc = service_for(root)
+    rows = {r.value: r for r in svc.explore(_spec(project=["proj-a"])).rows}
+    assert rows["a"].invocations == 1
+    rows = {r.value: r for r in svc.explore(_spec(model=["claude-sonnet-5"])).rows}
+    assert rows["a"].invocations == 1
+    assert svc.explore(_spec(date=["2026-10-30"])).rows == ()
+
+
+def test_a_typed_command_counts_under_the_filters_of_the_request_it_starts(root, service_for):
+    root.write_transcript("proj-a", "s1", [req("m1", T.format(2), output=M, attribution_skill="review")],
+                          extra_lines=[slash_command_line("c1", T.format(0), "/review", "p1"),
+                                       skill_body_line("b1", T.format(1), "p1")])
+    svc = service_for(root)
+    assert {r.value: r.invocations for r in svc.explore(_spec(project=["proj-a"])).rows} == {"review": 1}
+    assert svc.explore(_spec(project=["proj-b"])).rows == ()
+
+
+def test_other_groupings_have_no_invocation_figures(root, service_for):
+    _seed(root)
+    res = service_for(root).explore(_spec("project"))
+    assert not res.invocation_columns
+    assert all(r.invocations is None and r.avg_cost is None for r in res.rows)
+
+
+def test_page_shows_the_columns_only_when_grouped_by_skill(root, configure):
+    _seed(root)
+    client = _client(configure(root))
+    table = client.get("/explore?group=skill").get_data(as_text=True).split('id="breakdowns-table"')[1]
+    assert "Invocations" in table and "Avg / invocation" in table
+    assert "(no skill)" in table and "—" in table
+    other = client.get("/explore?group=project").get_data(as_text=True).split('id="breakdowns-table"')[1]
+    assert "Invocations" not in other and "Avg / invocation" not in other
+
+
+def test_csv_includes_the_columns_only_when_grouped_by_skill(root, configure):
+    _seed(root)
+    client = _client(configure(root))
+    lines = client.get("/explore.csv?group=skill").get_data(as_text=True).splitlines()
+    assert lines[0] == "Skill,Cost,Requests,Share %,Invocations,Avg / invocation"
+    by = {ln.split(",")[0]: ln for ln in lines[1:]}
+    assert re.fullmatch(r"a,[\d.]+,\d+,[\d.]+,2,[\d.]+", by["a"])
+    assert by["(no skill)"].endswith(",0,")
+    assert client.get("/explore.csv?group=project").get_data(as_text=True).splitlines()[0] == \
+        "Project,Cost,Requests,Share %"

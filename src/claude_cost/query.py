@@ -1,6 +1,7 @@
 """Query service: the one interface the web server and CLI use for every number."""
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import sqlite3
 import uuid
@@ -1018,23 +1019,51 @@ class QueryService:
             (lo, hi, n)).fetchall()
         return tuple(RankedSpend(r["k"], r["cost"], r["n"]) for r in rows)
 
-    def skill_invocations(self, p: Period) -> dict[str, int]:
-        """Skill invocations started in the Period, by skill: Skill tool calls (any stream) and
-        typed skill commands. A typed name without a plugin prefix takes the plugin-qualified name
-        of an attributed skill with that suffix (the first by name when several have it)."""
-        lo, hi = self._bounds(p)
-        names = [r[0] for r in self._conn.execute(
-            "SELECT name FROM tool_uses WHERE kind = 'skill' AND ts_epoch >= ? AND ts_epoch < ? "
-            "UNION ALL SELECT name FROM skill_commands WHERE confirmed = 1 "
+    def _invocation_events(self, lo: float, hi: float, with_requests: bool = False
+                           ) -> list[tuple[str, str, float]]:
+        """Skill invocations started in [lo, hi) as (skill, request message id, timestamp): Skill
+        tool calls (any stream) and typed skill commands. A typed name without a plugin prefix takes
+        the plugin-qualified name of an attributed skill with that suffix (the first by name when
+        several have it). With `with_requests`, the message id is that of the Request the
+        invocation belongs to (a tool call: the latest of its stream at or before it; a typed
+        command: the first of the session after it), "" when there is none."""
+        found = [(r[0], r[1], r[2], r[3]) for r in self._conn.execute(
+            "SELECT name, ts_epoch, stem, agent_id FROM tool_uses WHERE kind = 'skill' "
+            "AND ts_epoch >= ? AND ts_epoch < ? "
+            "UNION ALL SELECT name, ts_epoch, stem, NULL FROM skill_commands WHERE confirmed = 1 "
             "AND ts_epoch >= ? AND ts_epoch < ?", (lo, hi, lo, hi))]
         qualified: dict[str, str] = {}
         for (skill,) in self._conn.execute(
                 "SELECT DISTINCT skill FROM request_attribution ORDER BY skill DESC"):
             if ":" in skill:
                 qualified[skill.split(":", 1)[1]] = skill  # DESC order: the first by name wins
-        counts: dict[str, int] = {}
-        for name in names:
+        streams: dict[tuple[str, str], tuple[list[float], list[str]]] = {}
+        if with_requests:
+            for r in self._conn.execute(
+                    "SELECT r.session_id, COALESCE(s.agent_id, '') AS agent, r.ts_epoch, r.message_id "
+                    "FROM requests r LEFT JOIN request_surface s ON s.message_id = r.message_id "
+                    "ORDER BY r.ts_epoch, r.message_id"):
+                times, ids = streams.setdefault((r["session_id"], r["agent"]), ([], []))
+                times.append(r["ts_epoch"])
+                ids.append(r["message_id"])
+        events = []
+        for name, ts, stem, agent in found:
             name = qualified.get(name, name) if ":" not in name else name
+            mid = ""
+            times, ids = streams.get((stem, agent or ""), ([], []))
+            if agent is None:  # a typed command: the request it starts
+                i = bisect.bisect_left(times, ts)
+            else:  # a Skill tool call: the request that made it
+                i = bisect.bisect_right(times, ts) - 1
+            if 0 <= i < len(ids):
+                mid = ids[i]
+            events.append((name, mid, ts))
+        return events
+
+    def skill_invocations(self, p: Period) -> dict[str, int]:
+        """Skill invocations started in the Period, by skill."""
+        counts: dict[str, int] = {}
+        for name, _, _ in self._invocation_events(*self._bounds(p)):
             counts[name] = counts.get(name, 0) + 1
         return counts
 
@@ -1945,7 +1974,10 @@ class QueryService:
     # Sessions and Breakdowns: the dimension registry and slicing live in explore.py
     def explore(self, spec: explore.ExploreSpec) -> explore.ExploreResult:
         """Cost and requests per value of `spec.group`, over the requests the filters keep."""
-        return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels())
+        events = (self._invocation_events(0.0, float("inf"), with_requests=True)
+                  if spec.group == "skill" else None)
+        return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels(),
+                           invocations=events)
 
     def sessions(self, spec: explore.ExploreSpec) -> explore.SessionsResult:
         """One row per logical Session over the requests the filters keep (the group-by is ignored)."""

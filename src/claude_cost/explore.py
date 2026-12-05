@@ -330,6 +330,8 @@ class ExploreRow:
     cost: float
     requests: int
     share: float  # of the slice's total cost, 0..1
+    invocations: int | None = None  # Skill grouping only
+    avg_cost: float | None = None  # cost per invocation; None without invocations
 
 
 @dataclass(frozen=True)
@@ -341,6 +343,7 @@ class ExploreResult:
     total_requests: int
     overlapping: bool  # a request can be in several rows, so rows may add up to more than the total
     sort: str = ""  # the effective sort, e.g. "-cost"
+    invocation_columns: bool = False  # rows carry invocations and avg_cost (Skill grouping)
 
     @property
     def shown(self) -> tuple[ExploreRow, ...]:
@@ -390,28 +393,33 @@ def _items(conn: sqlite3.Connection, local_day: Callable[[float], date]) -> list
                                   "ORDER BY ts_epoch, message_id")]
 
 
+def _keep(item: Item, spec: ExploreSpec, data) -> Item | None:
+    """The item as the spec's filters leave it, or None when they exclude it."""
+    for key, selected in spec.filters.items():
+        item = DIMENSIONS[key].restrict(item, data[key], selected)  # type: ignore[assignment]
+        if item is None:
+            return None
+    return item
+
+
 def _slice(conn, local_day, spec: ExploreSpec, extra: tuple[str, ...] = (), findings=None,
-           labels=None):
+           labels=None, all_items: list[Item] | None = None):
     """Items left by the filters, and the loaded data of every dimension used."""
     used = {spec.group, *spec.filters, *extra}
     if findings is not None:  # several finding dimensions share one pipeline run
         findings = functools.cache(findings)
     data = {k: DIMENSIONS[k].load_with(conn, findings, labels) for k in used}
-    items = []
-    for item in _items(conn, local_day):
-        for key, selected in spec.filters.items():
-            item = DIMENSIONS[key].restrict(item, data[key], selected)  # type: ignore[assignment]
-            if item is None:
-                break
-        else:
-            items.append(item)
+    items = [kept for item in (all_items if all_items is not None else _items(conn, local_day))
+             if (kept := _keep(item, spec, data)) is not None]
     return items, data
 
 
-def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None) -> ExploreResult:
+def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
+        invocations=None) -> ExploreResult:
     dim = DIMENSIONS[spec.group]
     key, sort = _resolve_sort(spec.sort, BREAKDOWN_SORTS, "-value" if dim.chronological else "-cost")
-    items, data = _slice(conn, local_day, spec, findings=findings, labels=labels)
+    all_items = _items(conn, local_day)
+    items, data = _slice(conn, local_day, spec, findings=findings, labels=labels, all_items=all_items)
     groups: dict[str, list] = {}
     for item in items:
         for value, keys in dim.parts(item, data[spec.group]):
@@ -419,9 +427,24 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None) -> Explo
             g[0] += dim.cost_of(item, keys)
             g[1] += 1
     total = sum(i.cost for i in items)
-    rows = [ExploreRow(v, c, n, c / total if total else 0.0) for v, (c, n) in groups.items()]
+    runs = None
+    if invocations is not None:
+        # Each invocation stands in as the Request it belongs to, dated by its own timestamp, so
+        # every filter applies to it as to a Request; one with no Request keeps only Date.
+        by_id = {i.message_id: i for i in all_items}
+        runs = {}
+        for skill, mid, ts in invocations:
+            base = by_id.get(mid) or Item("", ts, local_day(ts), {})
+            at = Item(base.message_id, ts, local_day(ts), base.components)
+            if _keep(at, spec, data) is not None:
+                runs[skill] = runs.get(skill, 0) + 1
+    rows = [ExploreRow(v, c, n, c / total if total else 0.0,
+                       *((runs.get(v, 0), c / runs[v] if runs.get(v) else None)
+                         if runs is not None else (None, None)))
+            for v, (c, n) in groups.items()]
     _sorted(rows, lambda r: getattr(r, key), lambda r: r.value, sort.startswith("-"))
-    return ExploreResult(spec.group, dim.label, tuple(rows), total, len(items), dim.overlapping, sort)
+    return ExploreResult(spec.group, dim.label, tuple(rows), total, len(items), dim.overlapping, sort,
+                         runs is not None)
 
 
 def requests(conn, local_day, spec: ExploreSpec, findings=None, labels=None) -> list[ExploreRequest]:
@@ -533,9 +556,12 @@ def to_csv(result: ExploreResult) -> str:
     """The Explore table as CSV: same rows, same rounding (cost in $, share in %)."""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    w.writerow([result.label, "Cost", "Requests", "Share %"])
+    w.writerow([result.label, "Cost", "Requests", "Share %"]
+               + (["Invocations", "Avg / invocation"] if result.invocation_columns else []))
     for r in result.rows:
-        w.writerow([r.value, fmt_cost(r.cost), r.requests, fmt_share(r.share)])
+        w.writerow([r.value, fmt_cost(r.cost), r.requests, fmt_share(r.share)]
+                   + ([r.invocations, "" if r.avg_cost is None else fmt_cost(r.avg_cost)]
+                      if result.invocation_columns else []))
     return buf.getvalue()
 
 
