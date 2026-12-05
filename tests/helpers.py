@@ -226,6 +226,14 @@ def tool_use_line(ts: str, tool_use_id: str, name: str, input: dict | None = Non
                                                 "name": name, "input": input or {}}]}})
 
 
+def mcp_result_line(ts: str, tool_use_id: str, text: str) -> str:
+    """The user record answering a tool call: a `tool_result` block whose content is one text block."""
+    block = {"type": "tool_result", "tool_use_id": tool_use_id,
+             "content": [{"type": "text", "text": text}]}
+    return json.dumps({"type": "user", "uuid": f"r-{tool_use_id}", "timestamp": ts,
+                       "message": {"role": "user", "content": [block]}})
+
+
 def web_search_use_line(ts: str, tool_use_id: str, message_id: str) -> str:
     """A usage-less assistant record carrying a WebSearch `tool_use` of the Request `message_id`
     (a streamed content-block line of that Request)."""

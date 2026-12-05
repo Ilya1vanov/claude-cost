@@ -12,6 +12,7 @@ recomputes all Requests from the kept copies.
 """
 from __future__ import annotations
 
+import bisect
 import json
 import re
 import sqlite3
@@ -22,7 +23,7 @@ from pathlib import Path
 from . import cache, compact, ownership, pricing, sources, spotlight_migration
 from .localtime import price_day
 from .spotlights import PROMPT_LIMIT
-from .sql import COMPONENTS
+from .sql import COMPONENTS, CONTEXT_SQL, NOT_ADVISOR_SQL
 
 
 def _parse_ts(value: str) -> datetime:
@@ -33,7 +34,7 @@ def _parse_ts(value: str) -> datetime:
 # every transcript once (Explore attributes, Turns, Subagent compactions keyed by stem and agent)
 REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_calls",
                    "web_searches", "skill_attribution", "skill_invocations", "skill_confirmation",
-                   "skill_body_link")
+                   "skill_body_link", "mcp_results")
 
 RETENTION_DAYS = 60
 
@@ -74,6 +75,26 @@ def _attachment_removals(att: dict, ts: float) -> list[tuple]:
             if isinstance(n, str)]
 
 
+def _result_text(content: object) -> str:
+    """The text of a tool_result block's content: a string, or the text blocks of a list."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(b["text"] for b in content
+                       if isinstance(b, dict) and isinstance(b.get("text"), str))
+    return ""
+
+
+def _tool_results(rec: dict, ts: float) -> list[tuple]:
+    """(tool_use_id, ts, tokens) of each tool_result block of a user record; tokens estimated from
+    its text with the Listing rule. Storage keeps those of MCP calls (ADR-0012)."""
+    content = (rec.get("message") or {}).get("content")
+    return [(blk["tool_use_id"], ts, listing_tokens(_result_text(blk.get("content"))))
+            for blk in (content if isinstance(content, list) else [])
+            if isinstance(blk, dict) and blk.get("type") == "tool_result"
+            and isinstance(blk.get("tool_use_id"), str)]
+
+
 def _tool_uses(rec: dict, ts: float) -> list[tuple]:
     content = (rec.get("message") or {}).get("content")
     out = []
@@ -112,6 +133,7 @@ class Parsed:
     listings: list[tuple] = field(default_factory=list)  # (kind, name, ts, tokens)
     removals: list[tuple] = field(default_factory=list)  # (kind, name, ts)
     uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
+    results: list[tuple] = field(default_factory=list)  # (tool_use_id, ts, tokens) of every tool_result
     commands: list[tuple] = field(default_factory=list)  # (uuid, ts, name): typed slash commands
     skill_bodies: set[str] = field(default_factory=set)  # parentUuids of isMeta records: a typed command's skill body
     search_calls: dict[str, str] = field(default_factory=dict)  # WebSearch tool_use_id -> message id
@@ -367,6 +389,10 @@ def _parse_lines(lines: list[bytes], stem: str) -> Parsed:
         if kind == "user":
             _search_results(rec, parsed)
             _skill_command(rec, parsed)
+            try:
+                parsed.results.extend(_tool_results(rec, _parse_ts(rec["timestamp"]).timestamp()))
+            except (KeyError, TypeError, ValueError):
+                pass
         if kind != "assistant":
             continue
         try:
@@ -609,6 +635,56 @@ def _recompute(conn: sqlite3.Connection, mids: list[str], table: dict) -> None:
         _recompute_advisors(conn, mid, owner, attrs, table)
 
 
+def _streams_of(conn: sqlite3.Connection, mids: set[str]) -> set[tuple[str, str]]:
+    """The Streams (transcript stem, agent id with '' = main) of the stored Requests `mids`."""
+    out = set()
+    for mid in mids:
+        row = conn.execute("SELECT r.session_id, COALESCE(s.agent_id, '') FROM requests r "
+                           "LEFT JOIN request_surface s ON s.message_id = r.message_id "
+                           "WHERE r.message_id = ?", (mid,)).fetchone()
+        if row:
+            out.add((row[0], row[1]))
+    return out
+
+
+def _recompute_mcp(conn: sqlite3.Connection, streams: set[tuple[str, str]]) -> None:
+    """(Re)write `request_mcp` for each Stream (ADR-0012). A result is carried by the Requests of
+    its Stream after it, until that Stream's next compact boundary; a new transcript (a clear, a
+    resume) is a new Stream, so a clear ends it too. A server's share of a Request is its carried
+    result tokens over the Request's input context; when the estimates together exceed the context
+    they are scaled down to sum to 1, so shares never exceed the input-side cost."""
+    for stem, agent in streams:
+        reqs = conn.execute(
+            f"SELECT r.message_id, r.ts_epoch, {CONTEXT_SQL} AS ctx FROM requests r "
+            "LEFT JOIN request_surface s ON s.message_id = r.message_id "
+            f"WHERE r.session_id = ? AND COALESCE(s.agent_id, '') = ? AND {NOT_ADVISOR_SQL} "
+            "ORDER BY r.ts_epoch", (stem, agent)).fetchall()
+        conn.executemany("DELETE FROM request_mcp WHERE message_id = ?", [(r[0],) for r in reqs])
+        results = conn.execute(
+            "SELECT m.ts_epoch, m.tokens, u.name FROM mcp_results m JOIN tool_uses u "
+            "ON u.tool_use_id = m.tool_use_id AND u.kind = 'mcp' "
+            "WHERE m.stem = ? AND m.agent_id = ? ORDER BY m.ts_epoch", (stem, agent)).fetchall()
+        if not results:
+            continue
+        compacts = sorted(r[0] for r in conn.execute(
+            "SELECT ts_epoch FROM compactions WHERE stem = ?" if not agent else
+            "SELECT ts_epoch FROM subagent_compactions WHERE stem = ? AND agent_id = ?",
+            (stem,) if not agent else (stem, agent)))
+        times = [r[0] for r in results]
+        rows = []
+        for mid, ts, ctx in reqs:
+            if ctx <= 0:
+                continue
+            cut = bisect.bisect_right(compacts, ts)
+            start = bisect.bisect_right(times, compacts[cut - 1]) if cut else 0
+            tokens: dict[str, int] = {}
+            for _, tok, server in results[start:bisect.bisect_left(times, ts)]:
+                tokens[server] = tokens.get(server, 0) + tok
+            denom = max(ctx, sum(tokens.values()))
+            rows.extend((mid, server, tok / denom) for server, tok in tokens.items())
+        conn.executemany("INSERT INTO request_mcp VALUES (?,?,?)", rows)
+
+
 def _cost_values(c: pricing.CostComponents) -> tuple[float, ...]:
     """A Request's component costs in the shared list's (column) order."""
     return tuple(getattr(c, col.removeprefix("cost_")) for _, col in COMPONENTS)
@@ -815,6 +891,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
     price_table = pricing.PRICE_TABLE if price_table is None else price_table
     now = now or datetime.now(timezone.utc)
     touched: set[str] = set()
+    mcp_streams: set[tuple[str, str]] = set()  # Streams whose MCP shares are computed again
     if not rebuild and conn.execute("SELECT 1 FROM ingest_files LIMIT 1").fetchone():
         # a store from before one of these (Explore attributes, Turns, Subagent compactions): re-read once
         rebuild = any(not conn.execute("SELECT 1 FROM meta WHERE key = ?", (marker,)).fetchone()
@@ -912,6 +989,11 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 conn.executemany("INSERT OR IGNORE INTO tool_uses VALUES (?,?,?,?,?,?,?)",
                                  [(uid, stem, agent, project, k, n, ts)
                                   for uid, k, n, ts in parsed.uses])
+                conn.executemany(  # results of MCP calls only: the call is in this batch or stored
+                    "INSERT OR REPLACE INTO mcp_results SELECT ?, ?, ?, ?, ? WHERE EXISTS ("
+                    "SELECT 1 FROM tool_uses WHERE tool_use_id = ? AND kind = 'mcp')",
+                    [(stem, agent, tid, ts, tok, tid) for tid, ts, tok in parsed.results])
+                mcp_streams.add((stem, agent))
                 if sub is None:
                     conn.executemany("INSERT OR IGNORE INTO skill_commands VALUES (?,?,?,?,0)",
                                      [(u, stem, ts, name) for u, ts, name in parsed.commands])
@@ -924,6 +1006,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         # A file with no requests yet has no first_ts; it has no copies either, so the
         # join in _recompute never sees it.
         _recompute(conn, sorted(touched), price_table)
+        mcp_streams.update(_streams_of(conn, touched))
+        _recompute_mcp(conn, mcp_streams)
         cache.invalidate(conn, touched)  # their Streams are classified again below
         desktop_changed = False
         if desktop_stores is not None:
@@ -950,6 +1034,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_invocations', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_confirmation', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_body_link', '1')")
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('mcp_results', '1')")
     reprice(conn, price_table)
     _store_compact(conn, price_table, compact_settings, changed or desktop_changed)
     spotlight_migration.run(conn)  # once, after the Sessions are grouped

@@ -446,7 +446,7 @@ class ExtensionSpend:
     avg_per_invocation: float | None  # None when there were no invocations
 
 
-EXTENSION_KINDS = ("skill", "agent")
+EXTENSION_KINDS = ("skill", "agent", "mcp")
 
 
 @dataclass(frozen=True)
@@ -1157,6 +1157,20 @@ class QueryService:
         spend = {r["agent"]: (r["cost"], r["n"]) for r in rows}
         return [(a, *spend.get(a, (0.0, 0)), runs.get(a, 0)) for a in names]
 
+    def _top_mcp(self, p: Period) -> list[tuple[str, float, int, int]]:
+        """(server, MCP result cost, requests, tool calls) of the MCP servers with carried results
+        or tool calls in the Period. Cost is each stored share of a Request's input-side cost."""
+        lo, hi = self._bounds(p)
+        spend = {r["server"]: (r["cost"], r["n"]) for r in self._conn.execute(
+            "SELECT m.server AS server, SUM(m.share * (r.cost_input + r.cost_cache_write_5m "
+            "+ r.cost_cache_write_1h + r.cost_cache_read)) AS cost, COUNT(*) AS n "
+            "FROM request_mcp m JOIN requests r ON r.message_id = m.message_id "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? GROUP BY m.server", (lo, hi))}
+        calls = {r["name"]: r["n"] for r in self._conn.execute(
+            "SELECT name, COUNT(*) AS n FROM tool_uses WHERE kind = 'mcp' "
+            "AND ts_epoch >= ? AND ts_epoch < ? GROUP BY name", (lo, hi))}
+        return [(s, *spend.get(s, (0.0, 0)), calls.get(s, 0)) for s in spend.keys() | calls.keys()]
+
     def top_extensions(self, p: Period, kinds: tuple[str, ...] = EXTENSION_KINDS,
                        limit: int | None = None) -> tuple[ExtensionSpend, ...]:
         """The Extensions of `kinds` ranked by cost in the Period, costliest first; "(none)" is left
@@ -1172,6 +1186,8 @@ class QueryService:
                       for s in self.top_skills(p)]
         if "agent" in kinds:
             found += [("agent", a, c, n, runs) for a, c, n, runs in self._top_agents(p)]
+        if "mcp" in kinds:
+            found += [("mcp", s, c, n, runs) for s, c, n, runs in self._top_mcp(p)]
         found.sort(key=lambda e: (e[3] == 0, -e[2], e[0], e[1]))
         return tuple(ExtensionSpend(k, name, c, n, c / total if total else 0.0, runs,
                                     explore.avg_per_invocation(c, runs))
