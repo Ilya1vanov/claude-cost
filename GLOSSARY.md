@@ -66,6 +66,14 @@ _Avoid_: thread, sidechain, transcript
 The kind of a subagent, such as Explore or Plan, as named in its transcript metadata; requests made by the session itself have none.
 _Avoid_: agent type, agent
 
+**Skill**:
+The skill a request ran under: the one most recently invoked in its stream's current Turn, or inherited by a Subagent from its session; a skill invoked inside another takes over from it, and the request that invokes a skill still runs under the earlier one.
+_Avoid_: command, plugin, active skill
+
+**Skill invocation**:
+One start of a skill, either by the Skill tool or by the user typing its slash command; a built-in command such as `/model` is not one.
+_Avoid_: skill call, skill run, skill use
+
 **Effort**:
 The reasoning effort level a request was made with, such as low, medium or high; older transcripts do not record it.
 _Avoid_: thinking level, reasoning budget
@@ -83,8 +91,12 @@ A strip beside the Timeline marking where its prompts, events, cold writes and A
 _Avoid_: minimap, scrollbar markers, overview
 
 **Breakdown**:
-Spend split by one dimension, such as date, project, model or tool, one row per value.
-_Avoid_: group by, explore, pivot
+Spend split by one dimension, such as date, project, model, tool or skill, one row per value.
+_Avoid_: group by, pivot
+
+**Explore**:
+The dashboard page where spend is filtered and split into a Breakdown.
+_Avoid_: breakdowns page, query builder
 
 ## Money
 
