@@ -16,6 +16,10 @@ class RootNameError(ValueError):
     """Two Data roots share a name; the message names both entries."""
 
 
+class RootError(ValueError):
+    """A Data root operation was refused; the message is safe to show to the user."""
+
+
 @dataclass(frozen=True)
 class Account:
     email: str
@@ -84,24 +88,25 @@ def resolve_roots(entries: list[Any], home: Path) -> list[DataRootInfo]:
     return out
 
 
-class RootSelectionError(ValueError):
-    """A `--root` argument matched no configured Data root; the message lists the configured ones."""
+def match_root(roots: list[DataRootInfo], text: str, home: Path) -> DataRootInfo:
+    """The configured root a user typed: by path first (`~` expanded), then by name."""
+    path = home / text[2:] if text.startswith("~/") else home if text == "~" else Path(text)
+    for r in roots:
+        if r.path == path:
+            return r
+    for r in roots:
+        if r.name == text:
+            return r
+    raise RootError(f"unknown Data root {text!r}; configured roots: "
+                    + ", ".join(f"{r.name} ({r.path})" for r in roots))
 
 
-def select_roots(roots: Sequence[DataRootInfo], args: Sequence[str]) -> list[DataRootInfo]:
-    """The root selection for `--root` arguments: each matches a configured path first (with `~`
-    expanded), then a name. No arguments select every root. Result is in config order, no repeats."""
+def select_roots(roots: Sequence[DataRootInfo], args: Sequence[str], home: Path) -> list[DataRootInfo]:
+    """The root selection for `--root` arguments, each resolved by `match_root`. No arguments
+    select every root. Result is in config order, no repeats."""
     if not args:
         return list(roots)
-    chosen: set[Path] = set()
-    for arg in args:
-        path = Path(arg).expanduser()
-        match = next((r for r in roots if r.path == path), None) \
-            or next((r for r in roots if r.name == arg), None)
-        if match is None:
-            listed = ", ".join(f"{r.name} ({r.path})" for r in roots)
-            raise RootSelectionError(f"--root {arg!r} matches no Data root; configured: {listed}")
-        chosen.add(match.path)
+    chosen = {match_root(list(roots), arg, home).path for arg in args}
     return [r for r in roots if r.path in chosen]
 
 

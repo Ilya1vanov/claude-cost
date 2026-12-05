@@ -1,0 +1,111 @@
+"""Managing Data roots: add, rename and remove one, in the config file and in the store.
+
+Used by the CLI (`root add|rename|remove`) and meant for the web dashboard too. Every function
+raises `RootError` (message safe to show) when it refuses; none prints. `add_root` does not read
+the new root: call `ingest` afterwards. A root is identified by its path, so a rename touches only
+the config; a removal also deletes the root's rows from the store (ADR-0011).
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+from pathlib import Path
+
+from . import config as config_mod
+from . import ingest as ingest_mod
+from . import pricing
+from .config import Config
+from .roots import DataRootInfo, RootError, match_root, resolve_roots
+
+# tables keyed by a transcript path (the root's ingest state, request copies and links)
+_PATH_TABLES = (*ingest_mod._PATH_TABLES, "ingest_files", "subagent_files", "copy_surface")
+# tables keyed by the message id of a Request
+_REQUEST_TABLES = ("request_cache", "request_stream", "request_attrs", "request_dims", "request_tools",
+                   "request_skills", "request_surface")
+
+
+def _entries(config: Config, home: Path) -> list:
+    """The `data_roots` entries as written in the config file, in the order of `config.roots`."""
+    raw = config_mod._read_raw(config.config_path).get("data_roots")
+    return list(raw) if raw else [str(home / ".claude")]
+
+
+def _save(config: Config, entries: list) -> None:
+    config_mod.write_value(config.config_path, "data_roots", config_mod.SETTINGS["data_roots"].coerce(entries))
+
+
+def _unused_name(config: Config, name: str, except_path: Path | None = None) -> None:
+    if not name.strip():
+        raise RootError("a Data root name cannot be empty")
+    for r in config.roots:
+        if r.name == name and r.path != except_path:
+            raise RootError(f"the name {name!r} is already used by the Data root at {r.path}")
+
+
+def add_root(config: Config, home: Path, path: str, name: str | None = None,
+             desktop_store: str | None = None) -> DataRootInfo:
+    """Add a Data root to the config. Refuses a path with no `projects/` folder, a path that is
+    already a root, and a name already in use; without a name the default-name rule applies."""
+    new = Path(os.path.abspath(Path(path).expanduser()))
+    if not (new / "projects").is_dir():
+        raise RootError(f"{new} has no projects/ folder, so it is not a Claude config folder")
+    for r in config.roots:
+        if r.path == new:
+            raise RootError(f"{new} is already a Data root ({r.name})")
+    if name is not None:
+        _unused_name(config, name)
+    entries = _entries(config, home)
+    entry: str | dict = str(new)
+    if name is not None or desktop_store:
+        entry = {"path": str(new)}
+        if name is not None:
+            entry["name"] = name
+        if desktop_store:
+            entry["desktop_session_store"] = desktop_store
+    _save(config, [*entries, entry])
+    return next(r for r in resolve_roots([*entries, entry], home) if r.path == new)
+
+
+def rename_root(config: Config, home: Path, root: str, name: str) -> DataRootInfo:
+    """Change a Data root's name; nothing else, since the root is identified by its path."""
+    target = match_root(config.roots, root, home)
+    _unused_name(config, name, except_path=target.path)
+    entries = _entries(config, home)
+    i = config.roots.index(target)
+    entries[i] = {**(entries[i] if isinstance(entries[i], dict) else {"path": entries[i]}), "name": name}
+    _save(config, entries)
+    return DataRootInfo(target.path, name, target.account, target.desktop_session_store)
+
+
+def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:
+    """Take a Data root out of the config. Refuses the last one. The store is not touched: call
+    `delete_root_data` with the returned root."""
+    target = match_root(config.roots, root, home)
+    if len(config.roots) == 1:
+        raise RootError(f"{target.name} is the last Data root; add another before removing it")
+    entries = _entries(config, home)
+    del entries[config.roots.index(target)]
+    _save(config, entries)
+    return target
+
+
+def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None) -> None:
+    """Delete a root's requests, ingest state, request copies and transcript links. Spotlight
+    picks, include edges and dismissals stay. A Request another root also holds is owned
+    by that root's copy afterwards."""
+    table = pricing.PRICE_TABLE if price_table is None else price_table
+    with conn:
+        paths = [r[0] for r in conn.execute("SELECT path FROM ingest_files WHERE data_root = ?", (str(root),))]
+        mids = [r[0] for r in conn.execute("SELECT message_id FROM requests WHERE data_root = ?", (str(root),))]
+        mids += [r[0] for p in paths for r in conn.execute(
+            "SELECT message_id FROM request_copies WHERE path = ?", (p,))]
+        for p in paths:
+            for t in _PATH_TABLES:
+                conn.execute(f"DELETE FROM {t} WHERE path = ?", (p,))
+        kept = {m for m in set(mids) if conn.execute(
+            "SELECT 1 FROM request_copies WHERE message_id = ?", (m,)).fetchone()}  # held by another root
+        for m in set(mids) - kept:  # the Request and its Advisor calls ("<id>#advisor-<n>")
+            like = m.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "#advisor-%"
+            for t in ("requests", *_REQUEST_TABLES):
+                conn.execute(f"DELETE FROM {t} WHERE message_id = ? OR message_id LIKE ? ESCAPE '\\'", (m, like))
+        ingest_mod._recompute(conn, sorted(kept), table)  # the other root's copy owns it now

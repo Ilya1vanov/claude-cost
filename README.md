@@ -56,6 +56,10 @@ claude-cost update [--yes]        # install the latest release, backing up and u
 claude-cost uninstall [--purge]   # remove claude-cost; asks before deleting your data
 claude-cost migrate    # upgrade the data store to this version's format (also done automatically on use)
 claude-cost root list [--json]    # every Data root: name, path, account, Desktop session store
+claude-cost root add <path> [--name N] [--desktop-store DIR]   # check, save to config.toml, read it
+claude-cost root rename <root> <name>   # <root> is a name or a path
+claude-cost root remove <root>          # also deletes its requests from the store; Spotlights stay
+claude-cost ingest --root <root>        # read only these roots (repeatable)
 
 # Spotlights from Bash (any Claude session can drive these; no LLM or Jira inside claude-cost)
 claude-cost spotlight list [--json]

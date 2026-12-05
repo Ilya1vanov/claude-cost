@@ -12,6 +12,7 @@ import threading
 import webbrowser
 from datetime import date, datetime, timedelta
 from importlib import metadata
+from pathlib import Path
 from typing import Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
@@ -21,11 +22,12 @@ from . import pricing
 from . import store
 from . import config as config_mod
 from . import releases as releases_mod
+from . import root_ops
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
 from .query import PeriodComparison, QueryService
-from .roots import DataRootInfo, RootSelectionError, data_roots_line, select_roots
+from .roots import DataRootInfo, RootError, data_roots_line, match_root, select_roots
 from .spotlights import SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
@@ -117,14 +119,15 @@ def cmd_compact(config: Config, now: datetime, out, err) -> int:
     return 0
 
 
-def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False) -> int:
-    """Run ingest; on the first run print retention warnings to `err` (stderr)."""
+def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
+            roots: list[Path] | None = None) -> int:
+    """Run ingest (of `roots`, default every Data root); on the first run print retention warnings to `err`."""
     conn = store.connect(config.store_path)
     try:
         if err is not None and ingest_mod.is_first_run(conn):
-            for warning in ingest_mod.retention_warnings(config.data_roots):
+            for warning in ingest_mod.retention_warnings(roots or config.data_roots):
                 print(warning, file=err)
-        return ingest_mod.ingest(conn, config.data_roots, rebuild=rebuild, now=now,
+        return ingest_mod.ingest(conn, roots or config.data_roots, rebuild=rebuild, now=now,
                                  price_table=pricing.build_table(config.prices),
                                  desktop_stores=config.desktop_stores,
                                  compact_settings=tuple(
@@ -141,8 +144,8 @@ def _service(config: Config, now: datetime, err=None,
     return _open(config, selected)
 
 
-def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool) -> int:
-    total = _ingest(config, now, err, rebuild)
+def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: list[Path] | None = None) -> int:
+    total = _ingest(config, now, err, rebuild, roots)
     print(f"Ingested: {total} requests in the store", file=out)
     return 0
 
@@ -608,8 +611,28 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, installer: Installer
     return 0
 
 
-def cmd_root(args, config: Config, out) -> int:
-    """`root list`: every Data root with its name, path, account and Desktop session store."""
+def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err) -> int:
+    """`root list` shows every Data root; `add`, `rename` and `remove` change them (root_ops)."""
+    home = config_mod._home(env)
+    if args.root_action == "add":
+        root = root_ops.add_root(config, home, args.path, args.name, args.desktop_store)
+        new = load_config(env)  # the config as written, to ingest the new root with its Desktop store
+        print(f"Added Data root {root.name} ({root.path}); reading it now", file=out)
+        _ingest(new, now, err, roots=[root.path])
+        return 0
+    if args.root_action == "rename":
+        root = root_ops.rename_root(config, home, args.root, args.new_name)
+        print(f"Renamed Data root {args.root} to {root.name}", file=out)
+        return 0
+    if args.root_action == "remove":
+        root = root_ops.remove_root(config, home, args.root)
+        conn = store.connect(config.store_path)
+        try:
+            root_ops.delete_root_data(conn, root.path, pricing.build_table(config.prices))
+        finally:
+            conn.close()
+        print(f"Removed Data root {root.name} ({root.path}) and its data from the store", file=out)
+        return 0
     if args.json:
         print(json.dumps([r.to_json() for r in config.roots], indent=2), file=out)
         return 0
@@ -667,6 +690,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sub.add_parser("compact", help="show the learned Compact threshold per model")
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
     p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
+    p_ingest.add_argument("--root", action="append", default=[], help="read only this Data root, by name or "
+                          "path (repeatable)")
     p_ingest.add_argument("--rebuild", action="store_true",
                           help="re-read every transcript that still exists and recompute all requests")
     p_update = sub.add_parser("update", help="install the latest Release")
@@ -715,8 +740,17 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         sp = spot_sub.add_parser(action, help=helptext)
         sp.add_argument("name")
         sp.add_argument("other", nargs="+")
-    root = sub.add_parser("root", help="list the Data roots read")
+    root = sub.add_parser("root", help="list, add, rename and remove Data roots")
     root_sub = root.add_subparsers(dest="root_action", required=True)
+    sp = root_sub.add_parser("add", help="add a Data root and read it")
+    sp.add_argument("path")
+    sp.add_argument("--name", help="a unique name (default: the account email, then the folder name)")
+    sp.add_argument("--desktop-store", help="Desktop session store folder of this root")
+    sp = root_sub.add_parser("rename", help="change a Data root's name; its data stays")
+    sp.add_argument("root", help="name or path")
+    sp.add_argument("new_name")
+    root_sub.add_parser("remove", help="remove a Data root and delete its requests from the store") \
+        .add_argument("root", help="name or path")
     root_sub.add_parser("list", help="every Data root: name, path, account and Desktop session store") \
         .add_argument("--json", action="store_true")
     cfg = sub.add_parser("config", help="show or change settings in config.toml")
@@ -764,11 +798,15 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command == "migrate":
         return cmd_migrate(config, out)
     if args.command == "root":
-        return cmd_root(args, config, out)
+        try:
+            return cmd_root(args, config, env, now_fn(), out, err)
+        except RootError as e:
+            print(f"claude-cost: {e}", file=err)
+            return 1
     if args.command in ("today", "week"):
         try:
-            selected = select_roots(config.roots, args.root)
-        except RootSelectionError as e:
+            selected = select_roots(config.roots, args.root, config_mod._home(env))
+        except RootError as e:
             print(f"claude-cost: {e}", file=err)
             return 2
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected)
@@ -790,7 +828,12 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             return 1
     if args.command == "ingest":
         try:
-            return cmd_ingest(config, now_fn(), out, err, args.rebuild)
+            home = config_mod._home(env)
+            roots = [match_root(config.roots, r, home).path for r in args.root]
+            return cmd_ingest(config, now_fn(), out, err, args.rebuild, roots)
+        except RootError as e:
+            print(f"claude-cost: {e}", file=err)
+            return 1
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1

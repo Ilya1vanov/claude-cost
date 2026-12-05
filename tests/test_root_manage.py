@@ -1,0 +1,203 @@
+"""`root add / rename / remove` and `ingest --root`: Data roots managed from the CLI (#169)."""
+from __future__ import annotations
+
+import io
+import json
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from claude_cost import cli
+from conftest import NOW
+from helpers import DataRoot, req
+
+M = 1_000_000  # $20 on opus-5-5
+
+
+def run(argv, env):
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    return code, out.getvalue(), [l for l in err.getvalue().splitlines() if not l.startswith("warning:")]
+
+
+def ok(argv, env):
+    code, out, err = run(argv, env)
+    assert (code, err) == (0, [])
+    return out
+
+
+def fails(argv, env, *words):
+    code, out, err = run(argv, env)
+    assert code != 0 and out == ""
+    (line,) = err
+    assert line.startswith("claude-cost: ")
+    for w in words:
+        assert w in line
+
+
+def names(env):
+    return [r["name"] for r in json.loads(ok(["root", "list", "--json"], env))]
+
+
+def stored(env):
+    """Requests in the store, as `ingest` reports them."""
+    return int(ok(["ingest"], env).split()[1])
+
+
+def spotlight_total(env, name):
+    return json.loads(ok(["spotlight", "show", name, "--json"], env))["total"]
+
+
+@pytest.fixture
+def two(tmp_path, configure):
+    """A configured root `a` with one session, and an unconfigured root `b` with another."""
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    a.write_transcript("p", "aaaa1111", [req("m1", "2026-10-29T01:00:00Z", output=M)])
+    b.write_transcript("p", "bbbb2222", [req("m2", "2026-10-29T02:00:00Z", output=M)])
+    return a, b, configure(a)
+
+
+# --- root add ---------------------------------------------------------------------------------
+
+def test_add_writes_the_config_and_ingests_the_new_root(two):
+    a, b, env = two
+    ok(["ingest"], env)
+    ok(["root", "add", str(b.path), "--name", "side"], env)
+    assert names(env) == ["a", "side"]
+    cfg = tomllib.loads((Path(env["CLAUDE_COST_CONFIG_DIR"]) / "config.toml").read_text())
+    assert cfg["data_roots"] == [str(a.path), {"path": str(b.path), "name": "side"}]
+    assert cfg["timezone"] == "UTC"  # the rest of the file is kept
+    assert stored(env) == 2  # already read by `add`
+
+
+def test_add_keeps_the_default_root_when_the_config_names_none(env, tmp_path):
+    home = Path(env["HOME"])
+    DataRoot(home / ".claude")
+    b = DataRoot(tmp_path / "b")
+    ok(["root", "add", str(b.path)], env)
+    assert [r["path"] for r in json.loads(ok(["root", "list", "--json"], env))] == [str(home / ".claude"), str(b.path)]
+
+
+def test_add_with_a_desktop_store_records_it(two, tmp_path):
+    a, b, env = two
+    ok(["root", "add", str(b.path), "--desktop-store", str(tmp_path / "d")], env)
+    assert json.loads(ok(["root", "list", "--json"], env))[1]["desktop_session_store"] == str(tmp_path / "d")
+
+
+def test_add_without_a_name_uses_the_default_name_rule(two):
+    a, b, env = two
+    ok(["root", "add", str(b.path)], env)
+    assert names(env) == ["a", "b"]
+
+
+def test_add_refuses_a_path_without_a_projects_folder(two, tmp_path):
+    a, b, env = two
+    (tmp_path / "empty").mkdir()
+    fails(["root", "add", str(tmp_path / "empty")], env, "projects")
+    fails(["root", "add", str(tmp_path / "missing")], env, "projects")
+    assert names(env) == ["a"]
+
+
+def test_add_refuses_a_path_that_is_already_a_root(two):
+    a, b, env = two
+    fails(["root", "add", str(a.path)], env, "already")
+    assert names(env) == ["a"]
+
+
+def test_add_refuses_a_name_that_is_taken(two):
+    a, b, env = two
+    fails(["root", "add", str(b.path), "--name", "a"], env, "name", "a")
+    assert names(env) == ["a"]
+
+
+# --- root rename ------------------------------------------------------------------------------
+
+def test_rename_changes_only_the_name_and_keeps_the_data(two):
+    a, b, env = two
+    ok(["root", "add", str(b.path)], env)
+    ok(["spotlight", "create", "S", "--session", "bbbb2222"], env)
+    ok(["root", "rename", "b", "second"], env)
+    assert names(env) == ["a", "second"]
+    assert spotlight_total(env, "S") == 20.0 and stored(env) == 2
+
+
+def test_rename_to_a_taken_name_is_refused(two):
+    a, b, env = two
+    ok(["root", "add", str(b.path)], env)
+    fails(["root", "rename", "b", "a"], env, "name", "a")
+    assert names(env) == ["a", "b"]
+
+
+def test_rename_to_an_empty_name_is_refused(two):
+    a, b, env = two
+    fails(["root", "rename", "a", ""], env, "name")
+    assert names(env) == ["a"]
+
+
+def test_roots_are_given_by_name_or_path_and_unknown_ones_list_the_choices(two):
+    a, b, env = two
+    ok(["root", "add", str(b.path)], env)
+    ok(["root", "rename", str(a.path), "first"], env)  # by path
+    ok(["root", "rename", "first", "one"], env)  # by name
+    assert names(env) == ["one", "b"]
+    fails(["root", "rename", "nope", "x"], env, "nope", "one", "b", str(b.path))
+
+
+# --- root remove ------------------------------------------------------------------------------
+
+def test_remove_drops_the_root_and_its_requests_but_keeps_spotlight_picks(two):
+    a, b, env = two
+    ok(["root", "add", str(b.path)], env)
+    ok(["spotlight", "create", "S", "--session", "aaaa1111", "--session", "bbbb2222"], env)
+    assert spotlight_total(env, "S") == 40.0
+    ok(["root", "remove", "b"], env)
+    assert names(env) == ["a"]
+    assert spotlight_total(env, "S") == 20.0  # the pick of the removed root counts $0
+    assert stored(env) == 1
+    ok(["root", "add", str(b.path)], env)  # re-adding brings its sessions back
+    assert spotlight_total(env, "S") == 40.0 and stored(env) == 2
+
+
+def test_remove_deletes_the_roots_ingest_state_so_a_re_add_reads_it_afresh(two):
+    a, b, env = two
+    ok(["root", "add", str(b.path)], env)
+    ok(["root", "remove", str(b.path)], env)
+    b.append_to_transcript("p", "bbbb2222", [req("m3", "2026-10-29T03:00:00Z", output=M)])
+    ok(["root", "add", str(b.path)], env)
+    assert stored(env) == 3
+
+
+def test_remove_keeps_a_request_that_another_root_also_holds(tmp_path, configure):
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    for r in (a, b):  # the same request in a transcript under each root
+        r.write_transcript("p", "cccc3333", [req("m1", "2026-10-29T01:00:00Z", output=M)])
+    env = configure(a, b)
+    assert stored(env) == 1
+    for victim in ("a", "b"):
+        ok(["root", "remove", victim], env)
+        assert stored(env) == 1
+        ok(["root", "add", str(tmp_path / victim)], env)
+
+
+def test_removing_the_last_root_is_refused(two):
+    a, b, env = two
+    fails(["root", "remove", "a"], env, "last")
+    assert names(env) == ["a"] and stored(env) == 1
+
+
+def test_remove_of_an_unknown_root_is_refused(two):
+    a, b, env = two
+    fails(["root", "remove", "nope"], env, "nope", "a")
+
+
+# --- ingest --root ----------------------------------------------------------------------------
+
+def test_ingest_root_reads_only_the_given_roots(tmp_path, configure):
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    a.write_transcript("p", "aaaa1111", [req("m1", "2026-10-29T01:00:00Z", output=M)])
+    b.write_transcript("p", "bbbb2222", [req("m2", "2026-10-29T02:00:00Z", output=M)])
+    env = configure(a, b)
+    assert "1 requests" in ok(["ingest", "--root", "b"], env)
+    assert "2 requests" in ok(["ingest", "--root", "a", "--root", str(b.path)], env)
+    fails(["ingest", "--root", "nope"], env, "nope")
