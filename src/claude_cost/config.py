@@ -335,11 +335,24 @@ def get_setting(config_path: Path, name: str, env: Mapping[str, str] | None = No
 def set_value(config_path: Path, name: str, text: str) -> str:
     """Validate and write one setting, keeping the file's comments. Returns the stored value."""
     s = _setting(name)
-    value = s.coerce(s.parse(text))
+    return write_value(config_path, name, s.coerce(s.parse(text)))
+
+
+def _toml(value: Any) -> str:
+    """A TOML value: JSON text for scalars and arrays, inline tables for dicts."""
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{json.dumps(k)} = {_toml(v)}" for k, v in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(v) for v in value) + "]"
+    return json.dumps(value)
+
+
+def write_value(config_path: Path, name: str, value: Any) -> str:
+    """Write one already validated setting, keeping the file's comments. Returns the stored value."""
     ensure_config_file(config_path)
     _read_raw(config_path)  # refuse to edit a file that is already broken
     lines = config_path.read_text().splitlines()
-    new_line = f"{name} = {json.dumps(value)}"
+    new_line = f"{name} = {_toml(value)}"
     active = re.compile(rf"^{re.escape(name)}\s*=")
     commented = re.compile(rf"^#\s*{re.escape(name)}\s*=")
     start = next((i for i, l in enumerate(lines) if active.match(l)), None)

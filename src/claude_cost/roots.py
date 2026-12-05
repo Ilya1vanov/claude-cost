@@ -16,6 +16,10 @@ class RootNameError(ValueError):
     """Two Data roots share a name; the message names both entries."""
 
 
+class RootError(ValueError):
+    """A Data root operation was refused; the message is safe to show to the user."""
+
+
 @dataclass(frozen=True)
 class Account:
     email: str
@@ -82,3 +86,16 @@ def resolve_roots(entries: list[Any], home: Path) -> list[DataRootInfo]:
             taken[name] = path
         out.append(DataRootInfo(path, name, account, store))
     return out
+
+
+def match_root(roots: list[DataRootInfo], text: str, home: Path) -> DataRootInfo:
+    """The configured root a user typed: by path first (`~` expanded), then by name."""
+    path = home / text[2:] if text.startswith("~/") else home if text == "~" else Path(text)
+    for r in roots:
+        if r.path == path:
+            return r
+    for r in roots:
+        if r.name == text:
+            return r
+    raise RootError(f"unknown Data root {text!r}; configured roots: "
+                    + ", ".join(f"{r.name} ({r.path})" for r in roots))
