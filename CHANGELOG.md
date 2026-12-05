@@ -8,6 +8,18 @@ about what you will notice as a user. Skip internal details. The release step ad
 the version it tags; the release check fails when the tag has no entry.
 -->
 
+## v0.4.0 - 2026-12-05
+
+See which skills cost the most.
+
+- A new Top skills card on the Dashboard lists your 10 costliest skills in the Period, with each one's share of spend, how often it ran and its average cost per run. "All skills" opens the full list.
+- Each request now counts toward one skill at most, the one Claude Code recorded it running under, so spend grouped by skill adds up to your total. Requests without one show as "(no skill)". Older Claude Code versions didn't record this, so older Periods show less skill spend.
+- Skill runs are counted, whether Claude called the skill or you typed `/<skill-name>`. Built-in commands such as `/model` and `/compact` are not counted.
+- The Breakdowns page is now called Explore and lives at `/explore`. Grouped by skill, it shows each skill's runs and average cost per run. The old `/breakdowns` address no longer works.
+- New `claude-cost skills` command prints the same list in the terminal, with `--period`, `--top N` and `--json`.
+- The Dashboard cards are reordered: Top skills and Top findings come first, and Top Spotlights moves to the last row.
+- The first start after upgrading re-reads all your transcripts once, which takes a few minutes.
+
 ## v0.3.0 - 2026-11-26
 
 Long sessions are easier to find your way around, and the Parallel sessions card shows how you use Subagents.
