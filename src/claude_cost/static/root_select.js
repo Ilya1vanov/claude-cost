@@ -57,6 +57,60 @@
       if (!on.length) { e.target.checked = true; return; } // the last selected root stays
       go(on, on.length === every.length);
     });
+    // Managing Data roots (#172): each change is a POST; on success the page reloads with the selection fixed up.
+    var form = host.querySelector("[data-root-form]"), links = host.querySelector("[data-root-links]");
+    function current() { // the names in the selection, [] when it is every root
+      var c = every.filter(function (n) { return params.getAll("root").indexOf(n) >= 0; });
+      return c.length === every.length ? [] : c;
+    }
+    function post(url, data, onError, done) {
+      fetch(url, { method: "POST", body: new URLSearchParams(data) }).then(function (r) {
+        return r.json().then(function (j) { return [r.ok, j]; });
+      }).then(function (res) { if (res[0]) done(res[1].name); else onError(res[1].error); },
+              function () { onError("The dashboard did not answer."); });
+    }
+    function showAdd(on) {
+      form.hidden = !on; links.hidden = on; setError(form.querySelector("[data-root-error]"), "");
+      if (on) form.elements.path.focus();
+    }
+    function setError(box, text) { box.textContent = text; box.hidden = !text; }
+    function startRename(name) {
+      var actions = host.querySelector('[data-root-rename="' + CSS.escape(name) + '"]').closest("[data-root-actions]");
+      var f = document.createElement("form"); f.className = "root-rename";
+      f.innerHTML = '<input name="name" required><button class="small">Save</button><span class="root-error" role="alert" hidden></span>';
+      f.elements.name.value = name;
+      actions.replaceChildren(f); f.elements.name.focus(); f.elements.name.select();
+      f.addEventListener("submit", function (e) {
+        e.preventDefault();
+        post("/roots/rename", { root: name, name: f.elements.name.value }, function (m) { setError(f.lastChild, m); },
+          function (newName) { // keep the root selected under its new name
+            var now = current();
+            go(now.map(function (n) { return n === name ? newName : n; }), !now.length);
+          });
+      });
+    }
+    if (links) host.addEventListener("click", function (e) {
+      var t = e.target.closest("button");
+      if (!t) return;
+      if (t.hasAttribute("data-root-manage")) {
+        t.textContent = host.classList.toggle("managing") ? "Done" : "Manage";
+      } else if (t.hasAttribute("data-root-add")) showAdd(true);
+      else if (t.hasAttribute("data-root-cancel")) showAdd(false);
+      else if (t.dataset.rootRename) startRename(t.dataset.rootRename);
+      else if (t.dataset.rootRemove) {
+        var name = t.dataset.rootRemove;
+        if (!confirm("Remove Data root " + name + "?\n\nIts data is deleted from the store. It comes back if you add the root again.")) return;
+        post("/roots/remove", { root: name }, function (m) { alert(m); }, function () {
+          var now = current().filter(function (n) { return n !== name; });
+          go(now, !now.length);
+        });
+      }
+    });
+    if (form) form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      post("/roots/add", new FormData(form), function (m) { setError(form.querySelector("[data-root-error]"), m); },
+        function (name) { go([name], false); }); // the new root is selected
+    });
     host.addEventListener("click", function (e) {
       var only = e.target.closest("[data-root-only]");
       if (only) go([only.dataset.rootOnly], every.length === 1);

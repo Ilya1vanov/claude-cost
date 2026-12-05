@@ -5,7 +5,7 @@ import dataclasses
 import re
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-from typing import Callable, Sequence
+from typing import Callable, Protocol, Sequence
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, abort, g, has_request_context, jsonify, redirect, render_template, request, url_for
@@ -18,7 +18,7 @@ from .localtime import parse_since
 from .findings import DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, format_avoidable
 from .query import COMPARISON_MODES, CUSTOM_MODE, PERIOD_MODES, Period, QueryService, resolve_periods
 from .releases import Release
-from .roots import DataRootInfo
+from .roots import DataRootInfo, RootError
 from .spotlights import SpotlightError
 from .tooltips import TOOLTIPS
 
@@ -75,6 +75,13 @@ def _host_name(netloc: str) -> str:
     return netloc.rpartition(":")[0] if netloc.rpartition(":")[2].isdigit() else netloc
 
 
+class RootManager(Protocol):
+    """Changes the configured Data roots (cli.RootManager); each method raises RootError when it refuses."""
+    def add(self, path: str, name: str | None, desktop_store: str | None) -> DataRootInfo: ...
+    def rename(self, root: str, name: str) -> DataRootInfo: ...
+    def remove(self, root: str) -> DataRootInfo: ...
+
+
 DOT_COLORS = [f"var(--s{n})" for n in range(1, 7)]  # a Data root keeps its color by config position
 
 HEALTH = "claude-cost"  # what GET /healthz answers, so `serve` recognises a running instance
@@ -84,12 +91,15 @@ def create_app(service_factory: Callable[..., QueryService],
                now: Callable[[], datetime],
                refresh: Callable[[], object] | None = None, top_n: int = 10,
                update_available: Callable[[], Release | None] | None = None,
-               roots: Callable[[], Sequence[DataRootInfo]] | None = None) -> Flask:
+               roots: Callable[[], Sequence[DataRootInfo]] | None = None,
+               manage_roots: RootManager | None = None) -> Flask:
     """`service_factory` is called per request; with `roots` (the configured Data roots, read per request)
     it gets the selected roots (a list, in config order; None when no `root` parameter picks a subset),
     else no argument. The selection is the repeated `root=<name>` query parameter; names that are not
     configured are ignored, and none left means every root. `refresh` runs ingest: on page load when the
-    last ingest is older than the refresh_stale_seconds setting (60 s), and on POST /refresh (the Refresh button)."""
+    last ingest is older than the refresh_stale_seconds setting (60 s), and on POST /refresh (the Refresh button).
+    `manage_roots` (add, rename, remove; each raises RootError when it refuses) turns on POST /roots/add,
+    /roots/rename and /roots/remove and the matching controls in the header panel."""
     app = Flask(__name__)
 
     @app.before_request
@@ -137,7 +147,7 @@ def create_app(service_factory: Callable[..., QueryService],
             return {}
         chosen = selected_roots()
         return {"data_roots": [(i, i in chosen, DOT_COLORS[n % len(DOT_COLORS)]) for n, i in enumerate(roots())],
-                "all_roots_selected": len(chosen) == len(roots())}
+                "all_roots_selected": len(chosen) == len(roots()), "can_manage_roots": manage_roots is not None}
 
     def service_factory() -> QueryService:
         if roots is None:
@@ -187,6 +197,27 @@ def create_app(service_factory: Callable[..., QueryService],
         if "project_names" not in g:
             g.project_names = helper_service().project_names()
         return g.project_names.get(key, key)
+
+    if manage_roots is not None:
+        def root_change(action: Callable[[], DataRootInfo]):
+            """Run a root change; the answer is JSON for the header panel: the root's name, or an error to show inline."""
+            try:
+                return jsonify(name=action().name)
+            except RootError as e:
+                return jsonify(error=str(e)), 400
+
+        @app.post("/roots/add")
+        def add_root():
+            f = request.form
+            return root_change(lambda: manage_roots.add(f.get("path", ""), f.get("name"), f.get("desktop_store")))
+
+        @app.post("/roots/rename")
+        def rename_root():
+            return root_change(lambda: manage_roots.rename(request.form.get("root", ""), request.form.get("name", "")))
+
+        @app.post("/roots/remove")
+        def remove_root():
+            return root_change(lambda: manage_roots.remove(request.form.get("root", "")))
 
     @app.get("/healthz")
     def healthz():

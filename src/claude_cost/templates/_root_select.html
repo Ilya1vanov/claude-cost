@@ -21,11 +21,27 @@
           <span class="grow"><span class="root-name">{{ r.name }}</span>
             <span class="root-meta">{{ r.account.email if r.account else "account unknown" }} · <code>{{ r.path }}</code></span></span>
         </label>
-        <span data-root-actions><button type="button" class="root-link root-only" data-root-only="{{ r.name }}">only</button></span>
+        <span data-root-actions><button type="button" class="root-link root-only" data-root-only="{{ r.name }}">only</button>
+          {%- if can_manage_roots %}<button type="button" class="root-link root-manage-only" data-root-rename="{{ r.name }}">Rename</button>
+          {%- if data_roots | length > 1 %}<button type="button" class="root-link root-manage-only root-danger" data-root-remove="{{ r.name }}">Remove</button>{% endif %}{% endif %}</span>
       </div>
       {% endfor %}
     </div>
-    <div class="root-foot" data-root-foot></div>
+    <div class="root-foot" data-root-foot>
+      {%- if can_manage_roots %}
+      <div class="root-row" data-root-links>
+        <button type="button" class="root-link" data-root-add>+ Add Data root…</button><span class="grow"></span>
+        <button type="button" class="root-link" data-root-manage>Manage</button>
+      </div>
+      <form class="root-form" data-root-form hidden>
+        <label>Path <input name="path" required placeholder="/path/to/.claude"></label>
+        <label>Desktop session store (optional) <input name="desktop_store"></label>
+        <label>Name (optional) <input name="name" placeholder="default: from the path"></label>
+        <div class="root-error" data-root-error role="alert" hidden></div>
+        <div class="root-form-actions"><button type="button" class="ghost small" data-root-cancel>Cancel</button><button class="small">Add and ingest</button></div>
+      </form>
+      {%- endif %}
+    </div>
   </div>
 </div>
 {% endif %}

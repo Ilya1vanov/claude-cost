@@ -582,4 +582,15 @@ td.tree-node { min-width: 280px; }
 .root-link:hover { text-decoration: underline; filter: none; }
 .root-only { visibility: hidden; font-size: 12px; }
 .root-row:hover .root-only, .root-row:focus-within .root-only { visibility: visible; }
+.root-manage-only { display: none; }
+.root-select.managing .root-manage-only { display: inline; }
+.root-select.managing .root-only { display: none; }
+.root-danger { color: var(--up); }
+.root-foot { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
+.root-form { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+.root-form label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); }
+.root-form-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.root-error { color: var(--up); font-size: 12px; }
+.root-rename { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.root-rename input { width: 120px; }
 @media (max-width: 720px) { .root-select { margin-left: auto; } .topbar form { margin-left: 0; } }

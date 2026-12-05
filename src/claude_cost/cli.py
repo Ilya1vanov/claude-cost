@@ -409,9 +409,49 @@ def _update_checker(config: Config, now_fn: Callable[[], datetime],
         enabled=config.update_check)
 
 
+class RootManager:
+    """What the dashboard header calls to add, rename and remove Data roots (the same root_ops as the
+    `root` subcommands). `config` is the config as last written: every change reloads it, so the
+    running dashboard follows. `lock` is shared with Refresh so ingests do not overlap."""
+
+    def __init__(self, env: Mapping[str, str], now_fn: Callable[[], datetime], lock: threading.Lock) -> None:
+        self.env, self.now_fn, self.lock = env, now_fn, lock
+        self.home = config_mod._home(env)
+        self.config = load_config(env)
+
+    def _reload(self) -> None:
+        self.config = load_config(self.env)
+
+    def add(self, path: str, name: str | None, desktop_store: str | None) -> DataRootInfo:
+        with self.lock:
+            root = root_ops.add_root(self.config, self.home, path, (name or "").strip() or None,
+                                     (desktop_store or "").strip() or None)
+            self._reload()  # the new root's Desktop store is read from the config as written
+            _ingest(self.config, self.now_fn(), roots=[root.path])
+            return root
+
+    def rename(self, root: str, name: str) -> DataRootInfo:
+        with self.lock:
+            renamed = root_ops.rename_root(self.config, self.home, root, name.strip())
+            self._reload()
+            return renamed
+
+    def remove(self, root: str) -> DataRootInfo:
+        with self.lock:
+            gone = root_ops.remove_root(self.config, self.home, root)
+            conn = store.connect(self.config.store_path)
+            try:
+                root_ops.delete_root_data(conn, gone.path, pricing.build_table(self.config.prices))
+            finally:
+                conn.close()
+            self._reload()
+            return gone
+
+
 def cmd_serve(config: Config, now_fn: Callable[[], datetime], out, err, run_server: Callable,
               show_tab: Callable[[str], object], probe_server: Callable[[str], str | None],
-              update_available: Callable[[], releases_mod.Release | None]) -> int:
+              update_available: Callable[[], releases_mod.Release | None],
+              env: Mapping[str, str] | None = None) -> int:
     from .web import HEALTH, create_app
 
     url = f"http://{HOST}:{config.port}/"
@@ -426,13 +466,18 @@ def cmd_serve(config: Config, now_fn: Callable[[], datetime], out, err, run_serv
         return 1
     lock = threading.Lock()
 
+    manager = RootManager(env, now_fn, lock) if env is not None else None
+
+    def current() -> Config:  # the config as the header last changed it
+        return manager.config if manager else config
+
     def refresh() -> None:
         with lock:
-            _ingest(config, now_fn())
+            _ingest(current(), now_fn())
 
     _ingest(config, now_fn(), err)  # ingest on start
-    app = create_app(lambda selected=None: _open(config, selected), now_fn, refresh, top_n=config.top_n,
-                     update_available=update_available, roots=lambda: config.roots)
+    app = create_app(lambda selected=None: _open(current(), selected), now_fn, refresh, top_n=config.top_n,
+                     update_available=update_available, roots=lambda: current().roots, manage_roots=manager)
     print(f"Serving {url}", file=out, flush=True)  # stdout is block-buffered when redirected
     run_server(app, HOST, config.port, lambda: show_tab(url))
     return 0
@@ -856,7 +901,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     else:
         show_tab = lambda url: focus(url) or open_browser(url)
     return cmd_serve(config, now_fn, out, err, run_server or _run_server, show_tab,
-                     probe_server or _probe_server, update_available)
+                     probe_server or _probe_server, update_available, env)
 
 
 def main_entry() -> None:
