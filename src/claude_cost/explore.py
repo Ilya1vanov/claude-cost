@@ -28,6 +28,7 @@ from .spotlights import match_score
 from .sql import COMPONENTS, SESSION_ID_SQL, SESSION_JOIN
 
 NONE = "(none)"
+EXTENSION_KINDS = ("skill", "agent", "mcp")  # the Extension kinds, in toggle order
 COMPONENT_KEYS = COMPONENTS
 _KEYS = tuple(k for _, k in COMPONENT_KEYS)
 DEFAULT_GROUP = "date"
@@ -59,14 +60,33 @@ class Item:
     ts_epoch: float
     day: date
     components: dict[str, float]
+    full: dict[str, float] | None = None  # `components` before the Extension filter narrowed them
 
     @property
     def cost(self) -> float:
         return sum(self.components.values())
 
+    @property
+    def basis(self) -> dict[str, float]:
+        return self.full or self.components
 
-# (value, cost-component columns it covers, None = the whole request)
-Part = tuple[str, "tuple[str, ...] | None"]
+
+@dataclass(frozen=True)
+class Portion:
+    """A part of a request's cost that is not whole columns: `input_side` of its input-side
+    components (input, cache writes, cache read) and `other` of the rest (output, web search).
+    An MCP server's share is `Portion(share, 0)`; what the shares leave over is the rest."""
+    input_side: float
+    other: float
+
+    def factor(self, column: str) -> float:
+        return self.other if column in OTHER_COLUMNS else self.input_side
+
+
+OTHER_COLUMNS = ("cost_output", "cost_web_search")
+
+# (value, what it covers: cost-component columns, a Portion, or None = the whole request)
+Part = tuple[str, "tuple[str, ...] | Portion | None"]
 
 
 class Dimension:
@@ -78,6 +98,7 @@ class Dimension:
     chronological = False  # order groups by value, not by cost
     filterable = True  # offered in the filter popover and accepted from the URL
     groupable = True  # offered as a Breakdown group-by
+    narrows = False  # a Breakdown grouped by it lists only the values its own filter selects
 
     def load(self, conn: sqlite3.Connection) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}
@@ -91,6 +112,13 @@ class Dimension:
         """`load`, for dimensions that also need the findings (`findings()` -> list[Finding])
         or the Session labels (logical Session id -> label)."""
         return self.load(conn)
+
+    def select(self, data: dict[str, list[str]], spec: "ExploreSpec") -> dict[str, list[str]]:
+        """The loaded values as `spec` selects them (the Extension kind toggles); all by default."""
+        return data
+
+    def overlaps(self, spec: "ExploreSpec") -> bool:
+        return self.overlapping
 
     def parts(self, item: Item, data: dict[str, list[str]]) -> list[Part]:
         return [(v, None) for v in data.get(item.message_id) or [self.missing]]
@@ -106,12 +134,21 @@ class Dimension:
             return None
         if any(k is None for k in hit):
             return item
-        kept = {c for keys in hit for c in keys}  # type: ignore[union-attr]
-        comps = {c: (v if c in kept else 0.0) for c, v in item.components.items()}
-        return Item(item.message_id, item.ts_epoch, item.day, comps) if sum(comps.values()) else None
+        kept = {c for keys in hit if isinstance(keys, tuple) for c in keys}
+        portions = [keys for keys in hit if isinstance(keys, Portion)]
+        comps = {c: (v if c in kept else v * min(1.0, sum(p.factor(c) for p in portions)))
+                 for c, v in item.components.items()}
+        if not sum(comps.values()):
+            return None
+        full = item.basis if portions else item.full  # only a Portion's narrowing is undone later
+        return Item(item.message_id, item.ts_epoch, item.day, comps, full)
 
-    def cost_of(self, item: Item, keys: tuple[str, ...] | None) -> float:
-        return item.cost if keys is None else sum(item.components[k] for k in keys)
+    def cost_of(self, item: Item, keys: "tuple[str, ...] | Portion | None") -> float:
+        if keys is None:
+            return item.cost
+        if isinstance(keys, Portion):
+            return sum(v * keys.factor(c) for c, v in item.basis.items())
+        return sum(item.components[k] for k in keys)
 
 
 DATE_PRESETS = {"last-7": "Last 7 days", "last-30": "Last 30 days", "last-90": "Last 90 days",
@@ -223,6 +260,63 @@ class SessionNameDimension(Dimension):
         return any(t.lower() in name.lower() or t.lower() in sid.lower() for t in selected)
 
 
+AGENT_TYPES_SQL = (  # Subagents of an agent type: named, plugin or built in; not fork or unknown
+    "SELECT f.file_stem AS stem, sf.agent_id AS agent_id, MAX(sf.agent_type) AS agent_type "
+    "FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path "
+    "GROUP BY f.file_stem, sf.agent_id "
+    "HAVING MAX(sf.agent_type) IS NOT NULL AND MAX(sf.agent_type) != 'fork' "
+    "AND MAX(sf.is_fork) = 0")
+
+
+def split_extension(value: str) -> tuple[str, str]:
+    """An Extension value `kind:name` as (kind, name); `(none)` has no kind."""
+    kind, sep, name = value.partition(":")
+    return (kind, name) if sep and kind in EXTENSION_KINDS else ("", value)
+
+
+class ExtensionDimension(Dimension):
+    """A skill, an agent or an MCP server; the value is `kind:name`. The spec's kind toggles
+    choose which kinds a request is counted under, and a request no selected kind claims is
+    "(none)". An MCP server's value carries its share of the request after a tab
+    (`mcp:server<TAB>share`); the share is a Portion of the request's input-side cost."""
+    key, label, narrows = "extension", "Extension", True
+    missing = NONE
+    sql = ("SELECT message_id, 'skill:' || skill FROM request_attribution UNION ALL "
+           "SELECT message_id, 'mcp:' || server || char(9) || share FROM request_mcp UNION ALL "
+           "SELECT a.message_id, 'agent:' || t.agent_type FROM request_surface a "
+           "JOIN requests r ON r.message_id = a.message_id "
+           f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id")
+
+    def select(self, data, spec):
+        kept = {}
+        for mid, values in data.items():
+            values = [v for v in values if split_extension(v)[0] in spec.kinds]
+            if values:
+                kept[mid] = values
+        return kept
+
+    def overlaps(self, spec):
+        return len(spec.kinds) > 1
+
+    def parts(self, item, data):
+        values = data.get(item.message_id) or []
+        out: list[Part] = []
+        shared = 0.0
+        for v in values:
+            name, _, share = v.partition("\t")
+            if share:
+                out.append((name, Portion(float(share), 0.0)))
+                shared += float(share)
+            else:
+                out.append((name, None))
+        if any(keys is None for _, keys in out):
+            return out
+        rest = Portion(max(0.0, 1.0 - shared), 1.0)
+        if self.cost_of(item, rest) > 1e-12:
+            out.append((NONE, rest if out else None))
+        return out
+
+
 def _scalar(key: str, label: str, sql: str, **attrs) -> Dimension:
     return type(f"{key}_dimension", (Dimension,), {"key": key, "label": label, "sql": sql, **attrs})()
 
@@ -265,6 +359,7 @@ for _d in (
     FindingDimension("opportunity", "Opportunity", "opportunity"),
     _scalar("tool", "Tool", "SELECT message_id, tool FROM request_tools", overlapping=True),
     _scalar("skill", "Skill", "SELECT message_id, skill FROM request_attribution", missing="(no skill)"),
+    ExtensionDimension(),
 ):
     register(_d)
 
@@ -281,10 +376,11 @@ class ExploreSpec:
     group: str = DEFAULT_GROUP
     filters: dict[str, tuple[str, ...]] = field(default_factory=dict)
     sort: str | None = None  # a column key, `-` in front for descending; None = the page default
+    kinds: tuple[str, ...] = EXTENSION_KINDS  # the Extension kinds counted (`kind=` in the URL)
 
     @classmethod
     def from_query(cls, pairs) -> "ExploreSpec":
-        group, filters, sort = DEFAULT_GROUP, {}, None
+        group, filters, sort, kinds = DEFAULT_GROUP, {}, None, ()
         groupable = breakdowns()
         for key, value in pairs:
             if key == "group":
@@ -293,14 +389,20 @@ class ExploreSpec:
                 group = value
             elif key == "sort":
                 sort = value or None  # validated against the page's columns when it runs
+            elif key == "kind":
+                if value not in EXTENSION_KINDS:
+                    raise ValueError(f"kind must be one of {', '.join(EXTENSION_KINDS)}")
+                kinds += (value,)
             elif key in DIMENSIONS and DIMENSIONS[key].filterable and value != "":
                 if value not in filters.setdefault(key, ()):
                     filters[key] = filters[key] + (value,)
-        return cls(group, filters, sort)
+        chosen = tuple(k for k in EXTENSION_KINDS if k in kinds) or EXTENSION_KINDS
+        return cls(group, filters, sort, chosen)
 
     def to_query(self) -> list[tuple[str, str]]:
         return ([("group", self.group)] + [(k, v) for k in DIMENSIONS for v in self.filters.get(k, ())]
-                + ([("sort", self.sort)] if self.sort else []))
+                + ([("sort", self.sort)] if self.sort else [])
+                + ([("kind", k) for k in self.kinds] if self.kinds != EXTENSION_KINDS else []))
 
     def resolved(self, today: date) -> "ExploreSpec":
         """The spec with Date presets turned into ranges, for running; the original keeps the tokens."""
@@ -322,17 +424,18 @@ class ExploreSpec:
 
     def drill(self, dim: str, value: str) -> "ExploreSpec":
         """The filters plus `dim = value`: the slice behind one Breakdown row, listed on Sessions."""
-        return ExploreSpec(DEFAULT_GROUP, {**self.filters, dim: (value,)})
+        return ExploreSpec(DEFAULT_GROUP, {**self.filters, dim: (value,)}, kinds=self.kinds)
 
     def without_dim(self, dim: str) -> "ExploreSpec":
-        return ExploreSpec(self.group, {k: v for k, v in self.filters.items() if k != dim}, self.sort)
+        return ExploreSpec(self.group, {k: v for k, v in self.filters.items() if k != dim}, self.sort,
+                           self.kinds)
 
     def without(self, dim: str, value: str) -> "ExploreSpec":
         rest = tuple(v for v in self.filters.get(dim, ()) if v != value)
         filters = {k: v for k, v in self.filters.items() if k != dim}
         if rest:
             filters[dim] = rest
-        return ExploreSpec(self.group, filters, self.sort)
+        return ExploreSpec(self.group, filters, self.sort, self.kinds)
 
 
 def avg_per_invocation(cost: float, invocations: int) -> float | None:
@@ -418,8 +521,9 @@ def _items(conn: sqlite3.Connection, local_day: Callable[[float], date]) -> list
 
 
 def _restrict(item: Item, spec: ExploreSpec, data) -> Item | None:
-    """The item as the spec's filters leave it, or None when they exclude it."""
-    for key, selected in spec.filters.items():
+    """The item as the spec's filters leave it, or None when they exclude it. The Extension filter
+    goes last, so a Portion is taken of what the column filters leave."""
+    for key, selected in sorted(spec.filters.items(), key=lambda kv: kv[0] == "extension"):
         item = DIMENSIONS[key].restrict(item, data[key], selected)  # type: ignore[assignment]
         if item is None:
             return None
@@ -432,7 +536,7 @@ def _slice(conn, local_day, spec: ExploreSpec, extra: tuple[str, ...] = (), find
     used = {spec.group, *spec.filters, *extra}
     if findings is not None:  # several finding dimensions share one pipeline run
         findings = functools.cache(findings)
-    data = {k: DIMENSIONS[k].load_with(conn, findings, labels) for k in used}
+    data = {k: DIMENSIONS[k].select(DIMENSIONS[k].load_with(conn, findings, labels), spec) for k in used}
     items = [kept for item in (all_items if all_items is not None else _items(conn, local_day))
              if (kept := _restrict(item, spec, data)) is not None]
     return items, data
@@ -446,7 +550,10 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
     items, data = _slice(conn, local_day, spec, findings=findings, labels=labels, all_items=all_items)
     groups: dict[str, list] = {}
     for item in items:
+        selected = spec.filters.get(spec.group, ())
         for value, keys in dim.parts(item, data[spec.group]):
+            if dim.narrows and selected and not dim.matches(value, selected):
+                continue
             g = groups.setdefault(value, [0.0, 0])
             g[0] += dim.cost_of(item, keys)
             g[1] += 1
@@ -456,8 +563,8 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
         # Each invocation stands in as the Request it belongs to, dated by its own timestamp, so
         # every filter applies to it as to a Request; one with no Request keeps only Date. The
         # Skill filter matches the invoked skill, not the Request that made the call.
-        wanted = spec.filters.get("skill")
-        stand_spec = spec.without_dim("skill") if wanted else spec
+        wanted = spec.filters.get(spec.group)
+        stand_spec = spec.without_dim(spec.group) if wanted else spec
         by_id = {i.message_id: i for i in all_items}
         runs = {}
         for inv in invocations:
@@ -474,7 +581,7 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
                          if runs is not None else (None, None)))
             for v, (c, n) in groups.items()]
     _sorted(rows, lambda r: getattr(r, key), lambda r: r.value, sort.startswith("-"))
-    return ExploreResult(spec.group, dim.label, tuple(rows), total, len(items), dim.overlapping, sort,
+    return ExploreResult(spec.group, dim.label, tuple(rows), total, len(items), dim.overlaps(spec), sort,
                          runs is not None)
 
 
@@ -500,7 +607,8 @@ def _session_name_options(conn, local_day, spec, q, session_labels, findings, li
     """Suggestions for the Session name filter: Sessions (among the requests the other filters
     keep) whose label or id contains `q` (the Spotlight session search's match), costliest
     first. The value is the label, to be filled in."""
-    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != "session_name"})
+    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != "session_name"},
+                           kinds=spec.kinds)
     items, data = _slice(conn, local_day, narrowed, extra=("session",), findings=findings,
                          labels=session_labels)
     cost: dict[str, float] = {}
@@ -528,7 +636,7 @@ def filter_options(conn, local_day, spec: ExploreSpec, key: str, q: str = "",
         return _session_name_options(conn, local_day, spec, q, session_labels, findings, limit)
     labels = value_names(key)
     selected = spec.filters.get(key, ())
-    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != key})
+    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != key}, kinds=spec.kinds)
     items, data = _slice(conn, local_day, narrowed, extra=(key, "session"), findings=findings,
                          labels=session_labels)
     sessions: dict[str, set[str]] = {}
@@ -587,10 +695,12 @@ def to_csv(result: ExploreResult) -> str:
     """The Explore table as CSV: same rows, same rounding (cost in $, share in %)."""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    w.writerow([result.label, "Cost", "Requests", "Share %"]
+    extension = result.group == "extension"
+    w.writerow((["Kind", "Extension"] if extension else [result.label]) + ["Cost", "Requests", "Share %"]
                + (["Invocations", "Avg / invocation"] if result.invocation_columns else []))
     for r in result.rows:
-        w.writerow([r.value, fmt_cost(r.cost), r.requests, fmt_share(r.share)]
+        w.writerow(list(split_extension(r.value) if extension else [r.value])
+                   + [fmt_cost(r.cost), r.requests, fmt_share(r.share)]
                    + ([r.invocations, "" if r.avg_cost is None else fmt_cost(r.avg_cost)]
                       if result.invocation_columns else []))
     return buf.getvalue()

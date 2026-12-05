@@ -209,7 +209,7 @@ def create_app(service_factory: Callable[[], QueryService],
             unpriced=service.unpriced_models(),
             spotlights=service.top_spotlights(mode, now(), include_today, top_n, custom),
             top_findings=service.top_findings(mode, now(), include_today, top_n, custom),
-            top_skills=service.top_skills(cur, 10),
+            top_extensions=service.top_extensions(cur, limit=10),
             chart_data=[{"day": d.day.isoformat(), "cost": round(d.cost, 4)} for d in days],
         )
 
@@ -510,7 +510,7 @@ def create_app(service_factory: Callable[[], QueryService],
         result = run_page(service, service.explore, spec)
         top = top_by_cost(result.rows, lambda r: r.value)
         return render_template(
-            "explore.html", spec=spec, result=result, breakdown_dims=explore.breakdowns(),
+            "explore.html", spec=spec, result=result, split_extension=explore.split_extension, breakdown_dims=explore.breakdowns(),
             filters=filter_ui(service, spec), fmt_cost=explore.fmt_cost,
             fmt_share=explore.fmt_share,
             chart_data={"label": result.label,

@@ -377,9 +377,25 @@ def _to_v7(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'skill_body_link'")
 
 
+def _to_v8(conn: sqlite3.Connection) -> None:
+    """MCP result cost (ADR-0012, #177). `mcp_results`: the size in tokens of each MCP tool result,
+    keyed by the Stream (transcript stem and agent id, '' = main) that holds it; its server is the
+    `tool_uses` row of the same tool_use_id. `request_mcp`: per Request and server, the SHARE
+    (0..1) of the Request's input-side cost (input, cache writes, cache read) the server's carried
+    results account for, stored as a fraction rather than dollars so a re-price cannot stale it;
+    a Request's shares sum to at most 1. The next ingest re-reads every transcript while its
+    `mcp_results` marker is absent."""
+    conn.execute("CREATE TABLE IF NOT EXISTS mcp_results (stem TEXT NOT NULL, agent_id TEXT NOT NULL, "
+                 "tool_use_id TEXT NOT NULL, ts_epoch REAL NOT NULL, tokens INTEGER NOT NULL, "
+                 "PRIMARY KEY (stem, agent_id, tool_use_id))")
+    conn.execute("CREATE TABLE IF NOT EXISTS request_mcp (message_id TEXT NOT NULL, "
+                 "server TEXT NOT NULL, share REAL NOT NULL, PRIMARY KEY (message_id, server))")
+    conn.execute("DELETE FROM meta WHERE key = 'mcp_results'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8]
 LATEST_VERSION = len(MIGRATIONS)
 
 

@@ -11,6 +11,7 @@ Claude Code records no MCP attribution like `attributionSkill`, so we estimate i
 ## Consequences
 
 - MCP result cost is an estimate: token counts come from the character length of the result as the transcript records it, and a result a Subagent summarises still counts at its full size in the Subagent's stream.
+- Only a result's text is sized. An image block counts as about one token, so a server that returns images is understated; we do not estimate image tokens.
 - A large result read once and then compacted costs little, while a small one carried through a long session costs more. That is intended: carrying a result is the cost.
 - Filtering Explore by an MCP server keeps only its share of each request, not whole requests.
 - Changing the rule needs `claude-cost ingest --rebuild`.
