@@ -1070,13 +1070,17 @@ class QueryService:
         return {suffix: found[0] for suffix, found in by_suffix.items()
                 if len(found) == 1 and suffix not in bare}
 
-    def _with_requests(self, lo: float, hi: float) -> list[explore.SkillInvocation]:
+    def _with_requests(self, lo: float, hi: float, kind: str = "skill") -> list[explore.SkillInvocation]:
         """The invocations in [lo, hi), each with the id of the Request it belongs to (a tool call:
         the latest of its stream at or before it; a typed command: the first of the session after
         it), "" when there is none. A stream is every copy of the Requests in one transcript file,
-        keyed by file stem as the invocations are."""
+        keyed by file stem as the invocations are. `kind="mcp"` lists the MCP tool calls, named by
+        server."""
         qualified = self._qualified_skills()
-        raw = self._raw_invocations(lo, hi)
+        raw = self._raw_invocations(lo, hi) if kind == "skill" else [
+            tuple(r) for r in self._conn.execute(
+                "SELECT name, ts_epoch, stem, agent_id FROM tool_uses WHERE kind = 'mcp' "
+                "AND ts_epoch >= ? AND ts_epoch < ?", (lo, hi))]
         stems = sorted({stem for _, _, stem, _ in raw})
         streams: dict[tuple[str, str], tuple[list[float], list[str]]] = {}
         for i in range(0, len(stems), 500):
@@ -1100,7 +1104,8 @@ class QueryService:
                 i = bisect.bisect_right(times, ts) - 1
             if 0 <= i < len(ids):
                 mid = ids[i]
-            events.append(explore.SkillInvocation(self._skill_name(name, qualified), mid, ts))
+            events.append(explore.SkillInvocation(
+                self._skill_name(name, qualified) if kind == "skill" else name, mid, ts))
         return events
 
     def skill_invocations(self, p: Period) -> dict[str, int]:
@@ -2103,6 +2108,9 @@ class QueryService:
                                for e in self._with_requests(lo, hi)]
                 if "agent" in spec.kinds:
                     events += self._agent_run_events(lo, hi)
+                if "mcp" in spec.kinds:
+                    events += [explore.SkillInvocation(f"mcp:{e.skill}", e.message_id, e.ts_epoch)
+                               for e in self._with_requests(lo, hi, "mcp")]
         return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels(),
                            invocations=events)
 

@@ -60,14 +60,33 @@ class Item:
     ts_epoch: float
     day: date
     components: dict[str, float]
+    full: dict[str, float] | None = None  # the request's costs before a filter narrowed `components`
 
     @property
     def cost(self) -> float:
         return sum(self.components.values())
 
+    @property
+    def basis(self) -> dict[str, float]:
+        return self.full or self.components
 
-# (value, cost-component columns it covers, None = the whole request)
-Part = tuple[str, "tuple[str, ...] | None"]
+
+@dataclass(frozen=True)
+class Portion:
+    """A part of a request's cost that is not whole columns: `input_side` of its input-side
+    components (input, cache writes, cache read) and `other` of the rest (output, web search).
+    An MCP server's share is `Portion(share, 0)`; what the shares leave over is the rest."""
+    input_side: float
+    other: float
+
+    def factor(self, column: str) -> float:
+        return self.other if column in OTHER_COLUMNS else self.input_side
+
+
+OTHER_COLUMNS = ("cost_output", "cost_web_search")
+
+# (value, what it covers: cost-component columns, a Portion, or None = the whole request)
+Part = tuple[str, "tuple[str, ...] | Portion | None"]
 
 
 class Dimension:
@@ -79,6 +98,7 @@ class Dimension:
     chronological = False  # order groups by value, not by cost
     filterable = True  # offered in the filter popover and accepted from the URL
     groupable = True  # offered as a Breakdown group-by
+    narrows = False  # a Breakdown grouped by it lists only the values its own filter selects
 
     def load(self, conn: sqlite3.Connection) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}
@@ -114,12 +134,20 @@ class Dimension:
             return None
         if any(k is None for k in hit):
             return item
-        kept = {c for keys in hit for c in keys}  # type: ignore[union-attr]
-        comps = {c: (v if c in kept else 0.0) for c, v in item.components.items()}
-        return Item(item.message_id, item.ts_epoch, item.day, comps) if sum(comps.values()) else None
+        kept = {c for keys in hit if isinstance(keys, tuple) for c in keys}
+        portions = [keys for keys in hit if isinstance(keys, Portion)]
+        comps = {c: (v if c in kept else v * min(1.0, sum(p.factor(c) for p in portions)))
+                 for c, v in item.components.items()}
+        if not sum(comps.values()):
+            return None
+        return Item(item.message_id, item.ts_epoch, item.day, comps, item.basis)
 
-    def cost_of(self, item: Item, keys: tuple[str, ...] | None) -> float:
-        return item.cost if keys is None else sum(item.components[k] for k in keys)
+    def cost_of(self, item: Item, keys: "tuple[str, ...] | Portion | None") -> float:
+        if keys is None:
+            return item.cost
+        if isinstance(keys, Portion):
+            return sum(v * keys.factor(c) for c, v in item.basis.items())
+        return sum(item.components[k] for k in keys)
 
 
 DATE_PRESETS = {"last-7": "Last 7 days", "last-30": "Last 30 days", "last-90": "Last 90 days",
@@ -248,9 +276,12 @@ def split_extension(value: str) -> tuple[str, str]:
 class ExtensionDimension(Dimension):
     """A skill, an agent or an MCP server; the value is `kind:name`. The spec's kind toggles
     choose which kinds a request is counted under, and a request no selected kind claims is
-    "(none)". MCP servers have no values yet."""
-    key, label = "extension", "Extension"
+    "(none)". An MCP server's value carries its share of the request after a tab
+    (`mcp:server<TAB>share`); the share is a Portion of the request's input-side cost."""
+    key, label, narrows = "extension", "Extension", True
+    missing = NONE
     sql = ("SELECT message_id, 'skill:' || skill FROM request_attribution UNION ALL "
+           "SELECT message_id, 'mcp:' || server || char(9) || share FROM request_mcp UNION ALL "
            "SELECT a.message_id, 'agent:' || t.agent_type FROM request_surface a "
            "JOIN requests r ON r.message_id = a.message_id "
            f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id")
@@ -265,6 +296,24 @@ class ExtensionDimension(Dimension):
 
     def overlaps(self, spec):
         return len(spec.kinds) > 1
+
+    def parts(self, item, data):
+        values = data.get(item.message_id) or []
+        out: list[Part] = []
+        shared = 0.0
+        for v in values:
+            name, _, share = v.partition("\t")
+            if share:
+                out.append((name, Portion(float(share), 0.0)))
+                shared += float(share)
+            else:
+                out.append((name, None))
+        if any(keys is None for _, keys in out):
+            return out
+        rest = Portion(max(0.0, 1.0 - shared), 1.0)
+        if self.cost_of(item, rest) > 1e-12:
+            out.append((NONE, rest if out else None))
+        return out
 
 
 def _scalar(key: str, label: str, sql: str, **attrs) -> Dimension:
@@ -499,7 +548,10 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
     items, data = _slice(conn, local_day, spec, findings=findings, labels=labels, all_items=all_items)
     groups: dict[str, list] = {}
     for item in items:
+        selected = spec.filters.get(spec.group, ())
         for value, keys in dim.parts(item, data[spec.group]):
+            if dim.narrows and selected and not dim.matches(value, selected):
+                continue
             g = groups.setdefault(value, [0.0, 0])
             g[0] += dim.cost_of(item, keys)
             g[1] += 1
