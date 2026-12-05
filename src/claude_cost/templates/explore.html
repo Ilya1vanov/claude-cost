@@ -16,6 +16,8 @@
         <select name="group" onchange="this.form.submit()">{% for key, d in breakdown_dims.items() %}
           <option value="{{ key }}" {{ "selected" if key == spec.group }}>{{ d.label }}</option>{% endfor %}
         </select></label>
+      {% if spec.group == "extension" %}{% for k, label in [("skill", "Skills"), ("agent", "Agents"), ("mcp", "MCP servers")] %}
+      <label><input type="checkbox" name="kind" value="{{ k }}" {{ "checked" if k in spec.kinds }} onchange="this.form.submit()"> {{ label }}</label>{% endfor %}{% endif %}
       {% for key, values in spec.filters.items() %}{% for v in values %}<input type="hidden" name="{{ key }}" value="{{ v }}">{% endfor %}{% endfor %}
     </form>
     {{ f.bar('explore_page', spec, filters) }}
@@ -31,7 +33,7 @@
     <div class="table-wrap"><table id="breakdowns-table">
       <tr>{{ ui.sort_th('explore_page', spec, result.sort, 'value', result.label) }}{{ ui.sort_th('explore_page', spec, result.sort, 'cost', 'Cost', 'num') }}{{ ui.sort_th('explore_page', spec, result.sort, 'requests', 'Requests', 'num') }}{{ ui.sort_th('explore_page', spec, result.sort, 'share', 'Share %', 'num') }}{% if result.invocation_columns %}<th class="num">Invocations</th><th class="num">Avg / invocation</th>{% endif %}<th></th></tr>
       {% for r in result.shown %}
-      <tr><td>{% if result.group == "component" %}{{ ui.component(r.value) }}{% elif result.group == "project" %}{{ project_name(r.value) }}{% else %}{{ r.value }}{% endif %}</td>
+      <tr><td>{% if result.group == "component" %}{{ ui.component(r.value) }}{% elif result.group == "project" %}{{ project_name(r.value) }}{% elif result.group == "extension" %}{% set ext = split_extension(r.value) %}{% if ext[0] %}<span class="badge {{ ext[0] }}">{{ ext[0] }}</span> {% endif %}{{ ext[1] }}{% else %}{{ r.value }}{% endif %}</td>
         <td class="num">${{ fmt_cost(r.cost) }}</td><td class="num">{{ r.requests }}</td><td class="num">{{ fmt_share(r.share) }}</td>
         {% if result.invocation_columns %}<td class="num">{{ r.invocations }}</td><td class="num">{% if r.avg_cost is none %}—{% else %}${{ fmt_cost(r.avg_cost) }}{% endif %}</td>{% endif %}
         <td class="num"><a href="{{ page_url('sessions_page', spec.drill(result.group, r.value)) }}">sessions</a></td></tr>
