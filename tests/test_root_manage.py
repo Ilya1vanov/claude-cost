@@ -213,3 +213,71 @@ def test_ingest_root_reads_only_the_given_roots(tmp_path, configure):
     assert "1 requests" in ok(["ingest", "--root", "b"], env)
     assert "2 requests" in ok(["ingest", "--root", "a", "--root", str(b.path)], env)
     fails(["ingest", "--root", "nope"], env, "nope")
+
+
+# --- review fixes -----------------------------------------------------------------------------
+
+def test_a_relative_path_names_the_root_it_resolves_to(two, monkeypatch):
+    a, b, env = two
+    ok(["root", "add", str(b.path)], env)
+    monkeypatch.chdir(a.path.parent)
+    ok(["root", "rename", "./b", "side"], env)
+    ok(["root", "rename", "../" + a.path.parent.name + "/a/../a", "first"], env)
+    assert names(env) == ["first", "side"]
+
+
+def test_duplicate_root_names_are_refused_when_the_setting_is_written():
+    from claude_cost import config as config_mod
+    entries = [{"path": "/x", "name": "n"}, {"path": "/y", "name": "n"}]
+    with pytest.raises(config_mod.ConfigError, match="'n'"):
+        config_mod.SETTINGS["data_roots"].coerce(entries)
+
+
+STEM_TABLES = ("turns", "tool_uses", "listings", "compactions", "session_meta", "session_links")
+
+
+def stem_rows(env, stem):
+    """Rows keyed by a transcript stem in every stem-keyed table of the store."""
+    from claude_cost import store
+    conn = store.connect(cli.load_config(env).store_path)
+    try:
+        return {t: conn.execute(f"SELECT COUNT(*) FROM {t} WHERE stem = ?", (stem,)).fetchone()[0]
+                for t in STEM_TABLES}
+    finally:
+        conn.close()
+
+
+def test_remove_deletes_the_stem_keyed_rows_of_the_root_and_a_re_add_restores_them(tmp_path, configure):
+    from helpers import compact_line, prompt_line, skill_listing_line, tool_use_line
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    a.write_transcript("p", "aaaa1111", [req("m1", "2026-10-29T01:00:00Z", output=M)])
+    b.write_transcript("p", "bbbb2222", [req("m2", "2026-10-29T02:00:00Z", output=M)],
+                       title="t", prompt="hello", extra_lines=[
+                           prompt_line("u1", "2026-10-29T01:59:00Z"),
+                           compact_line("c1", "2026-10-29T02:30:00Z", 100, 10),
+                           skill_listing_line("2026-10-29T01:58:00Z", {"s": "d"}),
+                           tool_use_line("2026-10-29T02:01:00Z", "tu1", "Skill", {"skill": "s"})])
+    env = configure(a)
+    ok(["ingest"], env)
+    ok(["root", "add", str(b.path)], env)
+    before = stem_rows(env, "bbbb2222")
+    assert all(n > 0 for n in before.values()), before
+    ok(["root", "remove", "b"], env)
+    assert not any(stem_rows(env, "bbbb2222").values())
+    assert stem_rows(env, "aaaa1111")["session_links"] == 1  # the kept root's rows stay
+    ok(["root", "add", str(b.path)], env)
+    assert stem_rows(env, "bbbb2222") == before
+
+
+def test_a_failed_store_delete_leaves_the_config_unchanged(two, monkeypatch):
+    import sqlite3
+    from claude_cost import root_ops
+    a, b, env = two
+    ok(["root", "add", str(b.path)], env)
+
+    def boom(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(root_ops, "delete_root_data", boom)
+    with pytest.raises(sqlite3.OperationalError):
+        run(["root", "remove", "b"], env)
+    assert names(env) == ["a", "b"]

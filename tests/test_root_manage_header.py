@@ -128,3 +128,16 @@ def test_without_a_manager_the_panel_has_no_management_controls(tmp_path):
     a.write_transcript("p", "s1", [req("m1", "2026-10-30T01:00:00Z", output=M)])
     html = make_client(tmp_path, [DataRootInfo(a.path, "a")]).get("/").get_data(as_text=True)
     assert "data-root-add" not in html
+
+
+def test_unexpected_failures_come_back_as_json_with_the_real_message(made, monkeypatch):
+    import sqlite3
+    client, a, b, env = made
+    post(client, "/roots/add", path=str(b.path), name="side")
+
+    def boom(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr("claude_cost.root_ops.delete_root_data", boom)
+    code, body = post(client, "/roots/remove", root="side")
+    assert code == 500 and "database is locked" in body["error"]
+    assert names(env) == ["a", "side"]

@@ -7,6 +7,7 @@ the `.claude.json` Claude Code keeps beside the config folder: `~/.claude.json` 
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -95,6 +96,7 @@ def resolve_roots(entries: list[Any], home: Path) -> list[DataRootInfo]:
 def match_root(roots: list[DataRootInfo], text: str, home: Path) -> DataRootInfo:
     """The configured root a user typed: by path first (`~` expanded), then by name."""
     path = home / text[2:] if text.startswith("~/") else home if text == "~" else Path(text)
+    path = Path(os.path.abspath(path))  # `./.claude` and `../x/.claude` match what `add_root` stored
     for r in roots:
         if r.path == path:
             return r

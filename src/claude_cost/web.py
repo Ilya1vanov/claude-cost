@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import sqlite3
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Callable, Sequence
@@ -13,6 +14,7 @@ from markupsafe import Markup, escape
 
 from . import explore
 from .cache import COLD
+from .config import ConfigError
 from .explore import ExploreSpec
 from .localtime import parse_since
 from .findings import DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, format_avoidable
@@ -199,6 +201,8 @@ def create_app(service_factory: Callable[..., QueryService],
                 return jsonify(name=action().name)
             except RootError as e:
                 return jsonify(error=str(e)), 400
+            except (ConfigError, OSError, sqlite3.Error) as e:  # the panel shows the real message
+                return jsonify(error=str(e) or type(e).__name__), 500
 
         @app.post("/roots/add")
         def add_root():

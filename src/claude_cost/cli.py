@@ -643,11 +643,6 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
         return 0
     if args.root_action == "remove":
         root = root_ops.remove_root(config, home, args.root)
-        conn = store.connect(config.store_path)
-        try:
-            root_ops.delete_root_data(conn, root.path, pricing.build_table(config.prices))
-        finally:
-            conn.close()
         print(f"Removed Data root {root.name} ({root.path}) and its data from the store", file=out)
         return 0
     if args.json:

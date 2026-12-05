@@ -15,12 +15,17 @@ from typing import Callable, Mapping
 
 from . import config as config_mod
 from . import ingest as ingest_mod
-from . import pricing, store
+from . import cache, pricing, store
+from .compact import MIN_SAMPLE, STEP
 from .config import Config
+from .findings import all_thresholds
 from .roots import DataRootInfo, RootError, match_root, resolve_roots
 
 # tables keyed by a transcript path (the root's ingest state, request copies and links)
 _PATH_TABLES = (*ingest_mod._PATH_TABLES, "ingest_files", "subagent_files", "copy_surface")
+# tables keyed by a transcript stem
+_STEM_TABLES = ("turns", "tool_uses", "listings", "listing_removals", "compactions",
+                "subagent_compactions", "session_meta", "session_links")
 # tables keyed by the message id of a Request
 _REQUEST_TABLES = ("request_cache", "request_stream", "request_attrs", "request_dims", "request_tools",
                    "request_skills", "request_surface")
@@ -80,24 +85,34 @@ def rename_root(config: Config, home: Path, root: str, name: str) -> DataRootInf
 
 
 def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:
-    """Take a Data root out of the config. Refuses the last one. The store is not touched: call
-    `delete_root_data` with the returned root."""
+    """Remove a Data root: its rows from the store first (one transaction), then its config entry,
+    so a failed delete leaves the root configured. Refuses the last one."""
     target = match_root(config.roots, root, home)
     if len(config.roots) == 1:
         raise RootError(f"{target.name} is the last Data root; add another before removing it")
     entries = _entries(config, home)
     del entries[config.roots.index(target)]
+    conn = store.connect(config.store_path)
+    try:
+        delete_root_data(conn, target.path, pricing.build_table(config.prices),
+                         tuple(config.thresholds.get(n, all_thresholds()[n].default)
+                               for n in ("compact_min_sample", "compact_step")))
+    finally:
+        conn.close()
     _save(config, entries)
     return target
 
 
-def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None) -> None:
-    """Delete a root's requests, ingest state, request copies and transcript links. Spotlight
-    picks, include edges and dismissals stay. A Request another root also holds is owned
-    by that root's copy afterwards."""
+def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None,
+                     compact_settings: tuple[int, int] = (MIN_SAMPLE, STEP)) -> None:
+    """Delete a root's requests, ingest state, request copies, transcript links and the rows of
+    the transcripts only it held (Turns, listings, compactions, Session metadata), then regroup the
+    Sessions and refresh the stored baselines. Spotlight picks, include edges and dismissals stay.
+    A Request another root also holds is owned by that root's copy afterwards."""
     table = pricing.PRICE_TABLE if price_table is None else price_table
     with conn:
-        paths = [r[0] for r in conn.execute("SELECT path FROM ingest_files WHERE data_root = ?", (str(root),))]
+        files = conn.execute("SELECT path, file_stem FROM ingest_files WHERE data_root = ?", (str(root),)).fetchall()
+        paths, stems = [r[0] for r in files], {r[1] for r in files}
         mids = [r[0] for r in conn.execute("SELECT message_id FROM requests WHERE data_root = ?", (str(root),))]
         mids += [r[0] for p in paths for r in conn.execute(
             "SELECT message_id FROM request_copies WHERE path = ?", (p,))]
@@ -111,6 +126,15 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
             for t in ("requests", *_REQUEST_TABLES):
                 conn.execute(f"DELETE FROM {t} WHERE message_id = ? OR message_id LIKE ? ESCAPE '\\'", (m, like))
         ingest_mod._recompute(conn, sorted(kept), table)  # the other root's copy owns it now
+        gone = [s for s in stems if not conn.execute(
+            "SELECT 1 FROM ingest_files WHERE file_stem = ?", (s,)).fetchone()]  # no other root holds it
+        for s in gone:
+            for t in _STEM_TABLES:
+                conn.execute(f"DELETE FROM {t} WHERE stem = ?", (s,))
+            conn.execute("DELETE FROM session_relations WHERE child_stem = ? OR parent_stem = ?", (s, s))
+        ingest_mod._regroup_sessions(conn)
+        cache.classify_all(conn)  # also refreshes the lifetime baselines
+        ingest_mod._store_compact(conn, table, compact_settings, True)
 
 
 class RootManager:
@@ -145,10 +169,5 @@ class RootManager:
     def remove(self, root: str) -> DataRootInfo:
         with self.lock:
             gone = remove_root(self.config, self.home, root)
-            conn = store.connect(self.config.store_path)
-            try:
-                delete_root_data(conn, gone.path, pricing.build_table(self.config.prices))
-            finally:
-                conn.close()
             self._reload()
             return gone

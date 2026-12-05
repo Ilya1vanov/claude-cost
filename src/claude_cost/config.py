@@ -114,6 +114,12 @@ def _coerce_roots(v: Any) -> list[Any]:
         raise ConfigError(
             "data_roots must be a non-empty list of paths or { path = ..., name = ..., "
             "desktop_session_store = ... } tables, got " + repr(v))
+    named: dict[str, str] = {}
+    for x in v:
+        if isinstance(x, dict) and "name" in x:
+            if x["name"] in named:
+                raise ConfigError(f"data_roots: name {x['name']!r} is used by both {named[x['name']]} and {x['path']}")
+            named[x["name"]] = x["path"]
     return v
 
 
