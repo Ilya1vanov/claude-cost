@@ -198,7 +198,7 @@ def test_explore_page_filters_in_url_drill_down_and_csv(root, configure):
     assert "Breakdown by" in html and "Group by" not in html
     assert '<option value="date" selected>' in html  # defaults to Date
     assert 'value="session"' not in html  # session is not a breakdown
-    for dim in ("Git branch", "Subagent type", "Cost component", "Cache event", "Tool", "Skill"):
+    for dim in ("Git branch", "Subagent type", "Cost component", "Cache event", "Tool", "Extension"):
         assert dim in html
     page = client.get("/explore?group=model&project=proj-a&project=proj-b&tool=Bash")
     html = page.get_data(as_text=True)

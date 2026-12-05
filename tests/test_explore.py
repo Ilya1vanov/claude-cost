@@ -39,7 +39,7 @@ def svc(root, service_for):
 def test_total_matches_sum_of_requests_and_every_dimension_is_registered(svc):
     assert set(explore.DIMENSIONS) >= {
         "date", "data_root", "surface", "project", "git_branch", "session", "session_name", "subagent_type",
-        "model", "effort", "speed", "component", "cache_event", "tool", "skill"}
+        "model", "effort", "speed", "component", "cache_event", "tool"}
     res = svc.explore(_spec("model"))
     assert res.total_requests == 5
     assert res.total_cost == pytest.approx(sum(r.cost for r in res.rows))
@@ -100,7 +100,7 @@ def test_filters_combine_and_can_be_multi_valued(svc):
 
 def test_filter_by_each_remaining_dimension(svc):
     assert svc.explore(_spec("project", tool=["Read"])).total_requests == 1
-    assert svc.explore(_spec("project", skill=["tdd"])).total_requests == 1
+    assert svc.explore(_spec("project", extension=["skill:tdd"])).total_requests == 1
     assert svc.explore(_spec("project", effort=["low"])).total_requests == 1
     assert svc.explore(_spec("project", speed=["fast"])).total_requests == 1
     assert svc.explore(_spec("project", surface=["Desktop"])).total_requests == 1

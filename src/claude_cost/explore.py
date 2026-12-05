@@ -358,7 +358,6 @@ for _d in (
     FindingDimension("drain", "Drain", "drain"),
     FindingDimension("opportunity", "Opportunity", "opportunity"),
     _scalar("tool", "Tool", "SELECT message_id, tool FROM request_tools", overlapping=True),
-    _scalar("skill", "Skill", "SELECT message_id, skill FROM request_attribution", missing="(no skill)"),
     ExtensionDimension(),
 ):
     register(_d)
@@ -383,6 +382,12 @@ class ExploreSpec:
         group, filters, sort, kinds = DEFAULT_GROUP, {}, None, ()
         groupable = breakdowns()
         for key, value in pairs:
+            if (key, value) == ("group", "skill"):  # the retired Skill dimension: links still open
+                key, value, kinds = "group", "extension", kinds + ("skill",)
+            elif (key, value) == ("skill", "(no skill)"):
+                key, value, kinds = "extension", NONE, kinds + ("skill",)
+            elif key == "skill" and value != "":
+                key, value = "extension", f"skill:{value}"
             if key == "group":
                 if value not in groupable:
                     raise ValueError(f"group must be one of {', '.join(groupable)}")
@@ -457,7 +462,7 @@ class ExploreRow:
     cost: float
     requests: int
     share: float  # of the slice's total cost, 0..1
-    invocations: int | None = None  # Skill grouping only
+    invocations: int | None = None  # Extension grouping only
     avg_cost: float | None = None  # cost per invocation; None without invocations
 
 
@@ -470,7 +475,7 @@ class ExploreResult:
     total_requests: int
     overlapping: bool  # a request can be in several rows, so rows may add up to more than the total
     sort: str = ""  # the effective sort, e.g. "-cost"
-    invocation_columns: bool = False  # rows carry invocations and avg_cost (Skill grouping)
+    invocation_columns: bool = False  # rows carry invocations and avg_cost (Extension grouping)
 
     @property
     def shown(self) -> tuple[ExploreRow, ...]:

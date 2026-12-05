@@ -2095,22 +2095,19 @@ class QueryService:
     def explore(self, spec: explore.ExploreSpec) -> explore.ExploreResult:
         """Cost and requests per value of `spec.group`, over the requests the filters keep."""
         events = None
-        if spec.group in ("skill", "extension"):
+        if spec.group == "extension":  # values are `kind:name`; MCP tool calls join in with the MCP kind
             days = spec.date_range()
             lo, hi = ((day_start(days[0], self._tz), day_end(days[1], self._tz)) if days
                       else (0.0, float("inf")))
-            if spec.group == "skill":
-                events = self._with_requests(lo, hi)
-            else:  # Extension values are `kind:name`; MCP tool calls join in with the MCP kind
-                events = []
-                if "skill" in spec.kinds:
-                    events += [explore.SkillInvocation(f"skill:{e.skill}", e.message_id, e.ts_epoch)
-                               for e in self._with_requests(lo, hi)]
-                if "agent" in spec.kinds:
-                    events += self._agent_run_events(lo, hi)
-                if "mcp" in spec.kinds:
-                    events += [explore.SkillInvocation(f"mcp:{e.skill}", e.message_id, e.ts_epoch)
-                               for e in self._with_requests(lo, hi, "mcp")]
+            events = []
+            if "skill" in spec.kinds:
+                events += [explore.SkillInvocation(f"skill:{e.skill}", e.message_id, e.ts_epoch)
+                           for e in self._with_requests(lo, hi)]
+            if "agent" in spec.kinds:
+                events += self._agent_run_events(lo, hi)
+            if "mcp" in spec.kinds:
+                events += [explore.SkillInvocation(f"mcp:{e.skill}", e.message_id, e.ts_epoch)
+                           for e in self._with_requests(lo, hi, "mcp")]
         return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels(),
                            invocations=events)
 
