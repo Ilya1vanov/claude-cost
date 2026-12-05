@@ -1,0 +1,84 @@
+"""Data roots as the user sees them: a unique name, the account signed in, the Desktop session store.
+
+A root is identified by its path; the name is an editable label (ADR-0011). The account is read from
+the `.claude.json` Claude Code keeps beside the config folder: `~/.claude.json` for the default root
+(`~/.claude`), `<root>/.claude.json` for any other (Claude Code puts it inside `CLAUDE_CONFIG_DIR`).
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+
+class RootNameError(ValueError):
+    """Two Data roots share a name; the message names both entries."""
+
+
+@dataclass(frozen=True)
+class Account:
+    email: str
+    organization: str | None = None
+
+
+@dataclass(frozen=True)
+class DataRootInfo:
+    path: Path
+    name: str
+    account: Account | None = None  # None = account unknown
+    desktop_session_store: Path | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {"name": self.name, "path": str(self.path),
+                "account": {"email": self.account.email, "organization": self.account.organization}
+                if self.account else None,
+                "desktop_session_store": str(self.desktop_session_store) if self.desktop_session_store else None}
+
+
+def read_account(root: Path, home: Path) -> Account | None:
+    """The `oauthAccount` email and organization, or None when the file is missing or unreadable."""
+    file = home / ".claude.json" if root == home / ".claude" else root / ".claude.json"
+    try:
+        account = json.loads(file.read_text())["oauthAccount"]
+        email = account["emailAddress"]
+        org = account.get("organizationName")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not isinstance(email, str) or not email:
+        return None
+    return Account(email, org if isinstance(org, str) and org else None)
+
+
+def resolve_roots(entries: list[Any], home: Path) -> list[DataRootInfo]:
+    """Turn `data_roots` entries (path strings or tables) into named roots.
+
+    Explicit names are reserved first (a duplicate is an error naming both entries); a missing name
+    defaults to the account email, then the folder name, then the folder name with -2, -3...
+    """
+    parsed = []
+    for e in entries:
+        table = e if isinstance(e, dict) else {"path": e}
+        store = table.get("desktop_session_store")
+        parsed.append((Path(table["path"]).expanduser(), table.get("name"),
+                       Path(store).expanduser() if store else None))
+    taken: dict[str, Path] = {}
+    for path, name, _ in parsed:
+        if name is not None:
+            if name in taken:
+                raise RootNameError(f"data_roots: name {name!r} is used by both {taken[name]} and {path}")
+            taken[name] = path
+    out = []
+    for path, name, store in parsed:
+        account = read_account(path, home)
+        if name is None:
+            candidates = [c for c in (account.email if account else None, path.name) if c]
+            name = next((c for c in candidates if c not in taken), None)
+            n = 2
+            while name is None:
+                base = path.name or "root"
+                name = f"{base}-{n}" if f"{base}-{n}" not in taken else None
+                n += 1
+            taken[name] = path
+        out.append(DataRootInfo(path, name, account, store))
+    return out

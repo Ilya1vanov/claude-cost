@@ -54,6 +54,7 @@ claude-cost --version  # installed version
 claude-cost update [--yes]        # install the latest release, backing up and upgrading your data
 claude-cost uninstall [--purge]   # remove claude-cost; asks before deleting your data
 claude-cost migrate    # upgrade the data store to this version's format (also done automatically on use)
+claude-cost root list [--json]    # every Data root: name, path, account, Desktop session store
 
 # Spotlights from Bash (any Claude session can drive these; no LLM or Jira inside claude-cost)
 claude-cost spotlight list [--json]

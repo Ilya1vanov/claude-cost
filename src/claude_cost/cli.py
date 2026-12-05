@@ -595,6 +595,19 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, installer: Installer
     return 0
 
 
+def cmd_root(args, config: Config, out) -> int:
+    """`root list`: every Data root with its name, path, account and Desktop session store."""
+    if args.json:
+        print(json.dumps([r.to_json() for r in config.roots], indent=2), file=out)
+        return 0
+    for r in config.roots:
+        account = f"{r.account.email} ({r.account.organization})" if r.account and r.account.organization \
+            else r.account.email if r.account else "account unknown"
+        print(f"{r.name}\n  path: {r.path}\n  account: {account}\n"
+              f"  desktop store: {r.desktop_session_store or 'none'}", file=out)
+    return 0
+
+
 def cmd_config(args, path, env: Mapping[str, str], out, run_editor: Callable[[list[str]], object]) -> int:
     """`config` shows every setting; get/set/path/edit work on the file. Works even if the file is broken."""
     config_mod.ensure_config_file(path, env)
@@ -686,6 +699,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         sp = spot_sub.add_parser(action, help=helptext)
         sp.add_argument("name")
         sp.add_argument("other", nargs="+")
+    root = sub.add_parser("root", help="list the Data roots read")
+    root_sub = root.add_subparsers(dest="root_action", required=True)
+    root_sub.add_parser("list", help="every Data root: name, path, account and Desktop session store") \
+        .add_argument("--json", action="store_true")
     cfg = sub.add_parser("config", help="show or change settings in config.toml")
     cfg_sub = cfg.add_subparsers(dest="config_action")
     cfg_sub.add_parser("path", help="print the config file location")
@@ -730,6 +747,8 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                              ask=ask)
     if args.command == "migrate":
         return cmd_migrate(config, out)
+    if args.command == "root":
+        return cmd_root(args, config, out)
     if args.command == "today":
         return cmd_today(config, now_fn(), out, err)
     if args.command == "week":

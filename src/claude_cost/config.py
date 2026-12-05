@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .findings import DEFAULT_COMPARE_MODEL, all_thresholds
+from .roots import DataRootInfo, RootNameError, resolve_roots
 
 DEFAULT_PORT = 8765
 DEFAULT_TOP_N = 10
@@ -35,6 +36,7 @@ class Config:
     timezone: str | None = None  # IANA name; None = system local time
     port: int = DEFAULT_PORT
     top_n: int = DEFAULT_TOP_N
+    roots: list[DataRootInfo] = field(default_factory=list)  # data_roots with name, account and own Desktop store
     desktop_stores: list[Path] = field(default_factory=list)  # Desktop session store folders (global + per Data root)
     prices: dict[str, dict[str, float]] = field(default_factory=dict)  # model -> price override
     spotlight_key_pattern: str | None = None  # regex; one Auto-spotlight per key it finds
@@ -102,15 +104,16 @@ def _root_ok(x: Any) -> bool:
     if isinstance(x, str):
         return bool(x)
     return (isinstance(x, dict) and isinstance(x.get("path"), str) and bool(x["path"])
-            and set(x) <= {"path", "desktop_session_store"}
-            and isinstance(x.get("desktop_session_store", ""), str))
+            and set(x) <= {"path", "name", "desktop_session_store"}
+            and isinstance(x.get("desktop_session_store", ""), str)
+            and isinstance(x.get("name", "n"), str) and bool(x.get("name", "n")))
 
 
 def _coerce_roots(v: Any) -> list[Any]:
     if not isinstance(v, list) or not v or not all(_root_ok(x) for x in v):
         raise ConfigError(
-            "data_roots must be a non-empty list of paths or { path = ..., desktop_session_store = ... } "
-            f"tables, got {v!r}")
+            "data_roots must be a non-empty list of paths or { path = ..., name = ..., "
+            "desktop_session_store = ... } tables, got " + repr(v))
     return v
 
 
@@ -174,8 +177,8 @@ def _parse_prices(text: str) -> Any:
 
 SETTINGS: dict[str, Setting] = {s.name: s for s in [
     Setting("data_roots", "Claude config folders to read (Data roots); CLI: comma-separated. An entry "
-            "can be { path = \"~/.claude\", desktop_session_store = \"...\" } to add that root's Desktop "
-            "session store.",
+            "can be { path = \"~/.claude\", name = \"work\", desktop_session_store = \"...\" } to name "
+            "that root (unique; default: its account email) and add its Desktop session store.",
             None, '["~/.claude"]', '["~/.claude"]', _coerce_roots, _parse_roots),
     Setting("port", "Port for `claude-cost serve` (always bound to 127.0.0.1).",
             DEFAULT_PORT, str(DEFAULT_PORT), str(DEFAULT_PORT),
@@ -272,14 +275,18 @@ def load_config(env: Mapping[str, str]) -> Config:
             found = s.detect(home) if s.detect else None
             values[name], sources[name] = (found, "default (detected)") if found else (s.default, "default")
     entries = values["data_roots"] or []
-    roots = [Path(e["path"] if isinstance(e, dict) else e).expanduser() for e in entries] \
-        or [home / ".claude"]
+    try:
+        named = resolve_roots(entries or [str(home / ".claude")], home)
+    except RootNameError as e:
+        raise ConfigError(str(e)) from None
+    roots = [r.path for r in named]
     root_stores = [Path(e["desktop_session_store"]).expanduser() for e in entries
                    if isinstance(e, dict) and e.get("desktop_session_store")]
     stores = [Path(p).expanduser() for p in values["desktop_session_stores"]]
     stores += [p for p in root_stores if p not in stores]
     return Config(
         data_roots=roots,
+        roots=named,
         store_path=data_dir / "store.sqlite",
         config_path=config_path,
         timezone=values["timezone"],
