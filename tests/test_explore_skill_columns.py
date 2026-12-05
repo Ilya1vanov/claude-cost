@@ -74,8 +74,8 @@ def test_invocations_respect_the_filters(root, service_for):
 
 def test_a_typed_command_counts_under_the_filters_of_the_request_it_starts(root, service_for):
     root.write_transcript("proj-a", "s1", [req("m1", T.format(2), output=M, attribution_skill="review")],
-                          extra_lines=[slash_command_line("c1", T.format(0), "/review", "p1"),
-                                       skill_body_line("b1", T.format(1), "p1")])
+                          extra_lines=[slash_command_line("c1", T.format(0), "/review"),
+                                       skill_body_line("b1", T.format(1), "c1")])
     svc = service_for(root)
     assert {r.value: r.invocations for r in svc.explore(_spec(project=["proj-a"])).rows} == {"review": 1}
     assert svc.explore(_spec(project=["proj-b"])).rows == ()

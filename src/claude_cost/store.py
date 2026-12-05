@@ -364,9 +364,22 @@ def _to_v6(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'skill_confirmation'")
 
 
+def _to_v7(conn: sqlite3.Connection) -> None:
+    """Skill invocation confirmation by parent link: a promptId can span many later records (after a
+    typed `/compact`, later prompts and `isMeta` records share it), so a typed command is keyed by
+    its record uuid and confirmed by the `isMeta` skill body whose `parentUuid` is that uuid. The
+    next ingest re-reads every transcript while its `skill_body_link` marker is absent."""
+    conn.execute("DROP TABLE IF EXISTS skill_commands")
+    conn.execute("CREATE TABLE skill_commands (uuid TEXT PRIMARY KEY, "
+                 "stem TEXT NOT NULL, ts_epoch REAL NOT NULL, name TEXT NOT NULL, "
+                 "confirmed INTEGER NOT NULL DEFAULT 0)")
+    conn.execute("CREATE INDEX skill_commands_ts ON skill_commands (ts_epoch)")
+    conn.execute("DELETE FROM meta WHERE key = 'skill_body_link'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7]
 LATEST_VERSION = len(MIGRATIONS)
 
 

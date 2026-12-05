@@ -143,22 +143,27 @@ def prompt_line(uuid: str, ts: str, text: str = "do the thing",
     return _user(uuid, ts, text, session_id, origin={"kind": "human"})
 
 
-def slash_command_line(uuid: str, ts: str, name: str = "/review", prompt_id: str | None = None) -> str:
-    """A slash command the user typed (stored wrapped in `<command-name>`)."""
-    extra = {"promptId": prompt_id} if prompt_id else {}
+def slash_command_line(uuid: str, ts: str, name: str = "/review", parent: str | None = None) -> str:
+    """A slash command the user typed (stored wrapped in `<command-name>`). A built-in's `parent` is
+    the uuid of its `<local-command-caveat>` record (see `caveat_line`)."""
     return _user(uuid, ts, f"<command-message>{name[1:]}</command-message>\n"
-                           f"<command-name>{name}</command-name>", **extra)
+                           f"<command-name>{name}</command-name>", parentUuid=parent, promptId="p-" + uuid)
 
 
-def skill_body_line(uuid: str, ts: str, prompt_id: str) -> str:
-    """The `isMeta` record carrying a skill's body, which follows a typed skill command."""
-    return _user(uuid, ts, [{"type": "text", "text": "Base directory for this skill: ..."}],
-                 isMeta=True, promptId=prompt_id)
+def skill_body_line(uuid: str, ts: str, command_uuid: str, text: str = "Base directory for this skill: ...") -> str:
+    """The `isMeta` record carrying a skill's body: a child of the typed command record."""
+    return _user(uuid, ts, [{"type": "text", "text": text}], isMeta=True, parentUuid=command_uuid)
 
 
-def meta_line(uuid: str, ts: str, prompt_id: str, text: str) -> str:
-    """Any `isMeta` record sharing a typed command's promptId, with the given text."""
-    return _user(uuid, ts, [{"type": "text", "text": text}], isMeta=True, promptId=prompt_id)
+def caveat_line(uuid: str, ts: str) -> str:
+    """The `isMeta` caveat a built-in command writes before itself, as its parent."""
+    return _user(uuid, ts, [{"type": "text", "text": "<local-command-caveat>Caveat: ignore.</local-command-caveat>"}],
+                 isMeta=True, parentUuid=None)
+
+
+def meta_line(uuid: str, ts: str, text: str, parent: str | None = None) -> str:
+    """Any `isMeta` record with the given text, a child of `parent`."""
+    return _user(uuid, ts, [{"type": "text", "text": text}], isMeta=True, parentUuid=parent)
 
 
 def tool_result_line(uuid: str, ts: str) -> str:

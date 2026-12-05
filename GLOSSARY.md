@@ -71,7 +71,7 @@ The skill a request ran under: the one most recently invoked in its stream's cur
 _Avoid_: command, plugin, active skill
 
 **Skill invocation**:
-One start of a skill, either by the Skill tool or by the user typing its slash command; a built-in command such as `/model` is not one.
+One start of a skill, either by the Skill tool or by the user typing its slash command; a built-in command such as `/model` is not one. A typed command counts when its skill body follows it, as a child record linked by parent uuid.
 _Avoid_: skill call, skill run, skill use
 
 **Effort**:

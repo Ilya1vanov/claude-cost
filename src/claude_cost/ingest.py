@@ -32,7 +32,8 @@ def _parse_ts(value: str) -> datetime:
 # `meta` rows a store gets once it holds what a newer version records; a store lacking one re-reads
 # every transcript once (Explore attributes, Turns, Subagent compactions keyed by stem and agent)
 REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_calls",
-                   "web_searches", "skill_attribution", "skill_invocations", "skill_confirmation")
+                   "web_searches", "skill_attribution", "skill_invocations", "skill_confirmation",
+                   "skill_body_link")
 
 RETENTION_DAYS = 60
 
@@ -111,8 +112,8 @@ class Parsed:
     listings: list[tuple] = field(default_factory=list)  # (kind, name, ts, tokens)
     removals: list[tuple] = field(default_factory=list)  # (kind, name, ts)
     uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
-    commands: list[tuple] = field(default_factory=list)  # (prompt_id, ts, name): typed slash commands
-    skill_bodies: set[str] = field(default_factory=set)  # promptIds of isMeta skill-body records
+    commands: list[tuple] = field(default_factory=list)  # (uuid, ts, name): typed slash commands
+    skill_bodies: set[str] = field(default_factory=set)  # parentUuids of isMeta records: a typed command's skill body
     search_calls: dict[str, str] = field(default_factory=dict)  # WebSearch tool_use_id -> message id
     search_results: dict[str, int] = field(default_factory=dict)  # tool_use_id -> searches it ran
     search_shaped: set[str] = field(default_factory=set)  # result ids that look like WebSearch's
@@ -184,32 +185,20 @@ def typed_prompt(rec: dict) -> tuple[str, float, str] | None:
 _COMMAND_NAME = re.compile(r"<command-name>\s*/?([^<\s]+)\s*</command-name>")
 
 
-_NOT_SKILL_BODY = ("<local-command-caveat>", "<local-command-stdout>", "<cross-session-message",
-                   "Another Claude session sent")
-
-
-def _not_a_skill_body(rec: dict) -> bool:
-    """An `isMeta` record a built-in command or another session writes under the same promptId."""
-    content = (rec.get("message") or {}).get("content")
-    if isinstance(content, list):
-        content = next((b.get("text") for b in content
-                        if isinstance(b, dict) and b.get("type") == "text"), None)
-    return isinstance(content, str) and content.lstrip().startswith(_NOT_SKILL_BODY)
-
-
 def _skill_command(rec: dict, parsed: Parsed) -> None:
-    """Typed slash commands and the skill-body records that confirm them as Skill invocations."""
-    prompt_id = rec.get("promptId")
-    if not isinstance(prompt_id, str) or not prompt_id:
-        return
+    """Typed slash commands and the skill-body records that confirm them as Skill invocations: a
+    skill body is an `isMeta` record whose parent is the typed command record. A built-in's caveat
+    comes before its command (as its parent), so it never has one."""
     if rec.get("isMeta"):
-        if not _not_a_skill_body(rec):
-            parsed.skill_bodies.add(prompt_id)
+        parent = rec.get("parentUuid")
+        if isinstance(parent, str) and parent:
+            parsed.skill_bodies.add(parent)
         return
+    uuid = rec.get("uuid")
     prompt = typed_prompt(rec)
     match = _COMMAND_NAME.search(prompt[2]) if prompt else None
-    if prompt and match:
-        parsed.commands.append((prompt_id, prompt[1], match.group(1)))
+    if prompt and match and isinstance(uuid, str) and uuid:
+        parsed.commands.append((uuid, prompt[1], match.group(1)))
 
 
 def _scan_meta(rec: dict, parsed: Parsed) -> None:
@@ -925,8 +914,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                                   for uid, k, n, ts in parsed.uses])
                 if sub is None:
                     conn.executemany("INSERT OR IGNORE INTO skill_commands VALUES (?,?,?,?,0)",
-                                     [(pid, stem, ts, name) for pid, ts, name in parsed.commands])
-                    conn.executemany("UPDATE skill_commands SET confirmed = 1 WHERE prompt_id = ?",
+                                     [(u, stem, ts, name) for u, ts, name in parsed.commands])
+                    conn.executemany("UPDATE skill_commands SET confirmed = 1 WHERE uuid = ?",
                                      [(pid,) for pid in parsed.skill_bodies])
                 touched.update(parsed.reqs)
                 if parsed.relocated:  # a relocated flag changes ownership of all its requests
@@ -960,6 +949,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_attribution', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_invocations', '1')")
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_confirmation', '1')")
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('skill_body_link', '1')")
     reprice(conn, price_table)
     _store_compact(conn, price_table, compact_settings, changed or desktop_changed)
     spotlight_migration.run(conn)  # once, after the Sessions are grouped
