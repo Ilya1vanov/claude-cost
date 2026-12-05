@@ -94,14 +94,14 @@ def test_unknown_dimension_is_a_400(client):
     assert client.get("/filter-options?dimension=nope").status_code == 400
 
 
-@pytest.mark.parametrize("page", ["/sessions", "/breakdowns"])
+@pytest.mark.parametrize("page", ["/sessions", "/explore"])
 def test_pages_have_the_filter_button_and_no_old_form(client, page):
     html = client.get(page).get_data(as_text=True)
     assert "Filter</button>" in html
     assert "<details" not in html and "<datalist" not in html
 
 
-@pytest.mark.parametrize("page", ["/sessions", "/breakdowns"])
+@pytest.mark.parametrize("page", ["/sessions", "/explore"])
 def test_chips_read_model_a_b_with_readable_names_and_a_remove_link(client, page):
     html = client.get(f"{page}?model={OPUS}&model={SONNET}&project=proj-a&session_name=login").get_data(as_text=True)
     assert f'title="Model: {OPUS}, {SONNET}"' in html and f"<strong>{OPUS}, {SONNET}</strong>" in html

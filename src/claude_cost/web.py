@@ -461,7 +461,7 @@ def create_app(service_factory: Callable[[], QueryService],
 
     @app.template_global()
     def page_url(endpoint: str, spec: ExploreSpec, **extra) -> str:
-        """URL of the Sessions or Breakdowns page (or a CSV) for `spec`: filters live in the query string."""
+        """URL of the Sessions or Explore page (or a CSV) for `spec`: filters live in the query string."""
         params: dict[str, list[str]] = {}
         for key, value in spec.to_query():
             params.setdefault(key, []).append(value)
@@ -502,14 +502,14 @@ def create_app(service_factory: Callable[[], QueryService],
         """The chart's rows: the costliest CHART_ROWS, whatever the table's sort."""
         return sorted(rows, key=lambda r: (-r.cost, tiebreak(r)))[:CHART_ROWS]
 
-    @app.get("/breakdowns")
-    def breakdowns_page():
+    @app.get("/explore")
+    def explore_page():
         spec = page_spec()
         service = page_service()
         result = run_page(service, service.explore, spec)
         top = top_by_cost(result.rows, lambda r: r.value)
         return render_template(
-            "breakdowns.html", spec=spec, result=result, breakdown_dims=explore.breakdowns(),
+            "explore.html", spec=spec, result=result, breakdown_dims=explore.breakdowns(),
             filters=filter_ui(service, spec), fmt_cost=explore.fmt_cost,
             fmt_share=explore.fmt_share,
             chart_data={"label": result.label,
@@ -540,8 +540,8 @@ def create_app(service_factory: Callable[[], QueryService],
         return csv_response(explore.sessions_to_csv(run_page(service, service.sessions, page_spec())),
                             "sessions")
 
-    @app.get("/breakdowns.csv")
-    def breakdowns_csv():
+    @app.get("/explore.csv")
+    def explore_csv():
         spec = page_spec()
         service = page_service()
         return csv_response(explore.to_csv(run_page(service, service.explore, spec)), spec.group)

@@ -46,6 +46,8 @@ By hand: `uv tool uninstall claude-cost`. Your data is the claude-cost data fold
 
 ## Usage
 
+The dashboard's **Explore** page (`/explore`, CSV at `/explore.csv`) filters spend and splits it into a Breakdown by any dimension.
+
 ```
 claude-cost today      # today's spend
 claude-cost serve      # dashboard on http://127.0.0.1:8765/; reuses an open Chrome tab (macOS), else opens one
