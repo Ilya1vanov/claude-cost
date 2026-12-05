@@ -125,6 +125,7 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
             like = m.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "#advisor-%"
             for t in ("requests", *_REQUEST_TABLES):
                 conn.execute(f"DELETE FROM {t} WHERE message_id = ? OR message_id LIKE ? ESCAPE '\\'", (m, like))
+        ingest_mod._sync_web_searches(conn, kept)  # the removed root's search calls no longer count
         ingest_mod._recompute(conn, sorted(kept), table)  # the other root's copy owns it now
         gone = [s for s in stems if not conn.execute(
             "SELECT 1 FROM ingest_files WHERE file_stem = ?", (s,)).fetchone()]  # no other root holds it

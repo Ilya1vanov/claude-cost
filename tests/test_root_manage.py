@@ -281,3 +281,26 @@ def test_a_failed_store_delete_leaves_the_config_unchanged(two, monkeypatch):
     with pytest.raises(sqlite3.OperationalError):
         run(["root", "remove", "b"], env)
     assert names(env) == ["a", "b"]
+
+
+def test_remove_recounts_the_web_searches_of_a_request_another_root_holds(tmp_path, configure):
+    from helpers import web_search_result_line, web_search_use_line
+    from claude_cost import store
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    ts, ts2 = "2026-10-29T01:00:00Z", "2026-10-29T01:00:05Z"
+    a.write_transcript("p", "cccc3333", [req("m1", ts, output=M)], extra_lines=[
+        web_search_use_line(ts, "tu1", "m1"), web_search_result_line(ts2, "tu1", 2)])
+    b.write_transcript("p", "cccc3333", [req("m1", ts, output=M)])  # the same Request, without the search lines
+    env = configure(a, b)
+    ok(["ingest"], env)
+
+    def searches():
+        conn = store.connect(cli.load_config(env).store_path)
+        try:
+            return [r[0] for r in conn.execute("SELECT web_searches FROM request_copies ORDER BY path")]
+        finally:
+            conn.close()
+
+    assert searches() == [2, 2]  # the fee is counted across every copy
+    ok(["root", "remove", "a"], env)
+    assert searches() == [0]  # the search calls went with the root that read them
