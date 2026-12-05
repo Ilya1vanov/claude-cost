@@ -131,3 +131,16 @@ def test_base_urls_handed_to_scripts_keep_the_root_and_scripts_extend_them_safel
         src = (STATIC / js).read_text()
         assert not re.search(r'(Url|apply|searchUrl)\s*\+\s*"\?', src), js
         assert "new URL(" in src, js
+
+
+@pytest.mark.parametrize("url", ["/breakdowns", "/compare", "/findings", "/spotlights", "/spotlights/compare",
+                                 "/?period=last7"])
+def test_get_forms_carry_the_root_selection(client, url):
+    """A browser replaces the query of a GET form's action with its fields, so the roots ride as hidden inputs."""
+    sep = "&" if "?" in url else "?"
+    html = page(client, f"{url}{sep}root=beta")
+    forms = re.findall(r'<form method="get".*?</form>', html, re.S)
+    assert forms
+    assert all('<input type="hidden" name="root" value="beta">' in f for f in forms)
+    both = page(client, f"{url}{sep}root=alpha&root=beta")  # every root: nothing to carry
+    assert not any('name="root"' in f for f in re.findall(r'<form method="get".*?</form>', both, re.S))

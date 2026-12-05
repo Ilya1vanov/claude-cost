@@ -132,6 +132,13 @@ def create_app(service_factory: Callable[..., QueryService],
         chosen = selected_roots()
         return [] if len(chosen) == len(roots()) else [r.name for r in chosen]
 
+    @app.template_global()
+    def root_inputs() -> Markup:
+        """Hidden `root` fields for a GET form: a browser replaces the action's query with the form's
+        fields, so the picked Data roots must ride as fields."""
+        return Markup("".join(f'<input type="hidden" name="root" value="{escape(n)}">'
+                              for n in explicit_root_names()))
+
     @app.url_defaults
     def keep_root_selection(endpoint, values):
         if endpoint != "static" and "root" not in values and (names := explicit_root_names()):

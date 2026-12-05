@@ -4,7 +4,7 @@
 {% block content %}
   <div class="crumbs"><a href="{{ url_for('spotlight_list') }}">All Spotlights</a><span class="sep">/</span>Compare</div>
   <div class="page-head"><h1>Compare Spotlights</h1></div>
-  <form method="get" action="{{ url_for('spotlight_compare') }}" class="card">
+  <form method="get" action="{{ url_for('spotlight_compare') }}" class="card">{{ root_inputs() }}
     <div class="checks">{% for s in available %}<label><input type="checkbox" name="s" value="{{ s.id }}" {{ "checked" if s.id in selected or s.name in selected }}> {{ s.name }}</label>
     {% else %}<span class="muted">No Spotlights yet</span>{% endfor %}</div>
     <button type="submit">Compare</button>
