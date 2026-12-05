@@ -592,6 +592,7 @@ class QueryService:
         """
         self._conn = conn
         self._scoped = roots is not None
+        self._roots = None if roots is None else tuple(sorted(str(r) for r in roots))
         if roots is not None:
             conn.execute("DROP VIEW IF EXISTS temp.requests")
             quoted = ",".join("'" + str(r).replace("'", "''") + "'" for r in roots)  # views take no parameters
@@ -703,12 +704,16 @@ class QueryService:
 
     def compact_thresholds(self) -> compact_mod.CompactAnalysis:
         """Compact threshold per model (global fallback), with cost-vs-T curve and payback.
-        Read from what ingest stored; computed on the fly (and not stored) when the stored
-        analysis was made with other prices or settings."""
+        Read from what ingest stored (a root selection: from what was stored for that selection,
+        analysed on first use); computed on the fly (and not stored) when the stored analysis was
+        made with other prices or settings."""
         min_sample, step = self._threshold("compact_min_sample"), self._threshold("compact_step")
-        stored = None if self._scoped else compact_mod.stored(  # stored analysis spans every root
-            self._conn, compact_mod.key(self._table, min_sample, step))
-        return (stored or compact_mod.analyze(self._conn, self._table, min_sample, step))
+        key = compact_mod.key(self._table, min_sample, step)
+        if self._roots is not None:
+            return compact_mod.from_json(cache.scoped_meta(
+                self._conn, self._roots, "compact:" + key,
+                lambda: compact_mod.to_json(compact_mod.analyze(self._conn, self._table, min_sample, step))))
+        return compact_mod.stored(self._conn, key) or compact_mod.analyze(self._conn, self._table, min_sample, step)
 
     def _threshold(self, name: str) -> int:
         return self._thresholds.get(name, findings_mod.all_thresholds()[name].default)
@@ -1138,9 +1143,9 @@ class QueryService:
         ctx = findings_mod.FindingContext(rows, self._thresholds, findings_mod.all_thresholds(),
                                           self._table, self._conn,
                                           self.compact_thresholds(), self._compare_model,
-                                          median_first_context=cache.median_first_context(self._conn, self._scoped),
+                                          median_first_context=cache.median_first_context(self._conn, self._roots),
                                           graph=self.graph,
-                                          period_start=lo, period_end=hi, scoped=self._scoped)
+                                          period_start=lo, period_end=hi, roots=self._roots)
         return [findings_mod.build_finding(d, d.detect(ctx), by_id) for d in defs]
 
     def top_findings(self, mode: str, now: datetime, include_today: bool = True,

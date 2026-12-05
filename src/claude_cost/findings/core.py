@@ -191,9 +191,9 @@ class FindingContext:
                  compare_model: str = DEFAULT_COMPARE_MODEL, *,
                  median_first_context: float | None, graph=None,
                  period_start: float | None = None, period_end: float | None = None,
-                 scoped: bool = False):
+                 roots: tuple[str, ...] | None = None):
         self.rows = rows
-        self.scoped = scoped  # a root selection: baselines learned from history cover only it
+        self.roots = roots  # the root selection (None = all): baselines learned from history cover only it
         # the Period's own bounds (end exclusive); None on a side that is all history
         self.period_start, self.period_end = period_start, period_end
         # lifetime, not per Period; None when the store has not stored it (Cold resume then reports nothing)
@@ -211,7 +211,7 @@ class FindingContext:
     def bare_subagent(self):
         """Lifetime Bare subagent context (cache.BareSubagentContext), loaded when first asked for;
         None = none learned."""
-        return cache.bare_subagent_context(self.conn, self.scoped) if self.conn is not None else None
+        return cache.bare_subagent_context(self.conn, self.roots) if self.conn is not None else None
 
     def threshold(self, name: str) -> int | None:
         return self._thresholds.get(name, self._defs[name].default)
