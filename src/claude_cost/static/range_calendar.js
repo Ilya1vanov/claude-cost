@@ -124,7 +124,10 @@
         if (asked[m]) return;
         asked[m] = true;
         var last = addDays(addMonths(m, 1), -1);
-        fetch(costsUrl + "?start=" + clampDay(m < MIN ? MIN : m) + "&end=" + clampDay(last))
+        var url = new URL(costsUrl, location.href);   // costsUrl may already carry ?root=
+        url.searchParams.set("start", clampDay(m < MIN ? MIN : m));
+        url.searchParams.set("end", clampDay(last));
+        fetch(url)
           .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
           .then(function (j) { j.days.forEach(function (d) { costs[d.day] = d.cost; }); tint(); })
           .catch(function () { delete asked[m]; });   // untinted until the next page/open retries

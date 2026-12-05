@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -113,3 +114,20 @@ def test_breakdown_project_tooltip_names_roots_not_paths(tmp_path):
                 f"/breakdowns?group=project&{DAY}")
     title = re.search(r'class="root-split" title="([^"]*)"', html).group(1)
     assert "alpha: $" in title and "beta: $" in title and str(tmp_path) not in title
+
+
+STATIC = Path(__file__).parent.parent / "src" / "claude_cost" / "static"
+
+
+def test_base_urls_handed_to_scripts_keep_the_root_and_scripts_extend_them_safely(client):
+    """With a subset selected, the URLs the page hands to its scripts already carry `?root=`, so the
+    scripts must add parameters with URL/URLSearchParams, never by appending "?" to the base."""
+    html = page(client, f"/?{DAY}&root=beta")
+    for attr in ("data-costs", "data-apply"):
+        assert re.search(rf'{attr}="[^"]*\?root=beta"', html), attr
+    assert re.search(r'data-options-url="[^"]*\?root=beta"', page(client, f"/sessions?{DAY}&root=beta"))
+    assert re.search(r'data-search-url="[^"]*\?root=beta"', page(client, f"/spotlights?{DAY}&root=beta"))
+    for js in ("range_calendar.js", "period_popover.js", "filters.js", "picker.js"):
+        src = (STATIC / js).read_text()
+        assert not re.search(r'(Url|apply|searchUrl)\s*\+\s*"\?', src), js
+        assert "new URL(" in src, js

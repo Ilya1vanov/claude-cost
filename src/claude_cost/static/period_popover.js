@@ -25,7 +25,11 @@
   apply.addEventListener("click", function () {
     var r = rc.get();
     if (r.start && r.end) {
-      location.href = pop.dataset.apply + "?period=custom&start=" + r.start + "&end=" + r.end;
+      var url = new URL(pop.dataset.apply, location.href);   // may already carry ?root=
+      url.searchParams.set("period", "custom");
+      url.searchParams.set("start", r.start);
+      url.searchParams.set("end", r.end);
+      location.href = url.href;
     }
   });
   pop.addEventListener("toggle", function () {
