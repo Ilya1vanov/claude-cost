@@ -6,7 +6,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass, field
 import calendar
-from typing import Iterable, NamedTuple
+from typing import Iterable, NamedTuple, Sequence
 from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -580,8 +580,21 @@ class QueryService:
     def __init__(self, conn: sqlite3.Connection, timezone: str | None = None,
                  price_table: dict | None = None, thresholds: dict[str, int] | None = None,
                  key_pattern: str | None = None,
-                 compare_model: str = findings_mod.DEFAULT_COMPARE_MODEL):
+                 compare_model: str = findings_mod.DEFAULT_COMPARE_MODEL,
+                 roots: Sequence[str | Path] | None = None):
+        """`roots` is the root selection: the Data root paths to count; None means all.
+
+        The scope is fixed here: a selection shadows `requests` with a temp view of only those
+        roots' rows, so every query on this connection (spend, Breakdowns, Comparison, findings)
+        reads the selection and none can leave it out. The view lives as long as the connection.
+        """
         self._conn = conn
+        self._scoped = roots is not None
+        if roots is not None:
+            conn.execute("DROP VIEW IF EXISTS temp.requests")
+            quoted = ",".join("'" + str(r).replace("'", "''") + "'" for r in roots)  # views take no parameters
+            conn.execute(f"CREATE TEMP VIEW requests AS SELECT * FROM main.requests "
+                         f"WHERE data_root IN ({quoted})")
         self._compare_model = compare_model
         self._thresholds = thresholds or {}
         self._key_pattern = key_pattern
@@ -610,25 +623,21 @@ class QueryService:
         return local_day(epoch, self._tz)
 
     @staticmethod
-    def _filter(surface: str | None, data_root: str | Path | None) -> tuple[str, list]:
-        """WHERE clause (over `requests r`) for the Surface and Data root filters."""
+    def _filter(surface: str | None) -> tuple[str, list]:
+        """WHERE clause (over `requests r`) for the Surface filter."""
         where, args = [], []
         if surface is not None:
             where.append("r.message_id IN (SELECT message_id FROM request_surface WHERE surface = ?)")
             args.append(surface)
-        if data_root is not None:
-            where.append("r.data_root = ?")
-            args.append(str(data_root))
         return (" WHERE " + " AND ".join(where)) if where else "", args
 
-    def daily_spend(self, start: date, end: date, surface: str | None = None,
-                    data_root: str | Path | None = None) -> list[DaySpend]:
+    def daily_spend(self, start: date, end: date, surface: str | None = None) -> list[DaySpend]:
         """Cost per local day for start..end inclusive; days without requests are zero.
 
-        `surface` ("CLI", "Desktop", "SDK") and `data_root` restrict the requests counted.
+        `surface` ("CLI", "Desktop", "SDK") restricts the requests counted.
         """
         totals: dict[date, list] = {}
-        where, args = self._filter(surface, data_root)
+        where, args = self._filter(surface)
         for row in self._conn.execute(
                 f"SELECT r.ts_epoch, {COST_SQL} AS cost FROM requests r{where}", args):
             d = self._local_day(row["ts_epoch"])
@@ -646,14 +655,13 @@ class QueryService:
             "SELECT value FROM meta WHERE key = 'last_ingest_epoch'").fetchone()
         return float(row["value"]) if row else None
 
-    def session_summaries(self, surface: str | None = None,
-                          data_root: str | Path | None = None) -> list[SessionSummary]:
+    def session_summaries(self, surface: str | None = None) -> list[SessionSummary]:
         """One row per Session (logical conversation), oldest first.
 
         Costs include the Session's Subagents. Side sessions and Forks carry their Parent
         session's id, from the Desktop store or copied history; everything else is top-level.
         """
-        where, args = self._filter(surface, data_root)
+        where, args = self._filter(surface)
         rows = self._conn.execute(
             f"SELECT {SESSION_ID_SQL} AS sid, "
             f"SUM({COST_SQL}) AS cost, COUNT(*) AS n, MIN(r.ts_epoch) AS first, "
@@ -667,10 +675,9 @@ class QueryService:
                                r["sub_cost"], r["sub_n"] or 0,
                                *(graph.link(r["sid"]) or (None, None))) for r in rows]
 
-    def subagent_summaries(self, surface: str | None = None,
-                           data_root: str | Path | None = None) -> list[SubagentSummary]:
+    def subagent_summaries(self, surface: str | None = None) -> list[SubagentSummary]:
         """One row per Subagent that made requests, with its own cost, oldest first."""
-        where, args = self._filter(surface, data_root)
+        where, args = self._filter(surface)
         rows = self._conn.execute(
             f"SELECT {SESSION_ID_SQL} AS sid, a.agent_id AS agent_id, "
             "s.agent_type, COALESCE(s.is_fork, 0) AS is_fork, s.tool_use_id, s.parent_agent_id, "
@@ -693,8 +700,9 @@ class QueryService:
         Read from what ingest stored; computed on the fly (and not stored) when the stored
         analysis was made with other prices or settings."""
         min_sample, step = self._threshold("compact_min_sample"), self._threshold("compact_step")
-        return (compact_mod.stored(self._conn, compact_mod.key(self._table, min_sample, step))
-                or compact_mod.analyze(self._conn, self._table, min_sample, step))
+        stored = None if self._scoped else compact_mod.stored(  # stored analysis spans every root
+            self._conn, compact_mod.key(self._table, min_sample, step))
+        return (stored or compact_mod.analyze(self._conn, self._table, min_sample, step))
 
     def _threshold(self, name: str) -> int:
         return self._thresholds.get(name, findings_mod.all_thresholds()[name].default)

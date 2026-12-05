@@ -25,6 +25,7 @@ from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
 from .query import PeriodComparison, QueryService
+from .roots import DataRootInfo, RootSelectionError, data_roots_line, select_roots
 from .spotlights import SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
@@ -42,9 +43,12 @@ def _now(config: Config) -> datetime:
     return datetime.now(ZoneInfo(config.timezone) if config.timezone else None).astimezone()
 
 
-def _open(config: Config) -> QueryService:
-    """A service on the store; callers ingest first (which creates the schema)."""
+def _open(config: Config, selected: Sequence[DataRootInfo] | None = None) -> QueryService:
+    """A service on the store, scoped to the `selected` Data roots (None = all); callers ingest
+    first (which creates the schema)."""
     return QueryService(store.connect(config.store_path, schema=False), config.timezone,
+                        roots=None if selected is None or len(selected) == len(config.roots)
+                        else [r.path for r in selected],  # all roots: no scope
                         price_table=pricing.build_table(config.prices),
                         thresholds=config.thresholds,
                         compare_model=config.fable_compare_model,
@@ -131,9 +135,10 @@ def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False) -> i
         conn.close()
 
 
-def _service(config: Config, now: datetime, err=None) -> QueryService:
+def _service(config: Config, now: datetime, err=None,
+             selected: Sequence[DataRootInfo] | None = None) -> QueryService:
     _ingest(config, now, err)
-    return _open(config)
+    return _open(config, selected)
 
 
 def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool) -> int:
@@ -142,8 +147,15 @@ def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool) -> int:
     return 0
 
 
-def cmd_today(config: Config, now: datetime, out, err) -> int:
-    svc = _service(config, now, err)
+def _print_roots_line(config: Config, selected: Sequence[DataRootInfo], out) -> None:
+    line = data_roots_line(config.roots, selected)
+    if line:
+        print(line, file=out)
+
+
+def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
+    svc = _service(config, now, err, selected)
+    _print_roots_line(config, selected, out)
     day = svc.today(now)
     spend = svc.daily_spend(day, day)[0]
     print(f"Today ({day.isoformat()}): ${spend.cost:.2f} across {spend.requests} requests", file=out)
@@ -167,8 +179,9 @@ def format_week(c: PeriodComparison) -> str:
     return "\n".join(lines)
 
 
-def cmd_week(config: Config, now: datetime, out, err) -> int:
-    service = _service(config, now, err)
+def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
+    service = _service(config, now, err, selected)
+    _print_roots_line(config, selected, out)
     print(format_week(service.period_comparison("week", now, top_n=config.top_n)), file=out)
     return 0
 
@@ -644,8 +657,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     parser = argparse.ArgumentParser(prog="claude-cost")
     parser.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("today", help="print today's spend")
-    sub.add_parser("week", help="print this calendar week's spend compared with the previous week")
+    root_help = "count only this Data root, by name or path (repeatable; default: all)"
+    sub.add_parser("today", help="print today's spend").add_argument(
+        "--root", action="append", default=[], help=root_help)
+    sub.add_parser("week", help="print this calendar week's spend compared with the previous week") \
+        .add_argument("--root", action="append", default=[], help=root_help)
     p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     sub.add_parser("compact", help="show the learned Compact threshold per model")
@@ -749,10 +765,13 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_migrate(config, out)
     if args.command == "root":
         return cmd_root(args, config, out)
-    if args.command == "today":
-        return cmd_today(config, now_fn(), out, err)
-    if args.command == "week":
-        return cmd_week(config, now_fn(), out, err)
+    if args.command in ("today", "week"):
+        try:
+            selected = select_roots(config.roots, args.root)
+        except RootSelectionError as e:
+            print(f"claude-cost: {e}", file=err)
+            return 2
+        return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected)
     if args.command == "compact":
         return cmd_compact(config, now_fn(), out, err)
     if args.command == "prices":

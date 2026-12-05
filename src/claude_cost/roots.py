@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 
 class RootNameError(ValueError):
@@ -82,3 +82,29 @@ def resolve_roots(entries: list[Any], home: Path) -> list[DataRootInfo]:
             taken[name] = path
         out.append(DataRootInfo(path, name, account, store))
     return out
+
+
+class RootSelectionError(ValueError):
+    """A `--root` argument matched no configured Data root; the message lists the configured ones."""
+
+
+def select_roots(roots: Sequence[DataRootInfo], args: Sequence[str]) -> list[DataRootInfo]:
+    """The root selection for `--root` arguments: each matches a configured path first (with `~`
+    expanded), then a name. No arguments select every root. Result is in config order, no repeats."""
+    if not args:
+        return list(roots)
+    chosen: set[Path] = set()
+    for arg in args:
+        path = Path(arg).expanduser()
+        match = next((r for r in roots if r.path == path), None) \
+            or next((r for r in roots if r.name == arg), None)
+        if match is None:
+            listed = ", ".join(f"{r.name} ({r.path})" for r in roots)
+            raise RootSelectionError(f"--root {arg!r} matches no Data root; configured: {listed}")
+        chosen.add(match.path)
+    return [r for r in roots if r.path in chosen]
+
+
+def data_roots_line(roots: Sequence[DataRootInfo], selected: Sequence[DataRootInfo]) -> str | None:
+    """`Data roots: a, b` naming the roots counted, only when two or more roots are configured."""
+    return f"Data roots: {', '.join(r.name for r in selected)}" if len(roots) >= 2 else None
