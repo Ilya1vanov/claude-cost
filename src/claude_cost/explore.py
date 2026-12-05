@@ -358,7 +358,6 @@ for _d in (
     FindingDimension("drain", "Drain", "drain"),
     FindingDimension("opportunity", "Opportunity", "opportunity"),
     _scalar("tool", "Tool", "SELECT message_id, tool FROM request_tools", overlapping=True),
-    _scalar("skill", "Skill", "SELECT message_id, skill FROM request_attribution", missing="(no skill)"),
     ExtensionDimension(),
 ):
     register(_d)
@@ -381,8 +380,15 @@ class ExploreSpec:
     @classmethod
     def from_query(cls, pairs) -> "ExploreSpec":
         group, filters, sort, kinds = DEFAULT_GROUP, {}, None, ()
+        skills_only = False  # an old link to the retired Skill dimension: count skills alone
         groupable = breakdowns()
         for key, value in pairs:
+            if (key, value) == ("group", "skill"):
+                key, value, skills_only = "group", "extension", True
+            elif (key, value) == ("skill", "(no skill)"):
+                key, value, skills_only = "extension", NONE, True
+            elif key == "skill" and value != "":
+                key, value = "extension", f"skill:{value}"
             if key == "group":
                 if value not in groupable:
                     raise ValueError(f"group must be one of {', '.join(groupable)}")
@@ -397,6 +403,8 @@ class ExploreSpec:
                 if value not in filters.setdefault(key, ()):
                     filters[key] = filters[key] + (value,)
         chosen = tuple(k for k in EXTENSION_KINDS if k in kinds) or EXTENSION_KINDS
+        if skills_only:
+            chosen = ("skill",)
         return cls(group, filters, sort, chosen)
 
     def to_query(self) -> list[tuple[str, str]]:
@@ -457,7 +465,7 @@ class ExploreRow:
     cost: float
     requests: int
     share: float  # of the slice's total cost, 0..1
-    invocations: int | None = None  # Skill grouping only
+    invocations: int | None = None  # Extension grouping only
     avg_cost: float | None = None  # cost per invocation; None without invocations
     # Project rows only: (Data root, cost, requests) per root the Project's spend is owned
     # under, in root-path order; empty for other groups.
@@ -473,7 +481,7 @@ class ExploreResult:
     total_requests: int
     overlapping: bool  # a request can be in several rows, so rows may add up to more than the total
     sort: str = ""  # the effective sort, e.g. "-cost"
-    invocation_columns: bool = False  # rows carry invocations and avg_cost (Skill grouping)
+    invocation_columns: bool = False  # rows carry invocations and avg_cost (Extension grouping)
 
     @property
     def shown(self) -> tuple[ExploreRow, ...]:

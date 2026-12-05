@@ -13,9 +13,10 @@ from helpers import req
 M = 1_000_000  # claude-opus-5-5 output: $20 per M
 
 
-def _rows(svc, group="skill", **filters):
-    spec = ExploreSpec(group, {k: tuple(v) for k, v in filters.items()})
-    return {r.value: r for r in svc.explore(spec).rows}
+def _rows(svc):
+    """Explore by Extension, Skills only: rows by skill name, the `skill:` prefix dropped."""
+    spec = ExploreSpec("extension", {}, kinds=("skill",))
+    return {r.value.removeprefix("skill:"): r for r in svc.explore(spec).rows}
 
 
 def test_a_request_groups_under_its_recorded_skill_only_even_when_it_calls_another(root, service_for):
@@ -38,7 +39,7 @@ def test_the_calling_request_counts_toward_the_earlier_skill_and_later_ones_towa
 def test_a_request_without_attribution_is_no_skill_with_no_fallback_from_skill_calls(root, service_for):
     root.write_transcript("p", "s1", [req("m1", "2026-10-29T10:00:00Z", output=M, skills=("tdd",))])
     rows = _rows(service_for(root))
-    assert {k for k, r in rows.items() if r.requests} == {"(no skill)"}
+    assert {k for k, r in rows.items() if r.requests} == {"(none)"}
 
 
 def test_subagent_requests_group_under_their_recorded_skill(root, service_for):
@@ -54,12 +55,13 @@ def test_skill_rows_add_up_to_total_and_filtering_counts_each_request_once(root,
         req("m2", "2026-10-29T10:01:00Z", output=M, attribution_skill="b"),
         req("m3", "2026-10-29T10:02:00Z", output=M)])
     svc = service_for(root)
-    res = svc.explore(ExploreSpec("skill", {}))
+    res = svc.explore(ExploreSpec("extension", {}, kinds=("skill",)))
     assert not res.overlapping
     assert sum(r.cost for r in res.rows) == pytest.approx(res.total_cost)
     assert sum(r.requests for r in res.rows) == res.total_requests == 3
-    assert svc.explore(ExploreSpec("model", {"skill": ("a",)})).total_requests == 1
-    assert svc.explore(ExploreSpec("model", {"skill": ("(no skill)",)})).total_requests == 1
+    skills = ("skill",)
+    assert svc.explore(ExploreSpec("model", {"extension": ("skill:a",)}, kinds=skills)).total_requests == 1
+    assert svc.explore(ExploreSpec("model", {"extension": ("(none)",)}, kinds=skills)).total_requests == 1
 
 
 def test_a_store_from_before_skill_attribution_gets_it_at_the_next_ingest(root, tmp_path):

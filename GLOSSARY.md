@@ -99,7 +99,7 @@ A strip beside the Timeline marking where its prompts, events, cold writes and A
 _Avoid_: minimap, scrollbar markers, overview
 
 **Breakdown**:
-Spend split by one dimension, such as date, project, model, tool or skill, one row per value.
+Spend split by one dimension, such as date, project, model, tool or Extension, one row per value.
 _Avoid_: group by, pivot
 
 **Explore**:

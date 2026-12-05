@@ -78,11 +78,31 @@ def test_filtering_another_breakdown_by_an_extension_keeps_its_requests(root, se
     assert res.total_requests == 3
 
 
-def test_skill_and_subagent_type_group_bys_are_unchanged(root, service_for):
+def test_subagent_type_group_by_is_unchanged(root, service_for):
     _seed(root)
     svc = service_for(root)
-    assert {r.value for r in svc.explore(ExploreSpec("skill")).rows} == {"review", "(no skill)"}
     assert {r.value for r in svc.explore(ExploreSpec("subagent_type")).rows} == {"review", "(main)"}
+
+
+def test_old_skill_links_open_the_extension_view_with_only_skills():
+    old = ExploreSpec.from_query([("group", "skill"), ("skill", "tdd"), ("skill", "review")])
+    assert old == ExploreSpec.from_query([("group", "extension"), ("kind", "skill"),
+                                          ("extension", "skill:tdd"), ("extension", "skill:review")])
+    assert ExploreSpec.from_query([("group", "project"), ("skill", "tdd")]).kinds == ALL
+    no_skill = ExploreSpec.from_query([("group", "project"), ("skill", "(no skill)")])
+    assert no_skill == ExploreSpec("project", {"extension": ("(none)",)}, kinds=("skill",))
+    assert ExploreSpec.from_query([("group", "skill"), ("kind", "agent")]).kinds == ("skill",)
+
+
+def test_an_old_skill_link_opens_the_skills_only_extension_page(root, configure):
+    _seed(root)
+    page = _client(configure(root)).get("/explore?group=skill")
+    html = page.get_data(as_text=True)
+    assert page.status_code == 200
+    assert '<option value="extension" selected>' in html
+    assert 'type="checkbox" name="kind" value="skill" checked' in html
+    table = html.split('id="breakdowns-table"')[1]
+    assert "(none)" in table and "Invocations" in table and "agent:review" not in table
 
 
 def test_kinds_round_trip_through_the_url():
