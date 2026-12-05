@@ -318,3 +318,15 @@ def test_cli_add_keeps_the_root_when_reading_it_fails(two, monkeypatch):
     monkeypatch.undo()
     assert names(env) == ["a", "b"]
     assert stored(env) == 2  # `ingest` retries it
+
+
+def test_add_writes_the_default_name_so_it_never_moves(tmp_path, configure):
+    one, two_ = DataRoot(tmp_path / "x" / "claude"), DataRoot(tmp_path / "y" / "claude")
+    one.write_transcript("p", "dddd4444", [req("m1", "2026-10-29T01:00:00Z", output=M)])
+    two_.write_transcript("p", "eeee5555", [req("m2", "2026-10-29T02:00:00Z", output=M)])
+    env = configure(one)
+    ok(["root", "add", str(two_.path)], env)
+    cfg = tomllib.loads((Path(env["CLAUDE_COST_CONFIG_DIR"]) / "config.toml").read_text())
+    assert cfg["data_roots"] == [str(one.path), {"path": str(two_.path), "name": "claude-2"}]
+    ok(["root", "rename", "claude", "first"], env)  # the first root's name frees up "claude"
+    assert names(env) == ["first", "claude-2"]  # the second keeps its name

@@ -65,7 +65,8 @@ def _unused_name(config: Config, name: str, except_path: Path | None = None) -> 
 def add_root(config: Config, home: Path, path: str, name: str | None = None,
              desktop_store: str | None = None) -> DataRootInfo:
     """Add a Data root to the config. Refuses a path with no `projects/` folder, a path that is
-    already a root, and a name already in use; without a name the default-name rule applies."""
+    already a root, and a name already in use; without a name the default-name rule applies and
+    the resulting name is written to the entry."""
     new = Path(os.path.abspath(Path(path).expanduser()))
     if not (new / "projects").is_dir():
         raise RootError(f"{new} has no projects/ folder, so it is not a Claude config folder")
@@ -75,13 +76,11 @@ def add_root(config: Config, home: Path, path: str, name: str | None = None,
     if name is not None:
         _unused_name(config, name)
     entries = _entries(config, home)
-    entry: str | dict = str(new)
-    if name is not None or desktop_store:
-        entry = {"path": str(new)}
-        if name is not None:
-            entry["name"] = name
-        if desktop_store:
-            entry["desktop_session_store"] = desktop_store
+    if name is None:  # write the default name now, so it never moves when another root is renamed or removed
+        name = next(r for r in resolve_roots([*entries, str(new)], home) if r.path == new).name
+    entry: dict = {"path": str(new), "name": name}
+    if desktop_store:
+        entry["desktop_session_store"] = desktop_store
     _save(config, [*entries, entry])
     return next(r for r in resolve_roots([*entries, entry], home) if r.path == new)
 
