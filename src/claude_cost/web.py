@@ -172,6 +172,11 @@ def create_app(service_factory: Callable[..., QueryService],
         return Markup(f'<a href="{escape(url_for("session_timeline", session_id=session_id, **args))}" '
                       f'class="id" title="{sid}">{label}</a>')
 
+    @app.template_global()
+    def root_name(path: str) -> str:
+        """A Data root by its configured name, the path when it is no longer configured."""
+        return next((r.name for r in roots() if str(r.path) == path), path) if roots else path
+
     app.add_template_global(short_model)
     app.add_template_global(model_family)
     app.add_template_global(setting_change_label)

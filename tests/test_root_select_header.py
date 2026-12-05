@@ -103,3 +103,13 @@ def test_a_single_root_still_shows_its_name(tmp_path):
     solo.write_transcript("p", "s1", [req("m1", "2026-10-30T01:00:00Z", output=M)])
     html = page(make_client(tmp_path, [DataRootInfo(solo.path, "solo")]), "/")
     assert ">solo<" in html and "disabled" in inputs(html)["solo"]
+
+
+def test_breakdown_project_tooltip_names_roots_not_paths(tmp_path):
+    a, b = DataRoot(tmp_path / "alpha"), DataRoot(tmp_path / "beta")
+    a.write_transcript("shared", "s1", [req("m1", "2026-10-30T01:00:00Z", output=M)])
+    b.write_transcript("shared", "s2", [req("m2", "2026-10-30T02:00:00Z", output=M)])
+    html = page(make_client(tmp_path, [DataRootInfo(a.path, "alpha"), DataRootInfo(b.path, "beta")]),
+                f"/breakdowns?group=project&{DAY}")
+    title = re.search(r'class="root-split" title="([^"]*)"', html).group(1)
+    assert "alpha: $" in title and "beta: $" in title and str(tmp_path) not in title
