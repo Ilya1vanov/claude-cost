@@ -133,7 +133,8 @@ def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
                                  compact_settings=tuple(
                                      config.thresholds.get(n, all_thresholds()[n].default)
                                      for n in ("compact_min_sample", "compact_step")),
-                                 key_pattern=config.spotlight_key_pattern)
+                                 key_pattern=config.spotlight_key_pattern,
+                                 root_order=config.data_roots)
     finally:
         conn.close()
 
