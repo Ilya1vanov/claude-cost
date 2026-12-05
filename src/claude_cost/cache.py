@@ -120,19 +120,29 @@ def store_missing_baselines(conn: sqlite3.Connection) -> None:
 
 def _store_baseline(conn: sqlite3.Connection, key: str) -> None:
     if key == MEDIAN_FIRST_META:
-        firsts = [r[0] for r in conn.execute(  # each Session's main Stream starts where the gap is NULL
-            "SELECT s.first_context FROM request_stream s "
-            "LEFT JOIN request_surface a ON a.message_id = s.message_id "
-            "WHERE s.gap IS NULL AND a.agent_id IS NULL")]
-        value = repr(statistics.median(firsts) if firsts else 0.0)
+        value = repr(_learn_median_first(conn))
     else:
         value = json.dumps(_learn_bare_subagent(conn))
     conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
 
 
-def median_first_context(conn: sqlite3.Connection) -> float | None:
+def _learn_median_first(conn: sqlite3.Connection) -> float:
+    """Median context of the first request of every Session's main Stream, over the `requests`
+    the connection sees (a root selection narrows them)."""
+    firsts = [r[0] for r in conn.execute(  # each Session's main Stream starts where the gap is NULL
+        "SELECT s.first_context FROM request_stream s "
+        "JOIN requests r ON r.message_id = s.message_id "
+        "LEFT JOIN request_surface a ON a.message_id = s.message_id "
+        "WHERE s.gap IS NULL AND a.agent_id IS NULL")]
+    return statistics.median(firsts) if firsts else 0.0
+
+
+def median_first_context(conn: sqlite3.Connection, scoped: bool = False) -> float | None:
     """Lifetime median context of the first request of every Session's main Stream (stored at
-    ingest); None when the store has not stored it yet."""
+    ingest); None when the store has not stored it yet. `scoped` (a root selection) learns it
+    from the visible requests instead, as the stored value spans every root."""
+    if scoped:
+        return _learn_median_first(conn)
     row = conn.execute("SELECT value FROM meta WHERE key = ?", (MEDIAN_FIRST_META,)).fetchone()
     return float(row["value"]) if row else None
 
@@ -163,9 +173,13 @@ def _learn_bare_subagent(conn: sqlite3.Connection) -> list | None:
     return list(min(medians)) if medians else None
 
 
-def bare_subagent_context(conn: sqlite3.Connection) -> BareSubagentContext | None:
+def bare_subagent_context(conn: sqlite3.Connection, scoped: bool = False) -> BareSubagentContext | None:
     """The stored Bare subagent context (lifetime, all projects); None when no type qualifies or
-    the store has not stored it yet."""
-    row = conn.execute("SELECT value FROM meta WHERE key = ?", (BARE_SUBAGENT_META,)).fetchone()
-    learned = json.loads(row["value"]) if row else None
+    the store has not stored it yet. `scoped` (a root selection) learns it from the visible
+    requests instead, as the stored value spans every root."""
+    if scoped:
+        learned = _learn_bare_subagent(conn)
+    else:
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (BARE_SUBAGENT_META,)).fetchone()
+        learned = json.loads(row["value"]) if row else None
     return BareSubagentContext(float(learned[0]), learned[1], int(learned[2])) if learned else None

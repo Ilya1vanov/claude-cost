@@ -357,6 +357,8 @@ class SessionTimeline:
         return tuple(out + [("compaction", c) for c in pending])
 
 
+# stem-keyed tables a root selection narrows to the selected roots' transcripts, like `requests`
+STEM_TABLES = ("turns", "tool_uses", "listings", "listing_removals", "compactions", "subagent_compactions")
 CONCURRENCY_SLOT_SECONDS = 5 * 60  # the clock-aligned slot Concurrency is counted in
 PERIOD_MODES = ("last7", "week", "month")
 CUSTOM_MODE = "custom"
@@ -585,8 +587,8 @@ class QueryService:
         """`roots` is the root selection: the Data root paths to count; None means all.
 
         The scope is fixed here: a selection shadows `requests` with a temp view of only those
-        roots' rows, so every query on this connection (spend, Breakdowns, Comparison, findings)
-        reads the selection and none can leave it out. The view lives as long as the connection.
+        roots' rows (and likewise the stem-keyed tables), so every query on this connection (spend,
+        Breakdowns, Comparison, findings, baselines) reads the selection and none can leave it out. The view lives as long as the connection.
         """
         self._conn = conn
         self._scoped = roots is not None
@@ -595,6 +597,10 @@ class QueryService:
             quoted = ",".join("'" + str(r).replace("'", "''") + "'" for r in roots)  # views take no parameters
             conn.execute(f"CREATE TEMP VIEW requests AS SELECT * FROM main.requests "
                          f"WHERE data_root IN ({quoted})")
+            for table in STEM_TABLES:  # tables keyed by transcript stem, with no data_root of their own
+                conn.execute(f"DROP VIEW IF EXISTS temp.{table}")
+                conn.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} WHERE stem IN "
+                             f"(SELECT file_stem FROM main.ingest_files WHERE data_root IN ({quoted}))")
         self._compare_model = compare_model
         self._thresholds = thresholds or {}
         self._key_pattern = key_pattern
@@ -1132,9 +1138,9 @@ class QueryService:
         ctx = findings_mod.FindingContext(rows, self._thresholds, findings_mod.all_thresholds(),
                                           self._table, self._conn,
                                           self.compact_thresholds(), self._compare_model,
-                                          median_first_context=cache.median_first_context(self._conn),
+                                          median_first_context=cache.median_first_context(self._conn, self._scoped),
                                           graph=self.graph,
-                                          period_start=lo, period_end=hi)
+                                          period_start=lo, period_end=hi, scoped=self._scoped)
         return [findings_mod.build_finding(d, d.detect(ctx), by_id) for d in defs]
 
     def top_findings(self, mode: str, now: datetime, include_today: bool = True,
