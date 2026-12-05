@@ -47,7 +47,9 @@
       return every.filter(function (n) { return host.querySelector('input[data-root="' + CSS.escape(n) + '"]').checked; });
     }
     trigger.addEventListener("click", function () { setOpen(panel.hidden); });
-    document.addEventListener("click", function (e) { if (!panel.hidden && !host.contains(e.target)) setOpen(false); });
+    document.addEventListener("click", function (e) { // a button the panel just replaced (Rename) is not outside it
+      if (!panel.hidden && e.target.isConnected && !host.contains(e.target)) setOpen(false);
+    });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && !panel.hidden) { setOpen(false); trigger.focus(); }
     });
@@ -77,9 +79,16 @@
     function startRename(name) {
       var actions = host.querySelector('[data-root-rename="' + CSS.escape(name) + '"]').closest("[data-root-actions]");
       var f = document.createElement("form"); f.className = "root-rename";
-      f.innerHTML = '<input name="name" required><button class="small">Save</button><span class="root-error" role="alert" hidden></span>';
+      f.innerHTML = '<input name="name" required><button class="small">Save</button>'
+        + '<button type="button" class="ghost small" data-rename-cancel>Cancel</button><span class="root-error" role="alert" hidden></span>';
       f.elements.name.value = name;
+      var before = Array.prototype.slice.call(actions.childNodes);
+      function cancel() { actions.replaceChildren.apply(actions, before); } // the row as it was, no reload
       actions.replaceChildren(f); f.elements.name.focus(); f.elements.name.select();
+      f.querySelector("[data-rename-cancel]").addEventListener("click", cancel);
+      f.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancel(); }
+      });
       f.addEventListener("submit", function (e) {
         e.preventDefault();
         post("/roots/rename", { root: name, name: f.elements.name.value }, function (m) { setError(f.lastChild, m); },
