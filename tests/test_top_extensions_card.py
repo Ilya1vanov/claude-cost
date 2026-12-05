@@ -118,3 +118,8 @@ def test_top_spotlights_sits_alone_at_half_width_on_the_last_row(root, configure
     html = _html(root, configure)
     assert re.search(r'<div class="grid grid-half">\s*<section class="card">\s*<div class="card-head"><h2>Top Spotlights',
                      html)
+
+
+def test_top_extensions_card_has_an_empty_state(root, configure):
+    root.write_transcript("p", "s1", [req("a", D + "10:00:00Z", output=M)])
+    assert "No extension spend in this period" in _card(_html(root, configure))

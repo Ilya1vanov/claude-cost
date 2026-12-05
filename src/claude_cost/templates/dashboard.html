@@ -108,7 +108,7 @@
         {% for r in top_extensions %}<tr><td class="rank">{{ loop.index }}</td><td class="name-cell" title="{{ r.name }}"><span class="badge {{ r.kind }}">{{ r.kind }}</span> {{ r.name }}</td>
           <td class="num">${{ "%.2f"|format(r.cost) }}</td><td class="num">{{ "%.1f"|format(r.share * 100) }}%</td>
           <td class="num">{{ r.invocations }}</td><td class="num">{% if r.avg_per_invocation is none %}—{% else %}${{ "%.2f"|format(r.avg_per_invocation) }}{% endif %}</td></tr>
-        {% endfor %}
+        {% else %}<tr><td colspan="6" class="empty">No extension spend in this period</td></tr>{% endfor %}
       </table></div>
     </section>
     <section class="card">

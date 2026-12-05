@@ -60,7 +60,7 @@ class Item:
     ts_epoch: float
     day: date
     components: dict[str, float]
-    full: dict[str, float] | None = None  # the request's costs before a filter narrowed `components`
+    full: dict[str, float] | None = None  # `components` before the Extension filter narrowed them
 
     @property
     def cost(self) -> float:
@@ -140,7 +140,8 @@ class Dimension:
                  for c, v in item.components.items()}
         if not sum(comps.values()):
             return None
-        return Item(item.message_id, item.ts_epoch, item.day, comps, item.basis)
+        full = item.basis if portions else item.full  # only a Portion's narrowing is undone later
+        return Item(item.message_id, item.ts_epoch, item.day, comps, full)
 
     def cost_of(self, item: Item, keys: "tuple[str, ...] | Portion | None") -> float:
         if keys is None:
@@ -520,8 +521,9 @@ def _items(conn: sqlite3.Connection, local_day: Callable[[float], date]) -> list
 
 
 def _restrict(item: Item, spec: ExploreSpec, data) -> Item | None:
-    """The item as the spec's filters leave it, or None when they exclude it."""
-    for key, selected in spec.filters.items():
+    """The item as the spec's filters leave it, or None when they exclude it. The Extension filter
+    goes last, so a Portion is taken of what the column filters leave."""
+    for key, selected in sorted(spec.filters.items(), key=lambda kv: kv[0] == "extension"):
         item = DIMENSIONS[key].restrict(item, data[key], selected)  # type: ignore[assignment]
         if item is None:
             return None
@@ -605,7 +607,8 @@ def _session_name_options(conn, local_day, spec, q, session_labels, findings, li
     """Suggestions for the Session name filter: Sessions (among the requests the other filters
     keep) whose label or id contains `q` (the Spotlight session search's match), costliest
     first. The value is the label, to be filled in."""
-    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != "session_name"})
+    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != "session_name"},
+                           kinds=spec.kinds)
     items, data = _slice(conn, local_day, narrowed, extra=("session",), findings=findings,
                          labels=session_labels)
     cost: dict[str, float] = {}
@@ -633,7 +636,7 @@ def filter_options(conn, local_day, spec: ExploreSpec, key: str, q: str = "",
         return _session_name_options(conn, local_day, spec, q, session_labels, findings, limit)
     labels = value_names(key)
     selected = spec.filters.get(key, ())
-    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != key})
+    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != key}, kinds=spec.kinds)
     items, data = _slice(conn, local_day, narrowed, extra=(key, "session"), findings=findings,
                          labels=session_labels)
     sessions: dict[str, set[str]] = {}

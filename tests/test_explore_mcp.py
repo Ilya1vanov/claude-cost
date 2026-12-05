@@ -87,3 +87,26 @@ def test_csv_has_mcp_rows_with_kind_and_invocations(root, configure):
     by = {(r[0], r[1]): r for r in rows[1:]}
     assert by[("mcp", "figma")][2:] == ["0.08", "2", "6.7", "1", "0.08"]
     assert ("", "(none)") in by
+
+
+def test_a_column_filter_narrows_a_servers_share_too_so_rows_never_exceed_the_total(root, service_for):
+    _seed(root, output=M)
+    res = service_for(root).explore(_spec(component=("output",)))
+    assert res.total_cost == pytest.approx(20)
+    assert sum(r.cost for r in res.rows) == pytest.approx(res.total_cost)
+    assert {r.value: r.cost for r in res.rows}["mcp:figma"] == pytest.approx(0)
+
+
+def test_a_server_filter_after_a_column_filter_keeps_its_share_of_the_narrowed_cost(root, service_for):
+    _seed(root, output=M)
+    res = service_for(root).explore(_spec(extension=("mcp:figma",), component=("cache read", "input")))
+    assert res.total_cost == pytest.approx(2 * TENTH)
+    assert [(r.value, r.cost) for r in res.rows] == [("mcp:figma", pytest.approx(2 * TENTH))]
+
+
+def test_filter_options_honour_the_kind_toggles(root, service_for):
+    _seed(root, skills=("review",), attribution_skill="review")
+    svc = service_for(root)
+    both = {o.value for o in svc.filter_options(_spec(kinds=("skill", "mcp")), "extension")}
+    assert both == {"skill:review", "mcp:figma", "(none)"}
+    assert {o.value for o in svc.filter_options(_spec(kinds=("mcp",)), "extension")} == {"mcp:figma", "(none)"}
