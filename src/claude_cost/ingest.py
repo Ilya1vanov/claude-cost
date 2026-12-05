@@ -135,7 +135,7 @@ class Parsed:
     listings: list[tuple] = field(default_factory=list)  # (kind, name, ts, tokens)
     removals: list[tuple] = field(default_factory=list)  # (kind, name, ts)
     uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
-    results: list[tuple] = field(default_factory=list)  # (tool_use_id, ts, tokens) of every tool_result
+    results: list[tuple] = field(default_factory=list)  # (tool_use_id, ts, tokens) of MCP tool_results
     commands: list[tuple] = field(default_factory=list)  # (uuid, ts, name): typed slash commands
     skill_bodies: set[str] = field(default_factory=set)  # parentUuids of isMeta records: a typed command's skill body
     search_calls: dict[str, str] = field(default_factory=dict)  # WebSearch tool_use_id -> message id
@@ -343,7 +343,7 @@ def _search_results(rec: dict, parsed: Parsed) -> None:
 
 
 def _parse_lines(lines: list[bytes], stem: str,
-                 stored_mcp: Callable[[str], bool] = lambda tool_use_id: False) -> Parsed:
+                 stored_mcp: frozenset[str] | set[str] = frozenset()) -> Parsed:
     """Group assistant lines by message id: first line wins, output = max over lines."""
     parsed = Parsed()
     reqs = parsed.reqs
@@ -396,7 +396,7 @@ def _parse_lines(lines: list[bytes], stem: str,
             try:
                 parsed.results.extend(_tool_results(
                     rec, _parse_ts(rec["timestamp"]).timestamp(),
-                    lambda tid: tid in mcp_ids or stored_mcp(tid)))
+                    lambda tid: tid in mcp_ids or tid in stored_mcp))
             except (KeyError, TypeError, ValueError):
                 pass
         if kind != "assistant":
@@ -929,6 +929,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                         conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
             touched.update(r[0] for r in conn.execute(
                 "SELECT message_id FROM requests").fetchall())
+        stored_mcp = {r[0] for r in conn.execute("SELECT tool_use_id FROM tool_uses WHERE kind = 'mcp'")}
         for root in roots:
             for path, project, stem, sub in _transcripts(root):
                 if sub is not None:  # Subagent metadata may be written after the transcript
@@ -955,8 +956,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 if row and new_offset == offset:
                     continue
                 changed = True
-                parsed = _parse_lines(lines, stem, lambda tid: conn.execute(
-                    "SELECT 1 FROM tool_uses WHERE tool_use_id = ? AND kind = 'mcp'", (tid,)).fetchone() is not None)
+                parsed = _parse_lines(lines, stem, stored_mcp)
                 first = min((r["ts"].timestamp() for r in parsed.reqs.values()), default=None)
                 conn.execute(
                     "INSERT INTO ingest_files VALUES (?,?,?,?,?,?,?) "
@@ -999,6 +999,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 conn.executemany("INSERT OR IGNORE INTO tool_uses VALUES (?,?,?,?,?,?,?)",
                                  [(uid, stem, agent, project, k, n, ts)
                                   for uid, k, n, ts in parsed.uses])
+                stored_mcp.update(u[0] for u in parsed.uses if u[1] == "mcp")
                 conn.executemany(  # results of MCP calls only: the call is in this batch or stored
                     "INSERT OR REPLACE INTO mcp_results SELECT ?, ?, ?, ?, ? WHERE EXISTS ("
                     "SELECT 1 FROM tool_uses WHERE tool_use_id = ? AND kind = 'mcp')",

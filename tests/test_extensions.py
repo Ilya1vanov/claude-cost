@@ -132,11 +132,17 @@ def test_extensions_json_has_every_field(cenv):
         "share": pytest.approx(2 / 3), "invocations": 1, "avg_per_invocation": pytest.approx(80)}
 
 
-def test_skills_is_a_deprecated_alias_for_extensions_kind_skill(cenv):
+def test_skills_is_a_deprecated_alias_that_keeps_its_old_output(cenv):
     code, out, err = _run(["--period", "week"], cenv, command="skills")
-    _, expected, _ = _run(["--period", "week", "--kind", "skill"], cenv)
-    assert code == 0 and out == expected
+    lines = out.splitlines()
+    assert code == 0
+    assert lines[0].split() == ["skill", "cost", "requests", "share", "invocations", "avg/invocation"]
+    assert lines[1].split() == ["big", "$80.00", "2", "66.7%", "1", "$80.00"]
+    assert len(lines) == 2
     assert ("`claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. "
             "It will be removed in the next major release.\n") in err
     _, jout, jerr = _run(["--period", "week", "--json"], cenv, command="skills")
-    assert json.loads(jout)[0]["name"] == "big" and "deprecated" in jerr
+    assert json.loads(jout)[0] == {
+        "skill": "big", "cost": pytest.approx(80), "requests": 2,
+        "share": pytest.approx(2 / 3), "invocations": 1, "avg_per_invocation": pytest.approx(80)}
+    assert "deprecated" in jerr

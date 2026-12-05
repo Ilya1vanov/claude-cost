@@ -176,14 +176,26 @@ def cmd_week(config: Config, now: datetime, out, err) -> int:
 
 
 def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: int | None,
-                   as_json: bool, kinds: tuple[str, ...]) -> int:
+                   as_json: bool, kinds: tuple[str, ...], legacy_skills: bool = False) -> int:
+    """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
     svc = _service(config, now, err)
     current, _, _ = resolve_periods(period, svc.today(now))
     rows = svc.top_extensions(current, kinds, top)
     if as_json:
-        print(json.dumps([dataclasses.asdict(r) for r in rows], indent=2), file=out)
+        dicts = [dataclasses.asdict(r) for r in rows]
+        if legacy_skills:
+            dicts = [{"skill": d.pop("name"), **{k: v for k, v in d.items() if k != "kind"}} for d in dicts]
+        print(json.dumps(dicts, indent=2), file=out)
         return 0
     avg = lambda r: "—" if r.avg_per_invocation is None else f"${r.avg_per_invocation:.2f}"
+    if legacy_skills:
+        width = max([len("skill")] + [len(r.name) for r in rows])
+        print(f"{'skill':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  {'invocations':>11}  "
+              f"{'avg/invocation':>14}", file=out)
+        for r in rows:
+            print(f"{r.name:<{width}}  {'$%.2f' % r.cost:>10}  {r.requests:>8}  {r.share:>6.1%}  "
+                  f"{r.invocations:>11}  {avg(r):>14}", file=out)
+        return 0
     width = max([len("name")] + [len(r.name) for r in rows])
     print(f"{'kind':<5}  {'name':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  "
           f"{'invocations':>11}  {'avg/invocation':>14}", file=out)
@@ -787,7 +799,8 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command == "skills":
         print("`claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. "
               "It will be removed in the next major release.", file=err)
-        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",))
+        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",),
+                              legacy_skills=True)
     if args.command == "prices":
         return cmd_prices(config, now_fn(), out, err)
     if args.command == "drains":

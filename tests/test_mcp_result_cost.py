@@ -161,3 +161,12 @@ def test_streams_of_resolves_many_requests_in_one_query(root, service_for):
     conn.set_trace_callback(None)
     assert streams == {("s1", ""), ("s1", "a1")}
     assert len(statements) == 1
+
+
+def test_streams_follow_the_transcript_not_the_records_session_id(root, service_for):
+    """A resumed transcript's records carry the old sessionId; MCP cost still lands, and a clear
+    (a new transcript) still starts a new Stream."""
+    root.write_transcript("p", "s1", _reqs(1, 3, session_id="old"), extra_lines=_call(1, 2))
+    root.write_transcript("p", "s2", _reqs(5, session_id="old"))
+    row = _mcp(service_for(root))["figma"]
+    assert (row.requests, row.cost) == (1, pytest.approx(TENTH))  # m3 only, not s2's m5

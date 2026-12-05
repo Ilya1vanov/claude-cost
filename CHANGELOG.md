@@ -14,7 +14,7 @@ the version it tags; the release check fails when the tag has no entry.
 
 ### Deprecated
 
-- `claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. It prints a notice to stderr and will be removed in the next major release. Its `--json` rows now carry `kind` and `name` in place of `skill`.
+- `claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. It prints a notice to stderr and will be removed in the next major release.
 
 ## v0.4.0 - 2026-12-05
 

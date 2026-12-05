@@ -115,3 +115,20 @@ def test_csv_has_kind_invocations_and_average(root, configure):
     by = {(r[0], r[1]): r for r in rows[1:]}
     assert by[("agent", "review")][-2] == "1"
     assert ("", "(none)") in by
+
+
+def test_kind_selection_survives_a_group_by_change_in_the_form(root, configure):
+    _seed(root)
+    html = _client(configure(root)).get("/explore?group=project&kind=skill&kind=agent").get_data(as_text=True)
+    assert 'type="hidden" name="kind" value="skill"' in html
+    assert 'type="hidden" name="kind" value="agent"' in html
+    assert 'type="hidden" name="kind" value="mcp"' not in html
+    assert 'type="checkbox" name="kind"' not in html
+    default = _client(configure(root)).get("/explore?group=project").get_data(as_text=True)
+    assert 'name="kind"' not in default
+
+
+def test_the_last_checked_kind_cannot_be_unchecked(root, configure):
+    _seed(root)
+    html = _client(configure(root)).get("/explore?group=extension&kind=skill").get_data(as_text=True)
+    assert html.count("input[name=kind]:checked") >= 1

@@ -17,7 +17,8 @@
           <option value="{{ key }}" {{ "selected" if key == spec.group }}>{{ d.label }}</option>{% endfor %}
         </select></label>
       {% if spec.group == "extension" %}{% for k, label in [("skill", "Skills"), ("agent", "Agents"), ("mcp", "MCP servers")] %}
-      <label><input type="checkbox" name="kind" value="{{ k }}" {{ "checked" if k in spec.kinds }} onchange="this.form.submit()"> {{ label }}</label>{% endfor %}{% endif %}
+      <label><input type="checkbox" name="kind" value="{{ k }}" {{ "checked" if k in spec.kinds }} onchange="if (!this.form.querySelector('input[name=kind]:checked')) {this.checked = true; return;} this.form.submit()"> {{ label }}</label>{% endfor %}
+      {% elif spec.kinds|length < 3 %}{% for k in spec.kinds %}<input type="hidden" name="kind" value="{{ k }}">{% endfor %}{% endif %}
       {% for key, values in spec.filters.items() %}{% for v in values %}<input type="hidden" name="{{ key }}" value="{{ v }}">{% endfor %}{% endfor %}
     </form>
     {{ f.bar('explore_page', spec, filters) }}
