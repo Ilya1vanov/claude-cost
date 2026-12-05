@@ -91,6 +91,7 @@ def test_old_skill_links_open_the_extension_view_with_only_skills():
     assert ExploreSpec.from_query([("group", "project"), ("skill", "tdd")]).kinds == ALL
     no_skill = ExploreSpec.from_query([("group", "project"), ("skill", "(no skill)")])
     assert no_skill == ExploreSpec("project", {"extension": ("(none)",)}, kinds=("skill",))
+    assert ExploreSpec.from_query([("group", "skill"), ("kind", "agent")]).kinds == ("skill",)
 
 
 def test_an_old_skill_link_opens_the_skills_only_extension_page(root, configure):

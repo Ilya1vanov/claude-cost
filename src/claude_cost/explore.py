@@ -380,12 +380,13 @@ class ExploreSpec:
     @classmethod
     def from_query(cls, pairs) -> "ExploreSpec":
         group, filters, sort, kinds = DEFAULT_GROUP, {}, None, ()
+        skills_only = False  # an old link to the retired Skill dimension: count skills alone
         groupable = breakdowns()
         for key, value in pairs:
-            if (key, value) == ("group", "skill"):  # the retired Skill dimension: links still open
-                key, value, kinds = "group", "extension", kinds + ("skill",)
+            if (key, value) == ("group", "skill"):
+                key, value, skills_only = "group", "extension", True
             elif (key, value) == ("skill", "(no skill)"):
-                key, value, kinds = "extension", NONE, kinds + ("skill",)
+                key, value, skills_only = "extension", NONE, True
             elif key == "skill" and value != "":
                 key, value = "extension", f"skill:{value}"
             if key == "group":
@@ -402,6 +403,8 @@ class ExploreSpec:
                 if value not in filters.setdefault(key, ()):
                     filters[key] = filters[key] + (value,)
         chosen = tuple(k for k in EXTENSION_KINDS if k in kinds) or EXTENSION_KINDS
+        if skills_only:
+            chosen = ("skill",)
         return cls(group, filters, sort, chosen)
 
     def to_query(self) -> list[tuple[str, str]]:

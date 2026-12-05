@@ -155,7 +155,7 @@ All terms in this spec are defined in `GLOSSARY.md`.
 99. As a user, I want each request counted toward at most one skill, so that the skill Breakdown adds up to total spend.
 100. As a user, I want Skill invocations counted (the `Skill` tool and typed skill commands, not built-ins like `/model`), including those only a Subagent makes, so that every skill used shows up.
 101. As a Dashboard user, I want a Top skills card with the 10 costliest skills, their share, invocations and average cost per invocation ("—" without invocations), and a link to Explore grouped by skill.
-102. As an Explore user grouping by skill, I want Invocations and Avg / invocation columns (also in the CSV) and "(no skill)" for requests without one.
+102. As an Explore user grouping by Extension, I want Invocations and Avg / invocation columns (also in the CSV) and "(none)" for requests no selected kind claims.
 103. As a user, I want `claude-cost skills [--period] [--top N] [--json]` to print the same rows as the Top skills card, so that I can check skill spend without a browser.
 
 ## Implementation Decisions
