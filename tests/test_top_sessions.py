@@ -43,7 +43,7 @@ def test_dashboard_row_shows_label_subagents_and_not_included_note(root, desktop
     ingest.ingest(conn, [root.path], desktop_stores=[desktop.path.parent.parent])
     html = create_app(lambda: QueryService(conn, "UTC"), lambda: NOW).test_client() \
         .get("/").get_data(as_text=True)
-    row = re.search(r'<tr><td class="rank">1</td>.*?</tr>', html, re.S).group(0)
+    row = re.search(r'<h2>Top sessions</h2>.*?(<tr><td class="rank">1</td>.*?</tr>)', html, re.S).group(1)
     text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", row))
     assert 'title="s1"' in row
     assert '<td class="num">$40.00</td><td class="num">2</td>' in row

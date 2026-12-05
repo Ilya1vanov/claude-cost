@@ -61,7 +61,7 @@ def client(root, configure):
 
 
 def _days(client, token):
-    html = client.get(f"/breakdowns?group=date&date={token}").get_data(as_text=True)
+    html = client.get(f"/explore?group=date&date={token}").get_data(as_text=True)
     return [d for d in ("2026-10-29", "2026-10-20", "2026-09-10") if f">{d}<" in html]
 
 

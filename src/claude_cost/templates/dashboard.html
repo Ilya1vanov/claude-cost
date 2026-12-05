@@ -101,9 +101,57 @@
   </section>
 
   <div class="grid grid-2">
+    <section class="card" id="top-extensions">
+      <div class="card-head"><h2>Top extensions {{ ui.info("extensions") }}</h2><a href="{{ url_for('explore_page', group='extension', date=c.current.start.isoformat() ~ '..' ~ c.current.end.isoformat()) }}">All extensions</a></div>
+      <div class="table-wrap"><table class="wrap-head ext-table">
+        <tr><th></th><th>Extension</th><th class="num">Cost</th><th class="num">Share</th><th class="num">Invocations</th><th class="num">Avg / invocation</th></tr>
+        {% for r in top_extensions %}<tr><td class="rank">{{ loop.index }}</td><td class="name-cell" title="{{ r.name }}"><span class="badge {{ r.kind }}">{{ r.kind }}</span> {{ r.name }}</td>
+          <td class="num">${{ "%.2f"|format(r.cost) }}</td><td class="num">{{ "%.1f"|format(r.share * 100) }}%</td>
+          <td class="num">{{ r.invocations }}</td><td class="num">{% if r.avg_per_invocation is none %}—{% else %}${{ "%.2f"|format(r.avg_per_invocation) }}{% endif %}</td></tr>
+        {% else %}<tr><td colspan="6" class="empty">No extension spend in this period</td></tr>{% endfor %}
+      </table></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>Top findings</h2><a href="{{ url_for('findings') }}">All Drains and Opportunities</a></div>
+      <p class="note">Findings overlap, so their figures are never added up.</p>
+      <div class="table-wrap"><table id="top-findings">
+        <tr><th>Finding</th><th>Kind</th><th class="num">Attributed</th><th class="num">Avoidable</th><th class="num">Requests</th></tr>
+        {% for f in top_findings %}<tr><td><a href="{{ url_for('finding_detail', finding_id=f.id) }}">{{ f.title }}</a></td>
+          <td><span class="badge {{ f.kind }}">{{ f.kind }}</span></td><td class="num">${{ "%.2f"|format(f.attributed) }}</td>
+          <td class="num">{% if f.avoidable is none %}n/a{% else %}{{ avoidable(f.avoidable, f.avoidable_high) }}{% endif %}</td><td class="num">{{ f.requests|length }}</td></tr>
+        {% else %}<tr><td colspan="5" class="empty">No findings in this period</td></tr>{% endfor %}
+      </table></div>
+    </section>
+  </div>
+
+  <div class="grid grid-2">
+    <section class="card">
+      <h2>Top sessions</h2>
+      <div class="table-wrap"><table>
+        <tr><th></th><th>Session</th><th class="num">Cost</th><th class="num">Requests</th></tr>
+        {% for s in c.top_sessions %}<tr><td class="rank">{{ loop.index }}</td>
+          <td>{{ session_label(s.key, period=c.current) }}
+            {% if s.subagents or s.side_sessions or s.forks %}<small>{% if s.subagents %}{{ s.subagents }} subagent{{ "s" if s.subagents != 1 }} = ${{ "%.2f"|format(s.subagent_cost) }}{% endif %}{% if s.subagents and (s.side_sessions or s.forks) %}; {% endif %}{% if s.side_sessions or s.forks %}{% if s.side_sessions %}{{ s.side_sessions }} side session{{ "s" if s.side_sessions != 1 }}{% endif %}{% if s.side_sessions and s.forks %}, {% endif %}{% if s.forks %}{{ s.forks }} fork{{ "s" if s.forks != 1 }}{% endif %} not included{% endif %}</small>{% endif %}</td>
+          <td class="num">${{ "%.2f"|format(s.cost) }}</td><td class="num">{{ s.requests }}</td></tr>
+        {% else %}<tr><td colspan="4" class="empty">No spend in this period</td></tr>{% endfor %}
+      </table></div>
+    </section>
+    <section class="card">
+      <h2>Top projects</h2>
+      <div class="table-wrap"><table>
+        <tr><th></th><th>Project</th><th class="num">Cost</th><th class="num">Requests</th></tr>
+        {% for p in c.top_projects %}<tr><td class="rank">{{ loop.index }}</td><td>{{ project_name(p.key) }}</td>
+          <td class="num">${{ "%.2f"|format(p.cost) }}</td><td class="num">{{ p.requests }}</td></tr>
+        {% else %}<tr><td colspan="4" class="empty">No spend in this period</td></tr>{% endfor %}
+      </table></div>
+    </section>
+  </div>
+
+
+  <div class="grid grid-2">
     <section class="card">
       <h2>Cost components</h2>
-      <div class="table-wrap"><table>
+      <div class="table-wrap"><table class="wrap-head">
         <tr><th>Component</th><th class="num">This period</th><th class="num">Baseline</th>
           <th class="num">per Turn (this) {{ ui.info("per turn") }}</th><th class="num">per Turn (baseline)</th></tr>
         {% for x in c.components %}<tr><td>{{ ui.component(x.name) }} {{ ui.info(x.name) }}</td><td class="num">${{ "%.2f"|format(x.current) }}</td>
@@ -136,52 +184,21 @@
     </section>
   </div>
 
-  <div class="grid grid-2">
+
+  <div class="grid grid-half">
     <section class="card">
-      <h2>Top sessions</h2>
-      <div class="table-wrap"><table>
-        <tr><th></th><th>Session</th><th class="num">Cost</th><th class="num">Requests</th></tr>
-        {% for s in c.top_sessions %}<tr><td class="rank">{{ loop.index }}</td>
-          <td>{{ session_label(s.key, period=c.current) }}
-            {% if s.subagents or s.side_sessions or s.forks %}<small>{% if s.subagents %}{{ s.subagents }} subagent{{ "s" if s.subagents != 1 }} = ${{ "%.2f"|format(s.subagent_cost) }}{% endif %}{% if s.subagents and (s.side_sessions or s.forks) %}; {% endif %}{% if s.side_sessions or s.forks %}{% if s.side_sessions %}{{ s.side_sessions }} side session{{ "s" if s.side_sessions != 1 }}{% endif %}{% if s.side_sessions and s.forks %}, {% endif %}{% if s.forks %}{{ s.forks }} fork{{ "s" if s.forks != 1 }}{% endif %} not included{% endif %}</small>{% endif %}</td>
-          <td class="num">${{ "%.2f"|format(s.cost) }}</td><td class="num">{{ s.requests }}</td></tr>
-        {% else %}<tr><td colspan="4" class="empty">No spend in this period</td></tr>{% endfor %}
+      <div class="card-head"><h2>Top Spotlights</h2><a href="{{ url_for('spotlight_list') }}">All Spotlights</a></div>
+      <p class="note">A Session can be in several Spotlights, so these totals overlap: never add them up.</p>
+      <div class="table-wrap"><table id="top-spotlights">
+        <tr><th>Spotlight</th><th class="num">This period</th><th class="num">Lifetime</th><th>First activity</th><th>Last activity</th></tr>
+        {% for r in spotlights %}<tr><td><a href="{{ url_for('spotlight_page', name=r.summary.id) }}">{{ r.summary.name }}</a>{% if r.summary.key and r.summary.key != r.summary.name %} <small class="note">{{ r.summary.key }}</small>{% endif %}</td>
+          <td class="num">${{ "%.2f"|format(r.period_cost) }}</td><td class="num">${{ "%.2f"|format(r.summary.total) }}</td>
+          <td>{{ r.summary.first_activity }}</td><td>{{ r.summary.last_activity }}</td></tr>
+        {% else %}<tr><td colspan="5" class="empty">No Spotlight spend in this period</td></tr>{% endfor %}
       </table></div>
     </section>
-    <section class="card">
-      <h2>Top projects</h2>
-      <div class="table-wrap"><table>
-        <tr><th></th><th>Project</th><th class="num">Cost</th><th class="num">Requests</th></tr>
-        {% for p in c.top_projects %}<tr><td class="rank">{{ loop.index }}</td><td>{{ project_name(p.key) }}</td>
-          <td class="num">${{ "%.2f"|format(p.cost) }}</td><td class="num">{{ p.requests }}</td></tr>
-        {% else %}<tr><td colspan="4" class="empty">No spend in this period</td></tr>{% endfor %}
-      </table></div>
-    </section>
+
   </div>
-
-  <section class="card">
-    <div class="card-head"><h2>Top Spotlights</h2><a href="{{ url_for('spotlight_list') }}">All Spotlights</a></div>
-    <p class="note">A Session can be in several Spotlights, so these totals overlap: never add them up.</p>
-    <div class="table-wrap"><table id="top-spotlights">
-      <tr><th>Spotlight</th><th class="num">This period</th><th class="num">Lifetime</th><th>First activity</th><th>Last activity</th></tr>
-      {% for r in spotlights %}<tr><td><a href="{{ url_for('spotlight_page', name=r.summary.id) }}">{{ r.summary.name }}</a>{% if r.summary.key and r.summary.key != r.summary.name %} <small class="note">{{ r.summary.key }}</small>{% endif %}</td>
-        <td class="num">${{ "%.2f"|format(r.period_cost) }}</td><td class="num">${{ "%.2f"|format(r.summary.total) }}</td>
-        <td>{{ r.summary.first_activity }}</td><td>{{ r.summary.last_activity }}</td></tr>
-      {% else %}<tr><td colspan="5" class="empty">No Spotlight spend in this period</td></tr>{% endfor %}
-    </table></div>
-  </section>
-
-  <section class="card">
-    <div class="card-head"><h2>Top findings</h2><a href="{{ url_for('findings') }}">All Drains and Opportunities</a></div>
-    <p class="note">Findings overlap, so their figures are never added up.</p>
-    <div class="table-wrap"><table id="top-findings">
-      <tr><th>Finding</th><th>Kind</th><th class="num">Attributed</th><th class="num">Avoidable</th><th class="num">Requests</th></tr>
-      {% for f in top_findings %}<tr><td><a href="{{ url_for('finding_detail', finding_id=f.id) }}">{{ f.title }}</a></td>
-        <td><span class="badge {{ f.kind }}">{{ f.kind }}</span></td><td class="num">${{ "%.2f"|format(f.attributed) }}</td>
-        <td class="num">{% if f.avoidable is none %}n/a{% else %}{{ avoidable(f.avoidable, f.avoidable_high) }}{% endif %}</td><td class="num">{{ f.requests|length }}</td></tr>
-      {% else %}<tr><td colspan="5" class="empty">No findings in this period</td></tr>{% endfor %}
-    </table></div>
-  </section>
 {% endblock %}
 {% block scripts %}
   <script id="chart-data" type="application/json">{{ chart_data|tojson }}</script>

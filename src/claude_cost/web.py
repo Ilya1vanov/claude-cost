@@ -18,7 +18,7 @@ from .config import ConfigError
 from .explore import ExploreSpec
 from .localtime import parse_since
 from .findings import DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, format_avoidable
-from .query import COMPARISON_MODES, CUSTOM_MODE, PERIOD_MODES, Period, QueryService, resolve_periods
+from .query import COMPARISON_MODES, CUSTOM_MODE, DEFAULT_PERIOD_MODE, PERIOD_MODES, Period, QueryService, resolve_periods
 from .releases import Release
 from .root_ops import RootManager
 from .roots import DataRootInfo, RootError
@@ -241,7 +241,7 @@ def create_app(service_factory: Callable[..., QueryService],
     @app.get("/")
     def dashboard():
         service = helper_service()
-        mode = request.args.get("period", "last7")
+        mode = request.args.get("period", DEFAULT_PERIOD_MODE)
         if mode not in (*PERIOD_MODES, CUSTOM_MODE):
             abort(400, f"period must be one of {', '.join((*PERIOD_MODES, CUSTOM_MODE))}")
         custom = None
@@ -291,6 +291,7 @@ def create_app(service_factory: Callable[..., QueryService],
             unpriced=service.unpriced_models(),
             spotlights=service.top_spotlights(mode, now(), include_today, top_n, custom),
             top_findings=service.top_findings(mode, now(), include_today, top_n, custom),
+            top_extensions=service.top_extensions(cur, limit=10),
             chart_data=[{"day": d.day.isoformat(), "cost": round(d.cost, 4)} for d in days],
         )
 
@@ -543,7 +544,7 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.template_global()
     def page_url(endpoint: str, spec: ExploreSpec, **extra) -> str:
-        """URL of the Sessions or Breakdowns page (or a CSV) for `spec`: filters live in the query string."""
+        """URL of the Sessions or Explore page (or a CSV) for `spec`: filters live in the query string."""
         params: dict[str, list[str]] = {}
         for key, value in spec.to_query():
             params.setdefault(key, []).append(value)
@@ -584,14 +585,14 @@ def create_app(service_factory: Callable[..., QueryService],
         """The chart's rows: the costliest CHART_ROWS, whatever the table's sort."""
         return sorted(rows, key=lambda r: (-r.cost, tiebreak(r)))[:CHART_ROWS]
 
-    @app.get("/breakdowns")
-    def breakdowns_page():
+    @app.get("/explore")
+    def explore_page():
         spec = page_spec()
         service = page_service()
         result = run_page(service, service.explore, spec)
         top = top_by_cost(result.rows, lambda r: r.value)
         return render_template(
-            "breakdowns.html", spec=spec, result=result, breakdown_dims=explore.breakdowns(),
+            "explore.html", spec=spec, result=result, split_extension=explore.split_extension, breakdown_dims=explore.breakdowns(),
             filters=filter_ui(service, spec), fmt_cost=explore.fmt_cost,
             fmt_share=explore.fmt_share,
             chart_data={"label": result.label,
@@ -622,8 +623,8 @@ def create_app(service_factory: Callable[..., QueryService],
         return csv_response(explore.sessions_to_csv(run_page(service, service.sessions, page_spec())),
                             "sessions")
 
-    @app.get("/breakdowns.csv")
-    def breakdowns_csv():
+    @app.get("/explore.csv")
+    def explore_csv():
         spec = page_spec()
         service = page_service()
         return csv_response(explore.to_csv(run_page(service, service.explore, spec)), spec.group)

@@ -111,7 +111,7 @@ def test_breakdown_project_tooltip_names_roots_not_paths(tmp_path):
     a.write_transcript("shared", "s1", [req("m1", "2026-10-30T01:00:00Z", output=M)])
     b.write_transcript("shared", "s2", [req("m2", "2026-10-30T02:00:00Z", output=M)])
     html = page(make_client(tmp_path, [DataRootInfo(a.path, "alpha"), DataRootInfo(b.path, "beta")]),
-                f"/breakdowns?group=project&{DAY}")
+                f"/explore?group=project&{DAY}")
     title = re.search(r'class="root-split" title="([^"]*)"', html).group(1)
     assert "alpha: $" in title and "beta: $" in title and str(tmp_path) not in title
 
@@ -133,7 +133,7 @@ def test_base_urls_handed_to_scripts_keep_the_root_and_scripts_extend_them_safel
         assert "new URL(" in src, js
 
 
-@pytest.mark.parametrize("url", ["/breakdowns", "/compare", "/findings", "/spotlights", "/spotlights/compare",
+@pytest.mark.parametrize("url", ["/explore", "/compare", "/findings", "/spotlights", "/spotlights/compare",
                                  "/?period=last7"])
 def test_get_forms_carry_the_root_selection(client, url):
     """A browser replaces the query of a GET form's action with its fields, so the roots ride as hidden inputs."""

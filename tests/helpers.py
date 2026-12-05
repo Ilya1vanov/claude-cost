@@ -43,6 +43,7 @@ class Req:
     effort: str | None = None  # record effort ("low" | "medium" | "high")
     tools: tuple[str, ...] = ()  # tool_use blocks (names) on the first streamed line
     skills: tuple[str, ...] = ()  # Skill tool calls (input.skill) on the last streamed line
+    attribution_skill: str | None = None  # record attributionSkill; None = key absent
     text: str = "x"  # assistant text block, on the first streamed line ("" = none)
     tool_calls: tuple[tuple[str, dict], ...] = ()  # (name, input) tool_use blocks, last streamed line
     advisor: Advisor | None = None  # usage.iterations = [message, advisor_message, message]
@@ -101,13 +102,15 @@ def assistant_lines(r: Req, session_id: str) -> list[dict]:
             rec["gitBranch"] = r.git_branch
         if r.effort:
             rec["effort"] = r.effort
+        if r.attribution_skill:
+            rec["attributionSkill"] = r.attribution_skill
         if i == 0:
             rec["message"]["content"] += [
                 {"type": "tool_use", "id": f"t{n}", "name": t, "input": {}}
                 for n, t in enumerate(r.tools)]
         if i == r.lines - 1:
             rec["message"]["content"] += [
-                {"type": "tool_use", "id": f"s{n}", "name": "Skill", "input": {"skill": s}}
+                {"type": "tool_use", "id": f"s{r.message_id}-{n}", "name": "Skill", "input": {"skill": s}}
                 for n, s in enumerate(r.skills)]
             rec["message"]["content"] += [
                 {"type": "tool_use", "id": f"c{n}", "name": name, "input": inp}
@@ -140,10 +143,27 @@ def prompt_line(uuid: str, ts: str, text: str = "do the thing",
     return _user(uuid, ts, text, session_id, origin={"kind": "human"})
 
 
-def slash_command_line(uuid: str, ts: str, name: str = "/review") -> str:
-    """A slash command the user typed (stored wrapped in `<command-name>`)."""
+def slash_command_line(uuid: str, ts: str, name: str = "/review", parent: str | None = None) -> str:
+    """A slash command the user typed (stored wrapped in `<command-name>`). A built-in's `parent` is
+    the uuid of its `<local-command-caveat>` record (see `caveat_line`)."""
     return _user(uuid, ts, f"<command-message>{name[1:]}</command-message>\n"
-                           f"<command-name>{name}</command-name>")
+                           f"<command-name>{name}</command-name>", parentUuid=parent, promptId="p-" + uuid)
+
+
+def skill_body_line(uuid: str, ts: str, command_uuid: str, text: str = "Base directory for this skill: ...") -> str:
+    """The `isMeta` record carrying a skill's body: a child of the typed command record."""
+    return _user(uuid, ts, [{"type": "text", "text": text}], isMeta=True, parentUuid=command_uuid)
+
+
+def caveat_line(uuid: str, ts: str) -> str:
+    """The `isMeta` caveat a built-in command writes before itself, as its parent."""
+    return _user(uuid, ts, [{"type": "text", "text": "<local-command-caveat>Caveat: ignore.</local-command-caveat>"}],
+                 isMeta=True, parentUuid=None)
+
+
+def meta_line(uuid: str, ts: str, text: str, parent: str | None = None) -> str:
+    """Any `isMeta` record with the given text, a child of `parent`."""
+    return _user(uuid, ts, [{"type": "text", "text": text}], isMeta=True, parentUuid=parent)
 
 
 def tool_result_line(uuid: str, ts: str) -> str:
@@ -204,6 +224,14 @@ def tool_use_line(ts: str, tool_use_id: str, name: str, input: dict | None = Non
                        "message": {"id": f"{message_id}-{tool_use_id}", "role": "assistant",
                                    "content": [{"type": "tool_use", "id": tool_use_id,
                                                 "name": name, "input": input or {}}]}})
+
+
+def mcp_result_line(ts: str, tool_use_id: str, text: str) -> str:
+    """The user record answering a tool call: a `tool_result` block whose content is one text block."""
+    block = {"type": "tool_result", "tool_use_id": tool_use_id,
+             "content": [{"type": "text", "text": text}]}
+    return json.dumps({"type": "user", "uuid": f"r-{tool_use_id}", "timestamp": ts,
+                       "message": {"role": "user", "content": [block]}})
 
 
 def web_search_use_line(ts: str, tool_use_id: str, message_id: str) -> str:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import shlex
@@ -26,7 +27,8 @@ from . import root_ops
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
-from .query import PeriodComparison, QueryService
+from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodComparison, QueryService,
+                    resolve_periods)
 from .root_ops import RootManager
 from .roots import DataRootInfo, RootError, UnknownRootError, data_roots_line, match_root, select_roots
 from .spotlights import SpotlightError
@@ -194,6 +196,45 @@ def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRoo
     _print_roots_line(config, selected, err)
     print(format_week(service.period_comparison("week", now, top_n=config.top_n)), file=out)
     return 0
+
+
+def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: int | None,
+                   as_json: bool, kinds: tuple[str, ...], legacy_skills: bool = False) -> int:
+    """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
+    svc = _service(config, now, err)
+    current, _, _ = resolve_periods(period, svc.today(now))
+    rows = svc.top_extensions(current, kinds, top)
+    if as_json:
+        dicts = [dataclasses.asdict(r) for r in rows]
+        if legacy_skills:
+            dicts = [{"skill": d.pop("name"), **{k: v for k, v in d.items() if k != "kind"}} for d in dicts]
+        print(json.dumps(dicts, indent=2), file=out)
+        return 0
+    avg = lambda r: "—" if r.avg_per_invocation is None else f"${r.avg_per_invocation:.2f}"
+    if legacy_skills:
+        width = max([len("skill")] + [len(r.name) for r in rows])
+        print(f"{'skill':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  {'invocations':>11}  "
+              f"{'avg/invocation':>14}", file=out)
+        for r in rows:
+            print(f"{r.name:<{width}}  {'$%.2f' % r.cost:>10}  {r.requests:>8}  {r.share:>6.1%}  "
+                  f"{r.invocations:>11}  {avg(r):>14}", file=out)
+        return 0
+    width = max([len("name")] + [len(r.name) for r in rows])
+    print(f"{'kind':<5}  {'name':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  "
+          f"{'invocations':>11}  {'avg/invocation':>14}", file=out)
+    for r in rows:
+        print(f"{r.kind:<5}  {r.name:<{width}}  {'$%.2f' % r.cost:>10}  {r.requests:>8}  "
+              f"{r.share:>6.1%}  {r.invocations:>11}  {avg(r):>14}", file=out)
+    return 0
+
+
+def _kinds(value: str) -> tuple[str, ...]:
+    kinds = tuple(dict.fromkeys(k.strip() for k in value.split(",")))
+    bad = [k for k in kinds if k not in EXTENSION_KINDS]
+    if bad:
+        raise argparse.ArgumentTypeError(
+            f"unknown kind {bad[0]!r}; choose from {', '.join(EXTENSION_KINDS)}")
+    return kinds
 
 
 def cmd_prices(config: Config, now: datetime, out, err) -> int:
@@ -680,6 +721,13 @@ def cmd_config(args, path, env: Mapping[str, str], out, run_editor: Callable[[li
     return 0
 
 
+def _positive_int(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
          now: datetime | None = None, out=None, err=None, run_server: Callable | None = None,
          open_browser: Callable[[str], object] = webbrowser.open,
@@ -706,6 +754,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     add_root(p_drains)
     add_root(sub.add_parser("compact", help="show the learned Compact threshold per model"))
+    p_ext = sub.add_parser("extensions", help="spend by Extension (skills, agents and MCP servers; MCP cost "
+                                              "is an estimate): cost, share, invocations and average per invocation")
+    p_skills = sub.add_parser("skills", help="deprecated: use `extensions --kind skill`")
+    for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
+        p_cmd.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
+                           help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
+        p_cmd.add_argument("--top", type=_positive_int, metavar="N", help=f"only the N costliest {noun}")
+        p_cmd.add_argument("--json", action="store_true")
+    p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS",
+                       help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
     p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
     add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
@@ -834,6 +892,13 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 print(f"claude-cost: {e}", file=err)
                 return 2
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected)
+    if args.command == "extensions":
+        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind)
+    if args.command == "skills":
+        print("`claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. "
+              "It will be removed in the next major release.", file=err)
+        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",),
+                              legacy_skills=True)
     if args.command == "prices":
         return cmd_prices(config, now_fn(), out, err)
     if args.command == "spotlight":

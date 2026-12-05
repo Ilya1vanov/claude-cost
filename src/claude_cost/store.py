@@ -335,9 +335,67 @@ def _to_v3(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'web_searches'")
 
 
+def _to_v4(conn: sqlite3.Connection) -> None:
+    """Skill attribution (ADR-0010): the `attributionSkill` each Request was recorded with, kept
+    apart from `request_skills` (the union Unused listing reads). The next ingest re-reads every
+    transcript while its `skill_attribution` marker is absent (see `ingest.REBUILD_MARKERS`)."""
+    conn.execute("CREATE TABLE IF NOT EXISTS request_attribution "
+                 "(message_id TEXT PRIMARY KEY, skill TEXT NOT NULL)")
+    conn.execute("DELETE FROM meta WHERE key = 'skill_attribution'")
+
+
+def _to_v5(conn: sqlite3.Connection) -> None:
+    """Typed skill slash commands (Skill invocations, #162): one row per typed prompt carrying
+    `<command-name>`, `confirmed` once its `isMeta` skill-body record (same promptId) is seen, which
+    built-in commands never have. Skill tool calls are already in `tool_uses`. The next ingest
+    re-reads every transcript while its `skill_invocations` marker is absent."""
+    conn.execute("CREATE TABLE IF NOT EXISTS skill_commands (prompt_id TEXT PRIMARY KEY, "
+                 "stem TEXT NOT NULL, ts_epoch REAL NOT NULL, name TEXT NOT NULL, "
+                 "confirmed INTEGER NOT NULL DEFAULT 0)")
+    conn.execute("CREATE INDEX IF NOT EXISTS skill_commands_ts ON skill_commands (ts_epoch)")
+    conn.execute("DELETE FROM meta WHERE key = 'skill_invocations'")
+
+
+def _to_v6(conn: sqlite3.Connection) -> None:
+    """Skill invocation confirmation narrowed: built-in commands also write an `isMeta` record
+    (caveat, stdout) under the typed command's promptId, so earlier `confirmed` flags are void. The
+    next ingest re-reads every transcript while its `skill_confirmation` marker is absent."""
+    conn.execute("UPDATE skill_commands SET confirmed = 0")
+    conn.execute("DELETE FROM meta WHERE key = 'skill_confirmation'")
+
+
+def _to_v7(conn: sqlite3.Connection) -> None:
+    """Skill invocation confirmation by parent link: a promptId can span many later records (after a
+    typed `/compact`, later prompts and `isMeta` records share it), so a typed command is keyed by
+    its record uuid and confirmed by the `isMeta` skill body whose `parentUuid` is that uuid. The
+    next ingest re-reads every transcript while its `skill_body_link` marker is absent."""
+    conn.execute("DROP TABLE IF EXISTS skill_commands")
+    conn.execute("CREATE TABLE skill_commands (uuid TEXT PRIMARY KEY, "
+                 "stem TEXT NOT NULL, ts_epoch REAL NOT NULL, name TEXT NOT NULL, "
+                 "confirmed INTEGER NOT NULL DEFAULT 0)")
+    conn.execute("CREATE INDEX skill_commands_ts ON skill_commands (ts_epoch)")
+    conn.execute("DELETE FROM meta WHERE key = 'skill_body_link'")
+
+
+def _to_v8(conn: sqlite3.Connection) -> None:
+    """MCP result cost (ADR-0012, #177). `mcp_results`: the size in tokens of each MCP tool result,
+    keyed by the Stream (transcript stem and agent id, '' = main) that holds it; its server is the
+    `tool_uses` row of the same tool_use_id. `request_mcp`: per Request and server, the SHARE
+    (0..1) of the Request's input-side cost (input, cache writes, cache read) the server's carried
+    results account for, stored as a fraction rather than dollars so a re-price cannot stale it;
+    a Request's shares sum to at most 1. The next ingest re-reads every transcript while its
+    `mcp_results` marker is absent."""
+    conn.execute("CREATE TABLE IF NOT EXISTS mcp_results (stem TEXT NOT NULL, agent_id TEXT NOT NULL, "
+                 "tool_use_id TEXT NOT NULL, ts_epoch REAL NOT NULL, tokens INTEGER NOT NULL, "
+                 "PRIMARY KEY (stem, agent_id, tool_use_id))")
+    conn.execute("CREATE TABLE IF NOT EXISTS request_mcp (message_id TEXT NOT NULL, "
+                 "server TEXT NOT NULL, share REAL NOT NULL, PRIMARY KEY (message_id, server))")
+    conn.execute("DELETE FROM meta WHERE key = 'mcp_results'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8]
 LATEST_VERSION = len(MIGRATIONS)
 
 

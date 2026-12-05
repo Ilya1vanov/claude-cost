@@ -104,7 +104,7 @@ def test_breakdown_page_shows_the_per_root_split_of_a_shared_project(tmp_path, r
     copy_root.write_transcript("proj", "s2", [req("m2", "2026-10-30T02:00:00Z", output=2 * M)],
                                cwd="/work/shop")
     html = create_app(lambda: _service(tmp_path, "web", [root, copy_root]), lambda: NOW
-                      ).test_client().get("/breakdowns?group=project").get_data(as_text=True)
+                      ).test_client().get("/explore?group=project").get_data(as_text=True)
     assert html.count("shop</span>") == 1
     assert f"{root.path}: $20.00 (1 requests)" in html
     assert f"{copy_root.path}: $40.00 (1 requests)" in html

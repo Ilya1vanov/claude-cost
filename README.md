@@ -46,11 +46,15 @@ By hand: `uv tool uninstall claude-cost`. Your data is the claude-cost data fold
 
 ## Usage
 
+The dashboard's **Explore** page (`/explore`, CSV at `/explore.csv`) filters spend and splits it into a Breakdown by any dimension.
+
 ```
 claude-cost today      # today's spend
 claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week, drains, compact and
                                       # spotlight list/show/suggestions/search; with 2+ roots, a `Data roots:` line
                                       # on stderr names the roots counted (stdout is unchanged)
+claude-cost extensions [--kind skill,agent,mcp] [--period last7|week|month] [--top N] [--json]  # spend by skill, agent and MCP server (MCP cost is an estimate): cost, share, invocations, average per invocation
+claude-cost skills [same flags except --kind]  # deprecated alias for `extensions --kind skill`, removed in the next major release
 claude-cost serve      # dashboard on http://127.0.0.1:8765/; reuses an open Chrome tab (macOS), else opens one
 claude-cost serve --browser=none  # same, without opening a browser (or BROWSER=none)
 claude-cost --version  # installed version
@@ -89,6 +93,9 @@ claude-cost counts only what local Claude Code transcripts record, so it can com
 - **Static prices.** Prices come from a table in `pricing.py` and are not fetched or updated automatically. Each model has a single price with no history, so a price change also reprices past requests. A model missing from the table costs $0 and is listed under "Unpriced models". A price override in `config.toml` replaces the whole entry, including any long-context rate.
 - **Cache-write duration.** When a transcript records cache writes without splitting them into 5-minute and 1-hour writes, the unsplit part is priced at the 5-minute rate.
 - **Web searches.** A search whose result carries no count is treated as one search, and a search that errored costs nothing. Tokens the search backend may use are not counted. The $0.01 fee assumes Anthropic API billing; Bedrock has no server-side search.
+- **Agents started as a main session.** A main session started as an agent (`claude --agent <name>`) is not counted as that agent: only Subagents are, so its spend is not in the agent's row.
+- **MCP result cost is an estimate.** Claude Code records no attribution for MCP servers, so a server's cost is its tool results' share of each later request's input cost (input, cache writes and cache reads, never output), from the result's size at about 3.6 characters per token, until a compact or clear. A result a Subagent summarises still counts at its full size in the Subagent's own stream. Images in a result are sized as about one token, so an image-heavy server's cost is understated.
+- **Skills in older transcripts.** Transcripts from older Claude Code versions don't record which skill a request ran under, so those requests have no Skill ("(no skill)"), while their Skill calls still count as uses for the Unused listing finding.
 
 ## Developer conventions
 

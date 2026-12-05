@@ -1,4 +1,4 @@
-"""Seam: sorting and the 200-row cap on Sessions and Breakdowns (QueryService + /sessions, /breakdowns, CSVs)."""
+"""Seam: sorting and the 200-row cap on Sessions and Breakdowns (QueryService + /sessions, /explore, CSVs)."""
 import json
 import re
 from datetime import date, timedelta
@@ -124,10 +124,10 @@ def test_sort_round_trips_in_the_url_and_resets_on_drill():
 
 def test_pages_return_400_for_an_unknown_sort_key(client):
     assert client.get("/sessions?sort=bogus").status_code == 400
-    assert client.get("/breakdowns?sort=bogus").status_code == 400
+    assert client.get("/explore?sort=bogus").status_code == 400
     assert client.get("/sessions.csv?sort=bogus").status_code == 400
-    assert client.get("/breakdowns.csv?sort=bogus").status_code == 400
-    assert client.get("/breakdowns?group=project&sort=last_activity").status_code == 400
+    assert client.get("/explore.csv?sort=bogus").status_code == 400
+    assert client.get("/explore?group=project&sort=last_activity").status_code == 400
 
 
 def test_headers_link_to_sorts_and_the_active_one_shows_its_direction(client):
@@ -136,20 +136,20 @@ def test_headers_link_to_sorts_and_the_active_one_shows_its_direction(client):
     assert "sort=last_activity" in html and "sort=-cost" in html  # active flips; inactive numbers sort descending
     html = client.get("/sessions?sort=cost").get_data(as_text=True)
     assert 'aria-sort="ascending"' in html and "sort=-cost" in html
-    html = client.get("/breakdowns?group=project").get_data(as_text=True)
+    html = client.get("/explore?group=project").get_data(as_text=True)
     assert 'aria-sort="descending"' in html and "sort=cost" in html
 
 
 def test_sort_link_keeps_filters_and_group(client):
-    html = client.get("/breakdowns?group=model&project=proj-a").get_data(as_text=True)
-    links = [l for l in html.split('href="') if l.startswith("/breakdowns?") and "sort=" in l.split('"')[0]]
+    html = client.get("/explore?group=model&project=proj-a").get_data(as_text=True)
+    links = [l for l in html.split('href="') if l.startswith("/explore?") and "sort=" in l.split('"')[0]]
     assert links and all("group=model" in l and "project=proj-a" in l for l in links)
 
 
 def test_csv_follows_the_sort(client):
     lines = client.get("/sessions.csv?sort=cost").get_data(as_text=True).splitlines()
     assert [l.split(",")[0] for l in lines[1:]] == ["Cart", "Login work"]
-    lines = client.get("/breakdowns.csv?group=project&sort=value").get_data(as_text=True).splitlines()
+    lines = client.get("/explore.csv?group=project&sort=value").get_data(as_text=True).splitlines()
     assert [l.split(",")[0] for l in lines[1:]] == ["proj-a", "proj-b"]
 
 
@@ -167,7 +167,7 @@ def test_cap_shows_at_most_200_rows_with_the_total(root, configure, service_for)
     assert len(days.rows) == 201 and len(days.shown) == 200
 
     client = create_app(_build(root, configure), lambda: NOW).test_client()
-    for url in ("/sessions", "/breakdowns"):
+    for url in ("/sessions", "/explore"):
         html = client.get(url).get_data(as_text=True)
         assert "Showing 200 of 201, narrow with filters." in html
     assert client.get("/sessions").get_data(as_text=True).count('<a href="/session/') == 200
@@ -210,9 +210,9 @@ def test_clicking_the_active_column_toggles(client):
 
 
 def test_first_click_on_breakdown_columns_follows_the_same_rule(client):
-    links = " ".join(_sort_links(client.get("/breakdowns?group=project&sort=value").get_data(as_text=True)))
+    links = " ".join(_sort_links(client.get("/explore?group=project&sort=value").get_data(as_text=True)))
     assert "sort=-cost" in links and "sort=-requests" in links and "sort=-share" in links
-    links = " ".join(_sort_links(client.get("/breakdowns?group=project&sort=cost").get_data(as_text=True)))
+    links = " ".join(_sort_links(client.get("/explore?group=project&sort=cost").get_data(as_text=True)))
     assert "sort=value" in links and "sort=-value" not in links
 
 
@@ -221,5 +221,5 @@ def _chart_costs(html):
 
 
 def test_breakdowns_chart_is_costliest_first_whatever_the_table_sort(client):
-    html = client.get("/breakdowns?group=project&sort=cost").get_data(as_text=True)  # table: cheapest first
+    html = client.get("/explore?group=project&sort=cost").get_data(as_text=True)  # table: cheapest first
     assert _chart_costs(html) == [40.0, 10.0]

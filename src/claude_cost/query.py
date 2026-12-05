@@ -1,6 +1,7 @@
 """Query service: the one interface the web server and CLI use for every number."""
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import sqlite3
 import uuid
@@ -361,6 +362,7 @@ class SessionTimeline:
 STEM_TABLES = ("turns", "tool_uses", "listings", "listing_removals", "compactions", "subagent_compactions")
 CONCURRENCY_SLOT_SECONDS = 5 * 60  # the clock-aligned slot Concurrency is counted in
 PERIOD_MODES = ("last7", "week", "month")
+DEFAULT_PERIOD_MODE = PERIOD_MODES[0]
 CUSTOM_MODE = "custom"
 
 
@@ -420,6 +422,33 @@ class RankedSpend:
     subagent_cost: float = 0.0
     side_sessions: int = 0
     forks: int = 0
+
+
+@dataclass(frozen=True)
+class SkillSpend:
+    """One Skill's row of the top-skills query (the Dashboard card, `claude-cost skills`)."""
+    skill: str
+    cost: float
+    requests: int
+    share: float  # cost / the Period's total spend, requests without a Skill included
+    invocations: int
+    avg_per_invocation: float | None  # None when there were no invocations
+
+
+@dataclass(frozen=True)
+class ExtensionSpend:
+    """One Extension's row of the top-extensions query (the Dashboard card, Explore,
+    `claude-cost extensions`)."""
+    kind: str  # "skill" or "agent"
+    name: str
+    cost: float
+    requests: int
+    share: float  # cost / the Period's total spend
+    invocations: int
+    avg_per_invocation: float | None  # None when there were no invocations
+
+
+EXTENSION_KINDS = explore.EXTENSION_KINDS
 
 
 @dataclass(frozen=True)
@@ -1025,6 +1054,176 @@ class QueryService:
             "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? GROUP BY k ORDER BY cost DESC, k LIMIT ?",
             (lo, hi, n)).fetchall()
         return tuple(RankedSpend(r["k"], r["cost"], r["n"]) for r in rows)
+
+    def _raw_invocations(self, lo: float, hi: float) -> list[tuple[str, float, str, str | None]]:
+        """(skill name as written, start, session stem, agent id) of the invocations started in
+        [lo, hi): Skill tool calls (any stream; the agent id is None for a typed command) and
+        confirmed typed skill commands."""
+        return [(r[0], r[1], r[2], r[3]) for r in self._conn.execute(
+            "SELECT name, ts_epoch, stem, agent_id FROM tool_uses WHERE kind = 'skill' "
+            "AND ts_epoch >= ? AND ts_epoch < ? "
+            "UNION ALL SELECT name, ts_epoch, stem, NULL FROM skill_commands WHERE confirmed = 1 "
+            "AND ts_epoch >= ? AND ts_epoch < ?", (lo, hi, lo, hi))]
+
+    def _skill_name(self, name: str, qualified: dict[str, str]) -> str:
+        """A typed name without a plugin prefix takes the plugin-qualified name of the one
+        attributed skill with that suffix; it stays bare when it is attributed itself or when
+        several skills share the suffix."""
+        return name if ":" in name else qualified.get(name, name)
+
+    def _invocation_events(self, lo: float, hi: float) -> list[explore.SkillInvocation]:
+        """Skill invocations started in [lo, hi), without the Request each belongs to."""
+        qualified = self._qualified_skills()
+        return [explore.SkillInvocation(self._skill_name(name, qualified), "", ts)
+                for name, ts, _, _ in self._raw_invocations(lo, hi)]
+
+    def _qualified_skills(self) -> dict[str, str]:
+        """Bare suffix -> the plugin-qualified attributed skill, for suffixes that name exactly one
+        and are not an attributed skill themselves."""
+        skills = [r[0] for r in self._conn.execute("SELECT DISTINCT skill FROM request_attribution")]
+        by_suffix: dict[str, list[str]] = {}
+        for skill in skills:
+            if ":" in skill:
+                by_suffix.setdefault(skill.split(":", 1)[1], []).append(skill)
+        bare = set(skills)
+        return {suffix: found[0] for suffix, found in by_suffix.items()
+                if len(found) == 1 and suffix not in bare}
+
+    def _with_requests(self, lo: float, hi: float, kind: str = "skill") -> list[explore.SkillInvocation]:
+        """The invocations in [lo, hi), each with the id of the Request it belongs to (a tool call:
+        the latest of its stream at or before it; a typed command: the first of the session after
+        it), "" when there is none. A stream is every copy of the Requests in one transcript file,
+        keyed by file stem as the invocations are. `kind="mcp"` lists the MCP tool calls, named by
+        server."""
+        qualified = self._qualified_skills()
+        raw = self._raw_invocations(lo, hi) if kind == "skill" else [
+            tuple(r) for r in self._conn.execute(
+                "SELECT name, ts_epoch, stem, agent_id FROM tool_uses WHERE kind = 'mcp' "
+                "AND ts_epoch >= ? AND ts_epoch < ?", (lo, hi))]
+        stems = sorted({stem for _, _, stem, _ in raw})
+        streams: dict[tuple[str, str], tuple[list[float], list[str]]] = {}
+        for i in range(0, len(stems), 500):
+            chunk = stems[i:i + 500]
+            for r in self._conn.execute(
+                    "SELECT f.file_stem AS stem, COALESCE(s.agent_id, '') AS agent, c.ts_epoch, c.message_id "
+                    "FROM request_copies c JOIN ingest_files f ON f.path = c.path "
+                    "LEFT JOIN request_surface s ON s.message_id = c.message_id "
+                    f"WHERE f.file_stem IN ({','.join('?' * len(chunk))}) "
+                    "ORDER BY c.ts_epoch, c.message_id", chunk):
+                times, ids = streams.setdefault((r["stem"], r["agent"]), ([], []))
+                times.append(r["ts_epoch"])
+                ids.append(r["message_id"])
+        events = []
+        for name, ts, stem, agent in raw:
+            mid = ""
+            times, ids = streams.get((stem, agent or ""), ([], []))
+            if agent is None:  # a typed command: the request it starts
+                i = bisect.bisect_left(times, ts)
+            else:  # a Skill tool call: the request that made it
+                i = bisect.bisect_right(times, ts) - 1
+            if 0 <= i < len(ids):
+                mid = ids[i]
+            events.append(explore.SkillInvocation(
+                self._skill_name(name, qualified) if kind == "skill" else name, mid, ts))
+        return events
+
+    def skill_invocations(self, p: Period) -> dict[str, int]:
+        """Skill invocations started in the Period, by skill."""
+        counts: dict[str, int] = {}
+        for inv in self._invocation_events(*self._bounds(p)):
+            counts[inv.skill] = counts.get(inv.skill, 0) + 1
+        return counts
+
+    def top_skills(self, p: Period, limit: int | None = None) -> tuple[SkillSpend, ...]:
+        """Skills ranked by the cost of the Requests attributed to them in the Period, costliest
+        first; "(no skill)" is left out. A skill invoked in the Period without attributed cost
+        (a Subagent's) ranks last with none. `limit` keeps the first N."""
+        lo, hi = self._bounds(p)
+        total = self._conn.execute(
+            f"SELECT COALESCE(SUM({COST_SQL}), 0) FROM requests r "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ?", (lo, hi)).fetchone()[0]
+        rows = self._conn.execute(
+            f"SELECT a.skill AS skill, SUM({COST_SQL}) AS cost, COUNT(*) AS n FROM requests r "
+            "JOIN request_attribution a ON a.message_id = r.message_id "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? GROUP BY a.skill "
+            "ORDER BY cost DESC, a.skill", (lo, hi)).fetchall()
+        runs = self.skill_invocations(p)
+        spend = [(r["skill"], r["cost"], r["n"]) for r in rows]
+        spend += [(s, 0.0, 0) for s in sorted(runs.keys() - {r["skill"] for r in rows})]
+        return tuple(SkillSpend(s, c, n, c / total if total else 0.0, runs.get(s, 0),
+                                explore.avg_per_invocation(c, runs.get(s, 0)))
+                     for s, c, n in spend[:limit])
+
+    def _top_agents(self, p: Period) -> list[tuple[str, float, int, int]]:
+        """(Subagent type, cost, requests, runs) of the named, plugin and built-in Subagent types
+        with requests in the Period, costliest first. A run is one Subagent transcript, counted in
+        the Period of its first request; `fork` and unknown types are left out."""
+        lo, hi = self._bounds(p)
+        types = explore.AGENT_TYPES_SQL
+        rows = self._conn.execute(
+            f"SELECT t.agent_type AS agent, SUM({COST_SQL}) AS cost, COUNT(*) AS n "
+            "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+            f"JOIN ({types}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? GROUP BY t.agent_type", (lo, hi)).fetchall()
+        runs = {r["agent"]: r["n"] for r in self._conn.execute(
+            "SELECT agent_type AS agent, COUNT(*) AS n FROM ("
+            "SELECT t.agent_type AS agent_type, MIN(r.ts_epoch) AS first_ts "
+            "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+            f"JOIN ({types}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
+            "GROUP BY t.stem, t.agent_id, t.agent_type) "
+            "WHERE first_ts >= ? AND first_ts < ? GROUP BY agent_type", (lo, hi))}
+        names = {r["agent"] for r in rows} | runs.keys()
+        spend = {r["agent"]: (r["cost"], r["n"]) for r in rows}
+        return [(a, *spend.get(a, (0.0, 0)), runs.get(a, 0)) for a in names]
+
+    def _top_mcp(self, p: Period) -> list[tuple[str, float, int, int]]:
+        """(server, MCP result cost, requests, tool calls) of the MCP servers with carried results
+        or tool calls in the Period. Cost is each stored share of a Request's input-side cost."""
+        lo, hi = self._bounds(p)
+        spend = {r["server"]: (r["cost"], r["n"]) for r in self._conn.execute(
+            "SELECT m.server AS server, SUM(m.share * (r.cost_input + r.cost_cache_write_5m "
+            "+ r.cost_cache_write_1h + r.cost_cache_read)) AS cost, COUNT(*) AS n "
+            "FROM request_mcp m JOIN requests r ON r.message_id = m.message_id "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? GROUP BY m.server", (lo, hi))}
+        calls = {r["name"]: r["n"] for r in self._conn.execute(
+            "SELECT name, COUNT(*) AS n FROM tool_uses WHERE kind = 'mcp' "
+            "AND ts_epoch >= ? AND ts_epoch < ? GROUP BY name", (lo, hi))}
+        return [(s, *spend.get(s, (0.0, 0)), calls.get(s, 0)) for s in spend.keys() | calls.keys()]
+
+    def _agent_run_events(self, lo: float, hi: float) -> list[explore.SkillInvocation]:
+        """One `agent:<type>` invocation per Subagent run whose first request is in [lo, hi), carrying
+        that first request (Explore's `kind:name` value)."""
+        first: dict[tuple[str, str], tuple[str, float, str]] = {}
+        for r in self._conn.execute(
+                "SELECT t.stem, t.agent_id, t.agent_type, r.ts_epoch, r.message_id "
+                "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+                f"JOIN ({explore.AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
+                "ORDER BY r.ts_epoch, r.message_id"):
+            first.setdefault((r["stem"], r["agent_id"]), (r["agent_type"], r["ts_epoch"], r["message_id"]))
+        return [explore.SkillInvocation(f"agent:{agent}", mid, ts)
+                for agent, ts, mid in first.values() if lo <= ts < hi]
+
+    def top_extensions(self, p: Period, kinds: tuple[str, ...] = EXTENSION_KINDS,
+                       limit: int | None = None) -> tuple[ExtensionSpend, ...]:
+        """The Extensions of `kinds` ranked by cost in the Period, costliest first; "(none)" is left
+        out and an Extension invoked without cost ranks last. A skill's row is its `top_skills`
+        row; an agent's cost is its Subagents' requests and its invocations are their runs.
+        `limit` keeps the first N."""
+        total = self._conn.execute(
+            f"SELECT COALESCE(SUM({COST_SQL}), 0) FROM requests r "
+            "WHERE r.ts_epoch >= ? AND r.ts_epoch < ?", tuple(self._bounds(p))).fetchone()[0]
+        found = []
+        if "skill" in kinds:
+            found += [("skill", s.skill, s.cost, s.requests, s.invocations)
+                      for s in self.top_skills(p)]
+        if "agent" in kinds:
+            found += [("agent", a, c, n, runs) for a, c, n, runs in self._top_agents(p)]
+        if "mcp" in kinds:
+            found += [("mcp", s, c, n, runs) for s, c, n, runs in self._top_mcp(p)]
+        found.sort(key=lambda e: (e[3] == 0, -e[2], e[0], e[1]))
+        return tuple(ExtensionSpend(k, name, c, n, c / total if total else 0.0, runs,
+                                    explore.avg_per_invocation(c, runs))
+                     for k, name, c, n, runs in found[:limit])
 
     def _top_sessions(self, p: Period, n: int) -> tuple[RankedSpend, ...]:
         """Top sessions with label, Subagent count/cost and Side session/Fork counts.
@@ -1916,10 +2115,28 @@ class QueryService:
         ranked.sort(key=lambda r: r[:4])
         return [r[4] for r in ranked[:self.SEARCH_LIMIT]]
 
-    # Sessions and Breakdowns: the dimension registry and slicing live in explore.py
+    # Explore: the dimension registry and slicing live in explore.py
     def explore(self, spec: explore.ExploreSpec) -> explore.ExploreResult:
         """Cost and requests per value of `spec.group`, over the requests the filters keep."""
-        return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels())
+        events = None
+        if spec.group in ("skill", "extension"):
+            days = spec.date_range()
+            lo, hi = ((day_start(days[0], self._tz), day_end(days[1], self._tz)) if days
+                      else (0.0, float("inf")))
+            if spec.group == "skill":
+                events = self._with_requests(lo, hi)
+            else:  # Extension values are `kind:name`; MCP tool calls join in with the MCP kind
+                events = []
+                if "skill" in spec.kinds:
+                    events += [explore.SkillInvocation(f"skill:{e.skill}", e.message_id, e.ts_epoch)
+                               for e in self._with_requests(lo, hi)]
+                if "agent" in spec.kinds:
+                    events += self._agent_run_events(lo, hi)
+                if "mcp" in spec.kinds:
+                    events += [explore.SkillInvocation(f"mcp:{e.skill}", e.message_id, e.ts_epoch)
+                               for e in self._with_requests(lo, hi, "mcp")]
+        return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels(),
+                           invocations=events)
 
     def sessions(self, spec: explore.ExploreSpec) -> explore.SessionsResult:
         """One row per logical Session over the requests the filters keep (the group-by is ignored)."""
