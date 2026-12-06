@@ -359,7 +359,8 @@ class SessionTimeline:
 
 
 # stem-keyed tables a root selection narrows to the selected roots' transcripts, like `requests`
-STEM_TABLES = ("turns", "tool_uses", "listings", "listing_removals", "compactions", "subagent_compactions")
+STEM_TABLES = ("turns", "tool_uses", "listings", "listing_removals", "compactions", "subagent_compactions",
+               "skill_commands")
 CONCURRENCY_SLOT_SECONDS = 5 * 60  # the clock-aligned slot Concurrency is counted in
 PERIOD_MODES = ("last7", "week", "month")
 DEFAULT_PERIOD_MODE = PERIOD_MODES[0]
@@ -1079,8 +1080,10 @@ class QueryService:
 
     def _qualified_skills(self) -> dict[str, str]:
         """Bare suffix -> the plugin-qualified attributed skill, for suffixes that name exactly one
-        and are not an attributed skill themselves."""
-        skills = [r[0] for r in self._conn.execute("SELECT DISTINCT skill FROM request_attribution")]
+        and are not an attributed skill themselves. Only the root selection's Requests count."""
+        skills = [r[0] for r in self._conn.execute(
+            "SELECT DISTINCT a.skill FROM request_attribution a "
+            "JOIN requests r ON r.message_id = a.message_id")]
         by_suffix: dict[str, list[str]] = {}
         for skill in skills:
             if ":" in skill:

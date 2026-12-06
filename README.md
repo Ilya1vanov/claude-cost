@@ -50,8 +50,8 @@ The dashboard's **Explore** page (`/explore`, CSV at `/explore.csv`) filters spe
 
 ```
 claude-cost today      # today's spend
-claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week, drains, compact and
-                                      # spotlight list/show/suggestions/search; with 2+ roots, a `Data roots:` line
+claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week, drains, compact,
+                                      # extensions, skills and spotlight list/show/suggestions/search; with 2+ roots, a `Data roots:` line
                                       # on stderr names the roots counted (stdout is unchanged)
 claude-cost extensions [--kind skill,agent,mcp] [--period last7|week|month] [--top N] [--json]  # spend by skill, agent and MCP server (MCP cost is an estimate): cost, share, invocations, average per invocation
 claude-cost skills [same flags except --kind]  # deprecated alias for `extensions --kind skill`, removed in the next major release
