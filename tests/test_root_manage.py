@@ -233,7 +233,8 @@ def test_duplicate_root_names_are_refused_when_the_setting_is_written():
         config_mod.SETTINGS["data_roots"].coerce(entries)
 
 
-STEM_TABLES = ("turns", "tool_uses", "listings", "compactions", "session_meta", "session_links")
+STEM_TABLES = ("turns", "tool_uses", "listings", "compactions", "session_meta", "session_links",
+               "skill_commands")
 
 
 def stem_rows(env, stem):
@@ -248,7 +249,8 @@ def stem_rows(env, stem):
 
 
 def test_remove_deletes_the_stem_keyed_rows_of_the_root_and_a_re_add_restores_them(tmp_path, configure):
-    from helpers import compact_line, prompt_line, skill_listing_line, tool_use_line
+    from helpers import (compact_line, prompt_line, skill_body_line, skill_listing_line, slash_command_line,
+                         tool_use_line)
     a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
     a.write_transcript("p", "aaaa1111", [req("m1", "2026-10-29T01:00:00Z", output=M)])
     b.write_transcript("p", "bbbb2222", [req("m2", "2026-10-29T02:00:00Z", output=M)],
@@ -256,7 +258,9 @@ def test_remove_deletes_the_stem_keyed_rows_of_the_root_and_a_re_add_restores_th
                            prompt_line("u1", "2026-10-29T01:59:00Z"),
                            compact_line("c1", "2026-10-29T02:30:00Z", 100, 10),
                            skill_listing_line("2026-10-29T01:58:00Z", {"s": "d"}),
-                           tool_use_line("2026-10-29T02:01:00Z", "tu1", "Skill", {"skill": "s"})])
+                           tool_use_line("2026-10-29T02:01:00Z", "tu1", "Skill", {"skill": "s"}),
+                           slash_command_line("k1", "2026-10-29T01:57:00Z", "/s"),
+                           skill_body_line("kb1", "2026-10-29T01:57:00Z", "k1")])
     env = configure(a)
     ok(["ingest"], env)
     ok(["root", "add", str(b.path)], env)

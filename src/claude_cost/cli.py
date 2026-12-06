@@ -899,9 +899,9 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind, selected)
     if args.command == "skills":
-        selected = select_roots(config.roots, args.root, config_mod.home(env))
         print("`claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. "
               "It will be removed in the next major release.", file=err)
+        selected = select_roots(config.roots, args.root, config_mod.home(env))
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",),
                               selected, legacy_skills=True)
     if args.command == "prices":
