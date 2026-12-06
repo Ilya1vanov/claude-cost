@@ -8,6 +8,15 @@ about what you will notice as a user. Skip internal details. The release step ad
 the version it tags; the release check fails when the tag has no entry.
 -->
 
+## v0.6.0 - 2026-12-06
+
+Several Data roots, named, with a selection.
+
+- Name your Data roots and manage them from the dashboard header (+ Add Data root..., Rename, Remove) or the CLI: `claude-cost root list`, `root add <path>`, `root rename`, `root remove`, and `ingest --root`. Removing a root also deletes its requests from the store; Spotlights stay.
+- A multi-select in the header picks which roots the dashboard counts. Findings, Spotlights and learned baselines follow it. On the CLI, `--root` does the same for `today`, `week`, `drains`, `compact` and `spotlight`; with two or more roots, a `Data roots:` line on stderr names the roots counted.
+- A request that appears under several roots counts once.
+- Explore no longer has a separate Skill grouping or filter: use Extension with only the Skills toggle on. Old links open that view, and requests outside any skill show as "(none)".
+
 ## v0.5.0 - 2026-12-06
 
 See skills, agents and MCP servers side by side.
