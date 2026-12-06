@@ -25,7 +25,7 @@ from .roots import DataRootInfo, RootError, match_root, resolve_roots
 _PATH_TABLES = (*ingest_mod._PATH_TABLES, "ingest_files", "subagent_files", "copy_surface")
 # tables keyed by a transcript stem
 _STEM_TABLES = ("turns", "tool_uses", "listings", "listing_removals", "compactions",
-                "subagent_compactions", "session_meta", "session_links")
+                "subagent_compactions", "session_meta", "session_links", "skill_commands")
 # tables keyed by the message id of a Request
 _REQUEST_TABLES = ("request_cache", "request_stream", "request_attrs", "request_dims", "request_tools",
                    "request_skills", "request_surface")

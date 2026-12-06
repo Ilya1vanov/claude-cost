@@ -199,9 +199,11 @@ def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRoo
 
 
 def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: int | None,
-                   as_json: bool, kinds: tuple[str, ...], legacy_skills: bool = False) -> int:
+                   as_json: bool, kinds: tuple[str, ...], selected: Sequence[DataRootInfo],
+                   legacy_skills: bool = False) -> int:
     """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
-    svc = _service(config, now, err)
+    svc = _service(config, now, err, selected)
+    _print_roots_line(config, selected, err)
     current, _, _ = resolve_periods(period, svc.today(now))
     rows = svc.top_extensions(current, kinds, top)
     if as_json:
@@ -762,6 +764,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                            help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
         p_cmd.add_argument("--top", type=_positive_int, metavar="N", help=f"only the N costliest {noun}")
         p_cmd.add_argument("--json", action="store_true")
+        add_root(p_cmd)
     p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS",
                        help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
     sub.add_parser("prices", help="list the price table in effect and unpriced models")
@@ -893,12 +896,14 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 return 2
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected)
     if args.command == "extensions":
-        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind)
+        selected = select_roots(config.roots, args.root, config_mod.home(env))
+        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind, selected)
     if args.command == "skills":
         print("`claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. "
               "It will be removed in the next major release.", file=err)
+        selected = select_roots(config.roots, args.root, config_mod.home(env))
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",),
-                              legacy_skills=True)
+                              selected, legacy_skills=True)
     if args.command == "prices":
         return cmd_prices(config, now_fn(), out, err)
     if args.command == "spotlight":
