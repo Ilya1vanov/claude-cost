@@ -14,6 +14,10 @@ Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 
 Glossary and ADR edits are changes too: write them in your worktree under `.claude/worktrees/`, creating one before the first write if the session (e.g. `/grill-with-docs`) started without it.
 
+### CLI design
+
+The `claude-cost` CLI surface is public API: subcommands, flags, positional arguments, `--help`, error messages, exit codes, and what goes to stdout vs stderr. Before changing or reviewing any of it, load `unix-cli` and `cli-for-agents` and apply both.
+
 ## Git workflow
 
 `develop` is the default branch: branch from it and land on it. `main` moves only by release (tagged `vX.Y.Z`, fast-forwarded from `develop`); never land day-to-day work on `main`. See `docs/agents/git.md` and ADR-0007.

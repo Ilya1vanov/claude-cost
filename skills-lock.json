@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "cli-for-agents": {
+      "commit": "cf93c57cac89d6fc3e4194686000411567f5caf3",
+      "computedHash": "15ca80c90928204102775ae51d997407a0fdac834b8cccf985108ec6bba6a10c",
+      "skillPath": "skills/.experimental/cli-for-agents/SKILL.md",
+      "source": "pproenca/dot-skills",
+      "sourceType": "github"
+    },
+    "unix-cli": {
+      "commit": "cf93c57cac89d6fc3e4194686000411567f5caf3",
+      "computedHash": "220e1cdcb8f12240645b87734a075c43ef347287a9e41916ad0f33c18a3f05be",
+      "skillPath": "skills/.experimental/unix-cli/SKILL.md",
+      "source": "pproenca/dot-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

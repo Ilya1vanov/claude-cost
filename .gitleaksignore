@@ -1,0 +1,3 @@
+# Made-up example keys in vendored skill docs.
+.claude/skills/cli-for-agents/references/input-stdin-for-secrets.md:generic-api-key:10
+.claude/skills/unix-cli/references/config-never-store-secrets.md:generic-api-key:21
