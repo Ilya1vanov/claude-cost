@@ -282,8 +282,8 @@ def test_a_failed_store_delete_leaves_the_config_unchanged(two, monkeypatch):
     def boom(*args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(root_ops, "delete_root_data", boom)
-    with pytest.raises(sqlite3.OperationalError):
-        run(["root", "remove", "b"], env)
+    code, _, err = run(["root", "remove", "b"], env)
+    assert code == 1 and "database is locked" in " ".join(err)
     assert names(env) == ["a", "b"]
 
 

@@ -37,5 +37,11 @@ def parse_since(text: str, today_: date) -> date:
     Raises ValueError when it is neither."""
     text = text.strip()
     if text.endswith("d"):
-        return today_ - timedelta(days=int(text[:-1]))
+        days = int(text[:-1])
+        if days < 0:
+            raise ValueError("days back cannot be negative")
+        try:
+            return today_ - timedelta(days=days)
+        except OverflowError:
+            raise ValueError("days back out of range") from None
     return date.fromisoformat(text)

@@ -712,7 +712,7 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
     return 0
 
 
-def cmd_config(args, path, env: Mapping[str, str], out, run_editor: Callable[[list[str]], object]) -> int:
+def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callable[[list[str]], object]) -> int:
     """`config` shows every setting; get/set/path/edit work on the file. Works even if the file is broken."""
     config_mod.ensure_config_file(path, env)
     action = args.config_action
@@ -725,7 +725,12 @@ def cmd_config(args, path, env: Mapping[str, str], out, run_editor: Callable[[li
     elif action == "set":
         print(f"{args.key} = {config_mod.set_value(path, args.key, args.value)}", file=out)
     elif action == "edit":
-        run_editor([*shlex.split(env.get("EDITOR") or "vi"), str(path)])
+        try:
+            result = run_editor([*shlex.split(env.get("EDITOR") or "vi"), str(path)])  # split can raise ValueError
+        except (OSError, ValueError) as e:  # missing editor; unbalanced quotes in $EDITOR
+            print(f"claude-cost: cannot run the editor: {e}", file=err)
+            return 1
+        return getattr(result, "returncode", 0) or 0
     else:
         for v in config_mod.describe_settings(path, env):
             print(f"{v.name} = {v.value}  (default: {v.default}, source: {v.source})", file=out)
@@ -857,12 +862,17 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
     try:
         if args.command == "config":
-            return cmd_config(args, config_mod.config_path_for(env), env, out, run_editor)
+            return cmd_config(args, config_mod.config_path_for(env), env, out, err, run_editor)
         config_mod.ensure_config_file(config_mod.config_path_for(env), env)
         config = load_config(env)
     except ConfigError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
+    except BrokenPipeError:
+        raise
+    except OSError as e:  # unwritable config directory, unreadable config file
+        print(f"claude-cost: {e}", file=err)
+        return 1
     now_fn = (lambda: now) if now else (lambda: _now(config))
     update_available = _update_checker(config, now_fn, releases)
     try:
@@ -870,6 +880,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                          probe_server, update_available, releases, installer, dashboard, ask)
     except store.StoreError as e:
         return _store_failure(e, config.store_path, err)
+    except BrokenPipeError:
+        raise
+    except (OSError, sqlite3.Error) as e:  # unreadable or unwritable store, corrupt database
+        print(f"claude-cost: {e}", file=err)
+        return 1
     except RootError as e:  # an unknown root reference exits 2; any other refusal 1
         print(f"claude-cost: {e}", file=err)
         return 2 if isinstance(e, UnknownRootError) else 1
@@ -940,4 +955,15 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
 
 
 def main_entry() -> None:
-    sys.exit(main())
+    try:
+        code = main()
+        sys.stdout.flush()  # a small output is only written here, so a closed pipe surfaces here
+    except KeyboardInterrupt:
+        code = 130
+    except BrokenPipeError:  # reader closed early (`| head`): quiet, and keep the exit-time flush quiet too
+        code = 141
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):  # stdout has no file descriptor (captured)
+            pass
+    sys.exit(code)
