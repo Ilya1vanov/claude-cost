@@ -178,6 +178,11 @@ def _money(x: float) -> str:
     return f"{'+' if x >= 0 else '-'}${abs(x):.2f}"
 
 
+def _cost(x: float) -> str:
+    """A total, as opposed to `_money`'s signed change."""
+    return f"${x:.2f}"
+
+
 def format_week(c: PeriodComparison) -> str:
     partial = f" (partial: {c.elapsed_days} of {c.period_days} days)" if c.partial else ""
     pct = "n/a" if c.delta_pct is None else f"{c.delta_pct:+.1f}%"
@@ -274,7 +279,7 @@ def _print_spotlight_list(summaries, as_json: bool, out) -> None:
         includes = f"  includes {s.includes}" if s.includes else ""
         key = f"  key {s.key}" if s.key and s.key != s.name else ""
         lock = "  locked" if s.locked else ""
-        print(f"{s.id}  {s.name}{key}  {s.kind}{lock}  {_money(s.total)}  {s.sessions} sessions{includes}", file=out)
+        print(f"{s.id}  {s.name}{key}  {s.kind}{lock}  {_cost(s.total)}  {s.sessions} sessions{includes}", file=out)
 
 
 def _print_spotlight_detail(detail, as_json: bool, out) -> None:
@@ -294,16 +299,16 @@ def _print_spotlight_detail(detail, as_json: bool, out) -> None:
     summary = detail.summary
     key = f"  key {summary.key}" if summary.key and summary.key != summary.name else ""
     lock = "  locked" if summary.locked else ""
-    print(f"{summary.id}  {summary.name}{key}  {summary.kind}{lock}  {_money(summary.total)}  "
+    print(f"{summary.id}  {summary.name}{key}  {summary.kind}{lock}  {_cost(summary.total)}  "
           f"{summary.sessions} sessions, {summary.requests} requests", file=out)
     for inc in detail.included:
-        print(f"  includes {inc.name}  {_money(inc.cost)}  {inc.sessions} sessions", file=out)
+        print(f"  includes {inc.name}  {_cost(inc.cost)}  {inc.sessions} sessions", file=out)
     for m in detail.sessions:
-        print(f"  {m.session_id}  {_money(m.cost)}  {m.label}  [{m.joined_as}]", file=out)
+        print(f"  {m.session_id}  {_cost(m.cost)}  {m.label}  [{m.joined_as}]", file=out)
     for x in detail.suggested:
-        print(f"  suggested {x.session_id}  {_money(x.cost)}  {x.label}  {x.field}: {x.snippet}", file=out)
+        print(f"  suggested {x.session_id}  {_cost(x.cost)}  {x.label}  {x.field}: {x.snippet}", file=out)
     for d in detail.dismissed:
-        print(f"  dismissed {d.session_id}  {_money(d.cost)}  {d.label}", file=out)
+        print(f"  dismissed {d.session_id}  {_cost(d.cost)}  {d.label}", file=out)
 
 
 def _print_suggestions(groups, as_json: bool, out) -> None:
@@ -317,7 +322,7 @@ def _print_suggestions(groups, as_json: bool, out) -> None:
         target = g.spotlight_id or "no Auto-spotlight yet"
         print(f"{g.key}  ({target})", file=out)
         for x in g.suggested:
-            print(f"  {x.session_id}  {_money(x.cost)}  {x.label}  {x.field}: {x.snippet}", file=out)
+            print(f"  {x.session_id}  {_cost(x.cost)}  {x.label}  {x.field}: {x.snippet}", file=out)
 
 
 def _print_session_search(found, as_json: bool, out) -> None:
@@ -327,7 +332,7 @@ def _print_session_search(found, as_json: bool, out) -> None:
         return
     for c in found:
         kind = f"  [{c.kind}]" if c.kind else ""
-        print(f"{c.session_id}  {_money(c.cost)}  {c.label}{kind}", file=out)
+        print(f"{c.session_id}  {_cost(c.cost)}  {c.label}{kind}", file=out)
 
 
 def cmd_spotlight(args, config: Config, now: datetime, out, err,
@@ -375,17 +380,21 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
     elif action == "add":
         svc.add_sessions(args.name, args.session, create=False)
     elif action == "remove":
-        for session_id in args.session:
-            svc.remove_session(args.name, session_id)
+        with svc.atomic():
+            for session_id in args.session:
+                svc.remove_session(args.name, session_id)
     elif action == "restore":
-        for session_id in args.session:
-            svc.restore_session(args.name, session_id)
+        with svc.atomic():
+            for session_id in args.session:
+                svc.restore_session(args.name, session_id)
     elif action == "include":
-        for other in args.other:
-            svc.include_spotlight(args.name, other)
+        with svc.atomic():
+            for other in args.other:
+                svc.include_spotlight(args.name, other)
     elif action == "exclude":
-        for other in args.other:
-            svc.exclude_spotlight(args.name, other)
+        with svc.atomic():
+            for other in args.other:
+                svc.exclude_spotlight(args.name, other)
     return 0
 
 

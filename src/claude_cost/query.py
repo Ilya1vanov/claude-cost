@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bisect
+import contextlib
 import dataclasses
 import sqlite3
 import uuid
@@ -621,6 +622,7 @@ class QueryService:
         Breakdowns, Comparison, findings, baselines) reads the selection and none can leave it out. The view lives as long as the connection.
         """
         self._conn = conn
+        self._batch = False
         self._scoped = roots is not None
         self._roots = None if roots is None else tuple(sorted(str(r) for r in roots))
         if roots is not None:
@@ -1930,19 +1932,41 @@ class QueryService:
         with self._conn:
             store.set_auto_state(self._conn, defn.key, locked=False)
 
+    @contextlib.contextmanager
+    def _tx(self):
+        """One write transaction; inside `atomic()` it joins the batch instead of committing."""
+        if self._batch:
+            yield
+        else:
+            with self._conn:
+                yield
+
+    @contextlib.contextmanager
+    def atomic(self):
+        """Run several operations as one: if any raises, none of them is kept."""
+        if self._batch:
+            yield
+            return
+        self._batch = True
+        try:
+            with self._conn:
+                yield
+        finally:
+            self._batch = False
+
     def include_spotlight(self, ref: str, other: str) -> None:
         """Make Spotlight `ref` include Spotlight `other` (see the nesting rules in _check_include)."""
         defs = self._definitions()
         other_def = self._need(other, defs)
         sp = self._need(ref, defs)
         self._check_include(sp.id, other_def.id, defs)
-        with self._conn:
+        with self._tx():
             self._conn.execute("INSERT OR IGNORE INTO spotlight_includes VALUES (?, ?)", (sp.id, other_def.id))
 
     def exclude_spotlight(self, ref: str, other: str) -> None:
         defs = self._definitions()
         sp, other_def = self._need(ref, defs), self._need(other, defs)
-        with self._conn:
+        with self._tx():
             self._conn.execute("DELETE FROM spotlight_includes WHERE spotlight = ? AND included = ?",
                                (sp.id, other_def.id))
 
@@ -2017,12 +2041,12 @@ class QueryService:
         if defn is None and (key := self._carried_key(ref)) is not None:  # a suggestion for a key with no Auto-spotlight
             if key not in self.session_keys().get(sid, ()):
                 raise spotlights.SpotlightError(f"Session {session_id!r} does not carry {key}")
-            with self._conn:
+            with self._tx():
                 self._conn.execute("INSERT OR IGNORE INTO spotlight_dismissed VALUES (?, ?)", (key, sid))
             return
         defn = self._need(ref)
         carries = defn.kind == "auto" and defn.key in self.session_keys().get(sid, ())
-        with self._conn:
+        with self._tx():
             self._conn.execute("DELETE FROM spotlight_pins WHERE spotlight = ? AND session_id IN (?, ?)",
                                (defn.id, session_id, sid))
             if carries:
@@ -2065,7 +2089,7 @@ class QueryService:
         sid = self.graph.session_of(session_id)
         if sid not in defn.dismissed:
             raise spotlights.SpotlightError(f"Session {session_id!r} is not dismissed from {defn.name!r}")
-        with self._conn:
+        with self._tx():
             self._conn.execute("DELETE FROM spotlight_dismissed WHERE key = ? AND session_id = ?",
                                (defn.key, sid))
 

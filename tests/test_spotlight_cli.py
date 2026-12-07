@@ -174,3 +174,22 @@ def test_remove_dismisses_a_key_match_and_restore_brings_it_back(cenv):
     assert [m["id"] for m in data["members"]] == ["aaaa1111"] and data["dismissed"] == []
     fails(["restore", "PROJ-1", "aaaa1111"], cenv, "not dismissed")
     fails(["restore", "Nope", "aaaa1111"], cenv, "Nope")
+
+
+def test_totals_print_without_a_sign(cenv):
+    ok(["create", "S", "--session", "cccc3333"], cenv)
+    for argv in (["list"], ["show", "S"], ["search", "ticket"], ["suggestions"]):
+        assert "+$" not in ok(argv, cenv)
+    assert "  $20.00  " in ok(["list"], cenv)
+
+
+def test_a_failed_multi_argument_command_changes_nothing(cenv):
+    ok(["create", "S", "--session", "aaaa1111", "--session", "bbbb2222"], cenv)
+    ok(["include", "S", "PROJ-1"], cenv)
+    ok(["remove", "PROJ-1", "aaaa1111"], cenv)  # dismissed
+    before = {n: show(cenv, n) for n in ("S", "PROJ-1", "PROJ-2")}
+
+    fails(["include", "S", "PROJ-2", "nosuch"], cenv, "nosuch")
+    fails(["exclude", "S", "PROJ-1", "nosuch"], cenv, "nosuch")
+    fails(["restore", "PROJ-1", "aaaa1111", "ghost"], cenv, "ghost")
+    assert {n: show(cenv, n) for n in before} == before
