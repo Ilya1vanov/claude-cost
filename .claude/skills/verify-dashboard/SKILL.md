@@ -13,7 +13,7 @@ cp ~/.local/share/claude-cost/store.sqlite $S/data/ 2>/dev/null   # seed from th
 CLAUDE_COST_CONFIG_DIR=$S/cfg CLAUDE_COST_DATA_DIR=$S/data uv run claude-cost serve --browser=none   # run in background
 ```
 
-- The first page load ingests whatever the store lacks before it answers: 1-2 s on a seeded store, ~2-3 minutes on an empty one. Wait with `curl -m 120 http://127.0.0.1:8799/` and repeat it until it answers, rather than one long wait.
+- The first page load ingests whatever the store lacks before it answers: 1-2 s on a seeded store, ~2-3 minutes on an empty one. On a fresh worktree `uv` installs dependencies first, so the port refuses connections for a few seconds. Wait with `curl -s -o /dev/null --retry 30 --retry-connrefused --retry-delay 2 -m 120 http://127.0.0.1:8799/` and repeat it until it answers, rather than one long wait.
 - To compare with `main`, serve the main checkout on another port (8798) with a copy of the same store in a second data dir.
 - A custom Period (`/?period=custom&start=YYYY-MM-DD&end=YYYY-MM-DD`) before the earliest request gives the empty case; one starting on the earliest day gives an empty baseline.
 - The sticky nav covers a card scrolled to the top, so scroll up a little before taking a screenshot.
