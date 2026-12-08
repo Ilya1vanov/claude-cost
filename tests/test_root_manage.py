@@ -15,9 +15,9 @@ from helpers import DataRoot, req
 M = 1_000_000  # $20 on opus-5-5
 
 
-def run(argv, env):
+def run(argv, env, **kw):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = cli.main(argv, env=env, now=NOW, out=out, err=err, **kw)
     return code, out.getvalue(), [l for l in err.getvalue().splitlines() if not l.startswith("warning:")]
 
 
@@ -151,7 +151,7 @@ def test_remove_drops_the_root_and_its_requests_but_keeps_spotlight_picks(two):
     ok(["root", "add", str(b.path)], env)
     ok(["spotlight", "create", "S", "--session", "aaaa1111", "--session", "bbbb2222"], env)
     assert spotlight_total(env, "S") == 40.0
-    ok(["root", "remove", "b"], env)
+    ok(["root", "remove", "b", "--yes"], env)
     assert names(env) == ["a"]
     assert spotlight_total(env, "S") == 20.0  # the pick of the removed root counts $0
     assert stored(env) == 1
@@ -162,7 +162,7 @@ def test_remove_drops_the_root_and_its_requests_but_keeps_spotlight_picks(two):
 def test_remove_deletes_the_roots_ingest_state_so_a_re_add_reads_it_afresh(two):
     a, b, env = two
     ok(["root", "add", str(b.path)], env)
-    ok(["root", "remove", str(b.path)], env)
+    ok(["root", "remove", str(b.path), "--yes"], env)
     b.append_to_transcript("p", "bbbb2222", [req("m3", "2026-10-29T03:00:00Z", output=M)])
     ok(["root", "add", str(b.path)], env)
     assert stored(env) == 3
@@ -175,14 +175,93 @@ def test_remove_keeps_a_request_that_another_root_also_holds(tmp_path, configure
     env = configure(a, b)
     assert stored(env) == 1
     for victim in ("a", "b"):
-        ok(["root", "remove", victim], env)
+        ok(["root", "remove", victim, "--yes"], env)
         assert stored(env) == 1
         ok(["root", "add", str(tmp_path / victim)], env)
 
 
+def _three(two):
+    a, b, env = two
+    ok(["root", "add", str(b.path)], env)
+    return b, env
+
+
+def test_remove_on_a_terminal_asks_naming_the_root_and_request_count(two):
+    b, env = _three(two)
+    prompts = []
+    code, out, err = run(["root", "remove", "b"], env, is_terminal=lambda: True,
+                         ask=lambda p: prompts.append(p) or "y")
+    assert code == 0 and err == []
+    (prompt,) = prompts
+    assert "b" in prompt and "1 requests" in prompt
+    assert names(env) == ["a"] and stored(env) == 1
+
+
+@pytest.mark.parametrize("reply", ["n", ""])
+def test_remove_answered_no_changes_nothing_and_exits_0(two, reply):
+    b, env = _three(two)
+    code, out, err = run(["root", "remove", "b"], env, is_terminal=lambda: True, ask=lambda p: reply)
+    assert code == 0 and "nothing" in (out + "".join(err)).lower()
+    assert names(env) == ["a", "b"] and stored(env) == 2
+
+
+def test_remove_with_ended_input_changes_nothing_and_exits_0(two):
+    b, env = _three(two)
+
+    def eof(prompt):
+        raise EOFError
+    assert run(["root", "remove", "b"], env, is_terminal=lambda: True, ask=eof)[0] == 0
+    assert names(env) == ["a", "b"]
+
+
+def test_remove_yes_does_not_ask(two):
+    b, env = _three(two)
+
+    def never(prompt):
+        raise AssertionError("asked")
+    code, _, err = run(["root", "remove", "b", "--yes"], env, is_terminal=lambda: True, ask=never)
+    assert code == 0 and names(env) == ["a"]
+
+
+def test_remove_without_a_terminal_or_yes_changes_nothing_and_exits_2(two):
+    b, env = _three(two)
+    code, out, err = run(["root", "remove", "b"], env, is_terminal=lambda: False)
+    assert code == 2 and out == ""
+    (line,) = err
+    assert line.startswith("claude-cost: ") and "--yes" in line and "--dry-run" in line
+    assert names(env) == ["a", "b"] and stored(env) == 2
+
+
+@pytest.mark.parametrize("extra", [[], ["--yes"]])
+def test_remove_dry_run_reports_and_changes_nothing(two, extra):
+    b, env = _three(two)
+    code, out, err = run(["root", "remove", "b", "--dry-run", *extra], env, is_terminal=lambda: False)
+    assert (code, err) == (0, [])
+    assert out == f"would remove Data root b ({b.path}) and 1 requests\n"
+    assert names(env) == ["a", "b"] and stored(env) == 2
+
+
+def test_the_count_leaves_out_a_request_another_root_also_holds(tmp_path, configure):
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    for r in (a, b):
+        r.write_transcript("p", "cccc3333", [req("m1", "2026-10-29T01:00:00Z", output=M)])
+    b.write_transcript("p", "dddd4444", [req("m2", "2026-10-29T02:00:00Z", output=M)])
+    env = configure(a, b)
+    ok(["ingest"], env)
+    assert ok(["root", "remove", "a", "--dry-run"], env).endswith(" and 0 requests\n")  # only the shared one
+    assert ok(["root", "remove", "b", "--dry-run"], env).endswith(" and 1 requests\n")  # its own m2
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"], ["--yes"], ["--dry-run", "--yes"]])
+def test_remove_of_an_unknown_root_exits_2_with_any_flags(two, flags):
+    b, env = _three(two)
+    code, out, err = run(["root", "remove", "nope", *flags], env, is_terminal=lambda: False)
+    assert code == 2 and out == "" and "nope" in err[0]
+
+
 def test_removing_the_last_root_is_refused(two):
     a, b, env = two
-    fails(["root", "remove", "a"], env, "last")
+    fails(["root", "remove", "a", "--yes"], env, "last")
     assert names(env) == ["a"] and stored(env) == 1
 
 
@@ -194,13 +273,13 @@ def test_an_unknown_root_reference_exits_2(two, argv):
 
 def test_other_root_refusals_exit_1(two):
     a, b, env = two
-    assert run(["root", "remove", "a"], env)[0] == 1  # the last root
+    assert run(["root", "remove", "a", "--yes"], env)[0] == 1  # the last root
     assert run(["root", "add", str(a.path)], env)[0] == 1  # already a root
 
 
 def test_remove_of_an_unknown_root_is_refused(two):
     a, b, env = two
-    fails(["root", "remove", "nope"], env, "nope", "a")
+    fails(["root", "remove", "nope", "--yes"], env, "nope", "a")
 
 
 # --- ingest --root ----------------------------------------------------------------------------
@@ -266,7 +345,7 @@ def test_remove_deletes_the_stem_keyed_rows_of_the_root_and_a_re_add_restores_th
     ok(["root", "add", str(b.path)], env)
     before = stem_rows(env, "bbbb2222")
     assert all(n > 0 for n in before.values()), before
-    ok(["root", "remove", "b"], env)
+    ok(["root", "remove", "b", "--yes"], env)
     assert not any(stem_rows(env, "bbbb2222").values())
     assert stem_rows(env, "aaaa1111")["session_links"] == 1  # the kept root's rows stay
     ok(["root", "add", str(b.path)], env)
@@ -282,7 +361,7 @@ def test_a_failed_store_delete_leaves_the_config_unchanged(two, monkeypatch):
     def boom(*args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(root_ops, "delete_root_data", boom)
-    code, _, err = run(["root", "remove", "b"], env)
+    code, _, err = run(["root", "remove", "b", "--yes"], env)
     assert code == 1 and "database is locked" in " ".join(err)
     assert names(env) == ["a", "b"]
 
@@ -306,7 +385,7 @@ def test_remove_recounts_the_web_searches_of_a_request_another_root_holds(tmp_pa
             conn.close()
 
     assert searches() == [2, 2]  # the fee is counted across every copy
-    ok(["root", "remove", "a"], env)
+    ok(["root", "remove", "a", "--yes"], env)
     assert searches() == [0]  # the search calls went with the root that read them
 
 

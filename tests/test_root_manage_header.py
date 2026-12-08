@@ -153,7 +153,7 @@ def stale(tmp_path, configure):
     env = configure(*roots)
     cli._ingest(cli.load_config(env), NOW)
     manager = RootManager(env, lambda config, rs: cli._ingest(config, NOW, roots=rs), threading.Lock())
-    assert cli.main(["root", "remove", "a"], env=env, now=NOW, out=io.StringIO(),
+    assert cli.main(["root", "remove", "a", "--yes"], env=env, now=NOW, out=io.StringIO(),
                     err=io.StringIO()) == 0
     return manager, env
 

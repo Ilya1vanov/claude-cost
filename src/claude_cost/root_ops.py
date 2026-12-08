@@ -101,6 +101,24 @@ def rename_root(config: Config, home: Path, root: str, name: str) -> DataRootInf
     return DataRootInfo(target.path, name, target.account, target.desktop_session_store)
 
 
+def plan_removal(config: Config, home: Path, root: str) -> tuple[DataRootInfo, int]:
+    """What `remove_root` would delete, without deleting: the root and how many requests leave the
+    store (not one that another root also holds, nor an Advisor call, which goes with its Request).
+    Refuses as `remove_root` does, so a preview shows a real error."""
+    target = match_root(config.roots, root, home)
+    if len(config.roots) == 1:
+        raise RootError(f"{target.name} is the last Data root; add another before removing it")
+    conn = store.connect(config.store_path)
+    try:
+        (count,) = conn.execute(
+            "SELECT COUNT(*) FROM requests r WHERE r.data_root = ? AND r.message_id NOT LIKE '%#advisor-%' "
+            "AND NOT EXISTS (SELECT 1 FROM request_copies c WHERE c.message_id = r.message_id AND c.path NOT IN "
+            "(SELECT path FROM ingest_files WHERE data_root = ?))", (str(target.path),) * 2).fetchone()
+    finally:
+        conn.close()
+    return target, count
+
+
 def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:
     """Remove a Data root: its rows from the store first (one transaction), then its config entry,
     so a failed delete leaves the root configured. Refuses the last one."""
