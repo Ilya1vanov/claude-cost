@@ -460,3 +460,71 @@ def test_the_previewed_count_is_what_remove_deletes_including_a_request_held_und
         preview = int(ok(["root", "remove", victim, "--dry-run"], env).split(" and ")[1].split()[0])
         ok(["root", "remove", victim, "--yes"], env)
         assert before - _request_rows(env) == preview
+
+
+def _store(env):
+    return Path(env["CLAUDE_COST_DATA_DIR"]) / "store.sqlite"
+
+
+def test_remove_with_a_relative_store_path_still_previews_and_removes(two, monkeypatch):
+    b, env = _three(two)
+    d = Path(env["CLAUDE_COST_DATA_DIR"])
+    monkeypatch.chdir(d.parent)
+    rel = {**env, "CLAUDE_COST_DATA_DIR": d.name}
+    assert ok(["root", "remove", "b", "--dry-run"], rel).endswith(" and 1 requests\n")
+    ok(["root", "remove", "b", "--yes"], rel)
+    assert names(env) == ["a"]
+
+
+def test_the_count_includes_the_advisor_calls_that_go_with_a_request(two):
+    import sqlite3
+    b, env = _three(two)
+    stored(env)
+    c = sqlite3.connect(_store(env))
+    c.execute("INSERT INTO requests SELECT 'm2#advisor-1', " + ", ".join(
+        r[1] for r in c.execute("PRAGMA table_info(requests)").fetchall()[1:]) + " FROM requests WHERE message_id = 'm2'")
+    c.commit()
+    c.close()
+    assert ok(["root", "remove", "b", "--dry-run"], env).endswith(" and 2 requests\n")
+
+
+def _downgrade(env):
+    """Make the store look unversioned and missing a table, as an older release left it."""
+    import sqlite3
+    c = sqlite3.connect(_store(env))
+    c.execute("DROP TABLE spotlight_pins")
+    c.execute("PRAGMA user_version = 0")
+    c.commit()
+    c.close()
+
+
+def test_the_count_on_an_older_store_is_exact_and_the_store_is_untouched(two):
+    b, env = _three(two)
+    stored(env)
+    ok(["spotlight", "create", "x", "--session", "bbbb2222"], env)
+    c = __import__("sqlite3").connect(_store(env))
+    before = c.execute("PRAGMA user_version").fetchone()[0]
+    c.close()
+    _downgrade(env)
+    out = ok(["root", "remove", "b", "--dry-run"], env)
+    assert out.endswith(" and 1 requests\n")
+    c = __import__("sqlite3").connect(_store(env))
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 0 < before
+    c.close()
+
+
+def test_an_unreadable_store_shows_an_unknown_count_never_zero(two):
+    b, env = _three(two)
+    stored(env)
+    _store(env).write_bytes(b"not a database" * 100)
+    out = ok(["root", "remove", "b", "--dry-run"], env)
+    assert "unknown number of requests" in out
+
+
+def test_spotlight_delete_migrates_an_older_store(two):
+    b, env = _three(two)
+    stored(env)
+    ok(["spotlight", "create", "x", "--session", "aaaa1111"], env)
+    _downgrade(env)
+    code, out, err = run(["spotlight", "delete", "x", "--yes"], env)
+    assert (code, err) == (0, [])

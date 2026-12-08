@@ -101,24 +101,46 @@ def rename_root(config: Config, home: Path, root: str, name: str) -> DataRootInf
     return DataRootInfo(target.path, name, target.account, target.desktop_session_store)
 
 
-def plan_removal(config: Config, home: Path, root: str) -> tuple[DataRootInfo, int]:
+def plan_removal(config: Config, home: Path, root: str) -> tuple[DataRootInfo, int | None]:
     """What `remove_root` would delete, without deleting: the root and how many requests leave the
-    store (not one that another root also holds, nor an Advisor call, which goes with its Request).
+    store (not one that another root also holds; an Advisor call counts, as it goes with its Request).
+    The count is None when the store cannot be read to count (locked, unreadable): never a false 0.
     Refuses as `remove_root` does, so a preview shows a real error."""
     target = match_root(config.roots, root, home)
     if len(config.roots) == 1:
         raise RootError(f"{target.name} is the last Data root; add another before removing it")
-    count = 0
-    if config.store_path.exists():  # read-only: a preview creates, migrates and writes nothing
-        conn = sqlite3.connect(f"{config.store_path.as_uri()}?mode=ro", uri=True)
-        try:
-            count = sum(1 for m in _removal(conn, target.path)[3] if "#advisor-" not in m and conn.execute(
-                "SELECT 1 FROM requests WHERE message_id = ?", (m,)).fetchone())
-        except sqlite3.OperationalError:  # a store without the tables yet holds nothing to delete
-            pass
-        finally:
+    return target, _count_removal(config.store_path, target.path)
+
+
+def _count_removal(store_path: Path, root: Path) -> int | None:
+    """Requests removing `root` deletes, read-only: a preview creates, migrates and writes nothing.
+    An older-schema store is counted on an in-memory copy, migrated there."""
+    if not store_path.exists():
+        return 0
+    try:
+        src = sqlite3.connect(f"{Path(os.path.abspath(store_path)).as_uri()}?mode=ro", uri=True)
+    except (sqlite3.Error, ValueError, OSError):
+        return None
+    conn = src
+    try:
+        if store._user_version(src) < store.LATEST_VERSION:
+            conn = sqlite3.connect(":memory:")
+            src.backup(conn)
+            store.migrate(conn)
+        gone: set[str] = set()
+        for m in _removal(conn, root)[3]:
+            gone.add(m)
+            gone.update(r[0] for r in conn.execute("SELECT message_id FROM requests WHERE message_id >= ? "
+                                                   "AND message_id < ?", (m + "#advisor-", m + "#advisor.")))
+        return sum(1 for m in gone if conn.execute("SELECT 1 FROM requests WHERE message_id = ?", (m,)).fetchone())
+    except sqlite3.OperationalError as e:
+        return 0 if "no such table" in str(e) else None  # an empty store holds nothing to delete
+    except (sqlite3.Error, store.StoreError, OSError):
+        return None
+    finally:
+        if conn is not src:
             conn.close()
-    return target, count
+        src.close()
 
 
 def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:

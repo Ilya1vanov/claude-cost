@@ -49,10 +49,10 @@ def _now(config: Config) -> datetime:
     return datetime.now(ZoneInfo(config.timezone) if config.timezone else None).astimezone()
 
 
-def _open(config: Config, selected: Sequence[DataRootInfo] | None = None) -> QueryService:
+def _open(config: Config, selected: Sequence[DataRootInfo] | None = None, schema: bool = False) -> QueryService:
     """A service on the store, scoped to the `selected` Data roots (None = all); callers ingest
-    first (which creates the schema)."""
-    return QueryService(store.connect(config.store_path, schema=False), config.timezone,
+    first (which creates the schema), or pass `schema=True` to migrate instead."""
+    return QueryService(store.connect(config.store_path, schema=schema), config.timezone,
                         roots=None if selected is None or len(selected) == len(config.roots)
                         else [r.path for r in selected],  # all roots: no scope
                         price_table=pricing.build_table(config.prices),
@@ -383,7 +383,7 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
     if action == "delete":  # no ingest and no store creation: a refused or previewed delete changes nothing
         if not config.store_path.exists():
             raise SpotlightError(f"no Spotlight named {args.name!r}")
-        svc = _open(config, selected)
+        svc = _open(config, selected, schema=True)  # migrates an older store; still no ingest
     else:
         svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
     if action in ("list", "show", "suggestions", "search") and not args.json \
@@ -780,12 +780,13 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
         return 0
     if args.root_action == "remove":
         target, count = root_ops.plan_removal(config, home, args.root)
+        shown = "an unknown number of" if count is None else count  # the store could not be read to count
         if args.dry_run:
-            print(f"would remove Data root {target.name} ({target.path}) and {count} requests", file=out)
+            print(f"would remove Data root {target.name} ({target.path}) and {shown} requests", file=out)
             return 0
         if not args.yes:
             answer = _confirm(ask, is_terminal, f"Remove Data root {target.name} ({target.path}) and delete "
-                                                f"{count} requests from the store? [y/N] ")
+                                                f"{shown} requests from the store? [y/N] ")
             if answer == "no terminal":
                 print("claude-cost: no terminal to confirm on, so nothing was removed. "
                       "Add --yes to remove, or --dry-run to preview.", file=err)
