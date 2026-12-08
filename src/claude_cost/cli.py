@@ -375,7 +375,8 @@ def _print_session_search(found, as_json: bool, out) -> None:
 
 
 def cmd_spotlight(args, config: Config, now: datetime, out, err,
-                  selected: Sequence[DataRootInfo] | None = None) -> int:
+                  selected: Sequence[DataRootInfo] | None = None, ask: Callable[[str], str] = input,
+                  is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty()) -> int:
     """`spotlight` group: each subcommand calls the QueryService operation the web uses, which
     validates names and Sessions and raises SpotlightError."""
     svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
@@ -415,6 +416,19 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
     elif action == "create":
         print(svc.create_spotlight(args.name, args.session, args.include), file=out)
     elif action == "delete":
+        sp_id = svc.resolve_spotlight(args.name)  # an unknown Spotlight fails before any flag matters
+        if args.dry_run:
+            print(f"would delete Spotlight {args.name} (id {sp_id})", file=out)
+            return 0
+        if not args.yes:
+            answer = _confirm(ask, is_terminal, f"Delete Spotlight {args.name} (id {sp_id})? [y/N] ")
+            if answer == "no terminal":
+                print(f"claude-cost: no terminal to confirm on, so Spotlight {args.name} was not deleted. "
+                      "Add --yes to delete it, or --dry-run to preview.", file=err)
+                return 2
+            if answer in ("no", "ended"):
+                print("Cancelled. Nothing was changed.", file=out)
+                return 0
         svc.delete_spotlight(args.name)
     elif action == "add":
         svc.add_sessions(args.name, args.session, create=False)
@@ -904,7 +918,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp.add_argument("name")
     sp.add_argument("--session", action="append", default=[], help="Picked session id (repeatable)")
     sp.add_argument("--include", action="append", default=[], help="Spotlight to include (repeatable)")
-    spot_sub.add_parser("delete", help="delete a Spotlight").add_argument("name")
+    sp = spot_sub.add_parser("delete", help="delete a Spotlight")
+    sp.add_argument("name")
+    sp.add_argument("--yes", action="store_true", help="delete without asking")
+    sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and change nothing")
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
                              ("restore", "restore Dismissed sessions of an Auto-spotlight")):
@@ -1015,7 +1032,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command == "spotlight":
         try:
             selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
-            return cmd_spotlight(args, config, now_fn(), out, err, selected)
+            return cmd_spotlight(args, config, now_fn(), out, err, selected, ask, is_terminal)
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1
