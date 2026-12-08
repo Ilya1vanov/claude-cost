@@ -41,7 +41,7 @@ sys.exit(cli.main(["update", "--yes"], releases=lambda: release, installer=Local
 UNINSTALL_DRIVER = """
 import sys
 from claude_cost import cli
-sys.exit(cli.main(["uninstall"], probe_server=lambda url: None, ask=lambda prompt: "n"))
+sys.exit(cli.main(["uninstall", "--keep-data"], probe_server=lambda url: None))
 """
 
 

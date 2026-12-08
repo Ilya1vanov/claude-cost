@@ -14,7 +14,7 @@ from test_update_command import FakeDashboard, FakeInstaller, make_store
 NOW = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
 
 
-def run(argv, env, *, tool=True, running=False, answer="n", **installer_kw):
+def run(argv, env, *, tool=True, running=False, answer="n", terminal=True, **installer_kw):
     log, asked = [], []
     installer = FakeInstaller(tool=tool, log=log, **installer_kw)
 
@@ -25,7 +25,7 @@ def run(argv, env, *, tool=True, running=False, answer="n", **installer_kw):
         return answer
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(argv, env=env, now=NOW, out=out, err=err, installer=installer,
-                    dashboard=FakeDashboard(log), ask=ask,
+                    dashboard=FakeDashboard(log), ask=ask, is_terminal=lambda: terminal,
                     probe_server=lambda url: HEALTH if running else None)
     return code, out.getvalue(), err.getvalue(), log, asked
 
@@ -94,7 +94,7 @@ def test_failed_removal_keeps_data(env):
     installer_fail.uninstall = lambda: (_ for _ in ()).throw(cli.InstallError("busy"))
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(["uninstall", "--purge"], env=env, now=NOW, out=out, err=err, installer=installer_fail,
-                    dashboard=FakeDashboard([]), ask=lambda p: "y", probe_server=lambda u: None)
+                    dashboard=FakeDashboard([]), ask=lambda p: "y", is_terminal=lambda: True, probe_server=lambda u: None)
     assert code == 1 and "busy" in err.getvalue()
     assert all(f.exists() for f in files)
 
@@ -110,7 +110,7 @@ def test_failed_uninstall_restarts_the_dashboard_that_was_running(env, monkeypat
     code, out, err = 0, io.StringIO(), io.StringIO()
     code = cli.main(["uninstall"], env=env, now=NOW, out=out, err=err,
                     installer=Failing(log=installer_log), dashboard=FakeDashboard(installer_log),
-                    ask=lambda p: "n", probe_server=lambda url: HEALTH)
+                    ask=lambda p: "n", is_terminal=lambda: True, probe_server=lambda url: HEALTH)
     assert code == 1 and "uv missing" in err.getvalue()
     assert installer_log == [("stop", 8765), ("uninstall",), ("start",)]
 
@@ -120,3 +120,34 @@ def test_uninstall_treats_ended_input_as_cancelled(env, ended):
     code, out, err, log, _ = run(["uninstall"], env, running=True, answer=ended)
     assert code == 0 and log == []
     assert "Nothing was changed." in out and "Traceback" not in err
+
+
+def test_uninstall_without_terminal_or_flag_changes_nothing_and_names_both_flags(env):
+    _, files = data_files(env)
+    code, out, err, log, asked = run(["uninstall"], env, running=True, terminal=False)
+    assert code == 2 and log == [] and asked == []
+    assert err.count("\n") == 1 and err.startswith("claude-cost:")
+    assert "--purge" in err and "--keep-data" in err
+    assert all(f.exists() for f in files)
+
+
+def test_uninstall_keep_data_removes_tool_keeps_data_without_asking(env):
+    config, files = data_files(env)
+    code, out, err, log, asked = run(["uninstall", "--keep-data"], env, terminal=False)
+    assert code == 0 and asked == [] and log == [("uninstall",)]
+    assert all(f.exists() for f in files)
+    assert str(config.store_path.parent) in out
+
+
+def test_uninstall_purge_without_terminal_deletes(env):
+    _, files = data_files(env)
+    code, out, err, log, asked = run(["uninstall", "--purge"], env, terminal=False)
+    assert code == 0 and asked == [] and not any(f.exists() for f in files)
+
+
+def test_purge_and_keep_data_together_is_a_usage_error(env):
+    config, _ = data_files(env)
+    with pytest.raises(SystemExit) as e:
+        run(["uninstall", "--purge", "--keep-data"], env)
+    assert e.value.code == 2
+    assert config.store_path.exists()

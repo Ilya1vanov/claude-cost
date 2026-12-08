@@ -587,9 +587,20 @@ def _answer(ask: Callable[[str], str], prompt: str) -> str | None:
         return None
 
 
+def _confirm(ask: Callable[[str], str], is_terminal: Callable[[], bool], prompt: str) -> str:
+    """ADR-0013: "no terminal" without asking, "ended" when input ended, else "yes" or "no"."""
+    if not is_terminal():
+        return "no terminal"
+    reply = _answer(ask, prompt)
+    if reply is None:
+        return "ended"
+    return "yes" if reply.strip().lower() in ("y", "yes") else "no"
+
+
 def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
                releases: releases_mod.Releases, installer: Installer, dashboard: Dashboard,
-               probe_server: Callable[[str], str | None], ask: Callable[[str], str]) -> int:
+               probe_server: Callable[[str], str | None], ask: Callable[[str], str],
+               is_terminal: Callable[[], bool]) -> int:
     from .web import HEALTH
 
     if not installer.is_tool_install():
@@ -612,9 +623,15 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
     print(f"claude-cost {release.version} is available (you have {current}).", file=out)
     if release.notes.strip():
         print(f"\n{release.notes.strip()}\n", file=out)
-    if not yes and (_answer(ask, "Update now? [y/N] ") or "").strip().lower() not in ("y", "yes"):
-        print("Update cancelled. Nothing was changed.", file=out)
-        return 0
+    if not yes:
+        answer = _confirm(ask, is_terminal, "Update now? [y/N] ")
+        if answer == "no terminal":
+            print("claude-cost: no terminal to confirm on, so nothing was updated. Add --yes to update.",
+                  file=err)
+            return 2
+        if answer in ("no", "ended"):
+            print("Update cancelled. Nothing was changed.", file=out)
+            return 0
 
     running = probe_server(f"http://{HOST}:{config.port}/") == HEALTH
 
@@ -667,8 +684,9 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
     return 0
 
 
-def cmd_uninstall(config: Config, out, err, *, purge: bool, installer: Installer, dashboard: Dashboard,
-                  probe_server: Callable[[str], str | None], ask: Callable[[str], str]) -> int:
+def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, installer: Installer,
+                  dashboard: Dashboard, probe_server: Callable[[str], str | None],
+                  ask: Callable[[str], str], is_terminal: Callable[[], bool]) -> int:
     from .web import HEALTH
 
     if not installer.is_tool_install():
@@ -679,14 +697,18 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, installer: Installer
     data = [store_file, *store_file.parent.glob(f"{store_file.name}-*"),
             *store_file.parent.glob(f"{store_file.name}.*.bak"),
             store_file.parent / releases_mod.CACHE_FILE, config.config_path]
-    if purge:
-        delete = True
+    if purge or keep_data:
+        delete = purge
     else:
-        reply = _answer(ask, "Also delete your data (Spotlights, settings)? [y/N] ")
-        if reply is None:
+        answer = _confirm(ask, is_terminal, "Also delete your data (Spotlights, settings)? [y/N] ")
+        if answer == "no terminal":
+            print("claude-cost: no terminal to confirm on, so nothing was removed. "
+                  "Add --purge to also delete your data, or --keep-data to keep it.", file=err)
+            return 2
+        if answer == "ended":
             print("Uninstall cancelled. Nothing was changed.", file=out)
             return 0
-        delete = reply.strip().lower() in ("y", "yes")
+        delete = answer == "yes"
     running = probe_server(f"http://{HOST}:{config.port}/") == HEALTH
     stopped = False
     try:
@@ -797,7 +819,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
          run_editor: Callable[[list[str]], object] = subprocess.run,
          releases: releases_mod.Releases | None = None,
          installer: Installer | None = None, dashboard: Dashboard | None = None,
-         ask: Callable[[str], str] = input) -> int:
+         ask: Callable[[str], str] = input,
+         is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty()) -> int:
     """Entry point with injectable env/clock/server so tests never touch real state."""
     env = os.environ if env is None else env
     out = out or sys.stdout
@@ -842,7 +865,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_update = sub.add_parser("update", help="install the latest Release")
     p_update.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     p_uninstall = sub.add_parser("uninstall", help="remove claude-cost (never uv)")
-    p_uninstall.add_argument("--purge", action="store_true", help="also delete your data, without asking")
+    uninstall_data = p_uninstall.add_mutually_exclusive_group()
+    uninstall_data.add_argument("--purge", action="store_true", help="also delete your data, without asking")
+    uninstall_data.add_argument("--keep-data", action="store_true",
+                                help="keep your data (Spotlights, settings), without asking")
     sub.add_parser("migrate", help="bring the store up to date with this version")
     p_serve = sub.add_parser("serve", help="start the web dashboard on 127.0.0.1")
     p_serve.add_argument("--browser", choices=["default", "none"],
@@ -932,7 +958,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     update_available = _update_checker(config, now_fn, releases)
     try:
         code = _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, focus_tab,
-                         probe_server, update_available, releases, installer, dashboard, ask)
+                         probe_server, update_available, releases, installer, dashboard, ask, is_terminal)
     except store.StoreError as e:
         return _store_failure(e, config.store_path, err)
     except BrokenPipeError:
@@ -950,15 +976,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
 
 def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, focus_tab,
-              probe_server, update_available, releases, installer, dashboard, ask) -> int:
+              probe_server, update_available, releases, installer, dashboard, ask, is_terminal) -> int:
     if args.command == "update":
         return cmd_update(config, env, out, err, yes=args.yes, releases=releases or releases_mod.github_latest,
                           installer=installer or UvToolInstaller(), dashboard=dashboard or Dashboard(),
-                          probe_server=probe_server or _probe_server, ask=ask)
+                          probe_server=probe_server or _probe_server, ask=ask, is_terminal=is_terminal)
     if args.command == "uninstall":
-        return cmd_uninstall(config, out, err, purge=args.purge, installer=installer or UvToolInstaller(),
+        return cmd_uninstall(config, out, err, purge=args.purge, keep_data=args.keep_data, installer=installer or UvToolInstaller(),
                              dashboard=dashboard or Dashboard(), probe_server=probe_server or _probe_server,
-                             ask=ask)
+                             ask=ask, is_terminal=is_terminal)
     if args.command == "migrate":
         return cmd_migrate(config, out)
     if args.command == "root":
