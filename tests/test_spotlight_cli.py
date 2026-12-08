@@ -193,3 +193,12 @@ def test_a_failed_multi_argument_command_changes_nothing(cenv):
     fails(["exclude", "S", "PROJ-1", "nosuch"], cenv, "nosuch")
     fails(["restore", "PROJ-1", "aaaa1111", "ghost"], cenv, "ghost")
     assert {n: show(cenv, n) for n in before} == before
+
+
+def test_create_prints_only_the_new_id_and_show_accepts_it(cenv):
+    first = ok(["create", "Sprint"], cenv)
+    second = ok(["create", "Sprint"], cenv)  # duplicate names stay allowed (ADR-0004)
+    assert first.endswith("\n") and first.strip() and first.strip() == first[:-1]
+    assert " " not in first.strip() and second != first
+    shown = json.loads(ok(["show", first.strip(), "--json"], cenv))
+    assert shown["name"] == "Sprint"
