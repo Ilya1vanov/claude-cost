@@ -756,7 +756,8 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
     return 0
 
 
-def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err) -> int:
+def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err,
+             ask: Callable[[str], str], is_terminal: Callable[[], bool]) -> int:
     """`root list` shows every Data root; `add`, `rename` and `remove` change them (root_ops)."""
     home = config_mod.home(env)
     if args.root_action == "add":
@@ -773,6 +774,20 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
         print(f"Renamed Data root {args.root} to {root.name}", file=out)
         return 0
     if args.root_action == "remove":
+        target, count = root_ops.plan_removal(config, home, args.root)
+        if args.dry_run:
+            print(f"would remove Data root {target.name} ({target.path}) and {count} requests", file=out)
+            return 0
+        if not args.yes:
+            answer = _confirm(ask, is_terminal, f"Remove Data root {target.name} ({target.path}) and delete "
+                                                f"{count} requests from the store? [y/N] ")
+            if answer == "no terminal":
+                print("claude-cost: no terminal to confirm on, so nothing was removed. "
+                      "Add --yes to remove, or --dry-run to preview.", file=err)
+                return 2
+            if answer != "yes":
+                print("Nothing removed.", file=out)
+                return 0
         root = root_ops.remove_root(config, home, args.root)
         print(f"Removed Data root {root.name} ({root.path}) and its data from the store", file=out)
         return 0
@@ -941,8 +956,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp = root_sub.add_parser("rename", help="change a Data root's name; its data stays")
     sp.add_argument("root", help="name or path")
     sp.add_argument("new_name")
-    root_sub.add_parser("remove", help="remove a Data root and delete its requests from the store") \
-        .add_argument("root", help="name or path")
+    sp = root_sub.add_parser("remove", help="remove a Data root and delete its requests from the store")
+    sp.add_argument("root", help="name or path")
+    sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    sp.add_argument("--dry-run", action="store_true", help="print what would be removed and change nothing")
     root_sub.add_parser("list", help="every Data root: name, path, account and Desktop session store") \
         .add_argument("--json", action="store_true")
     cfg = sub.add_parser("config", help="show or change settings in config.toml")
@@ -1005,7 +1022,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command == "migrate":
         return cmd_migrate(config, out)
     if args.command == "root":
-        return cmd_root(args, config, env, now_fn(), out, err)
+        return cmd_root(args, config, env, now_fn(), out, err, ask, is_terminal)
     if args.command in ("today", "week", "drains", "compact"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.command == "compact":
