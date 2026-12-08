@@ -89,11 +89,23 @@ def format_findings(findings) -> str:
     return "\n".join(lines)
 
 
+def findings_json(findings) -> list[dict]:
+    """Findings in text order; avoidable stays a low-high range per finding, never totalled."""
+    return [{"kind": f.kind, "title": f.title, "attributed": f.attributed,
+             "avoidable_low": f.avoidable,
+             "avoidable_high": None if f.avoidable is None else
+             (f.avoidable if f.avoidable_high is None else f.avoidable_high),
+             "requests": len(f.requests), "sessions": len(f.sessions),
+             "formula": f.formula, "detail": f.detail}
+            for kind in (DRAIN, OPPORTUNITY) for f in findings if f.kind == kind]
+
+
 def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
-               selected: Sequence[DataRootInfo] | None = None) -> int:
+               selected: Sequence[DataRootInfo] | None = None, as_json: bool = False) -> int:
     svc = _service(config, now, err, selected)
     _print_roots_line(config, selected if selected is not None else config.roots, err)
-    print(format_findings(svc.findings(parse_since(since, svc.today(now)) if since else None)), file=out)
+    found = svc.findings(parse_since(since, svc.today(now)) if since else None)
+    print(json.dumps(findings_json(found), indent=2) if as_json else format_findings(found), file=out)
     return 0
 
 
@@ -165,11 +177,16 @@ def _print_roots_line(config: Config, selected: Sequence[DataRootInfo], err) -> 
         print(line, file=err)
 
 
-def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
+def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
+              as_json: bool = False) -> int:
     svc = _service(config, now, err, selected)
     _print_roots_line(config, selected, err)
     day = svc.today(now)
     spend = svc.daily_spend(day, day)[0]
+    if as_json:
+        print(json.dumps({"date": day.isoformat(), "cost": spend.cost, "requests": spend.requests}, indent=2),
+              file=out)
+        return 0
     print(f"Today ({day.isoformat()}): ${spend.cost:.2f} across {spend.requests} requests", file=out)
     return 0
 
@@ -196,10 +213,24 @@ def format_week(c: PeriodComparison) -> str:
     return "\n".join(lines)
 
 
-def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
+def week_json(c: PeriodComparison) -> dict:
+    period = lambda p: {"start": p.start.isoformat(), "end": p.end.isoformat()}
+    ranked = lambda rows: [{"key": r.key, "cost": r.cost, "requests": r.requests} for r in rows]
+    return {"current": period(c.current), "baseline": period(c.baseline), "partial": c.partial,
+            "elapsed_days": c.elapsed_days, "period_days": c.period_days,
+            "current_cost": c.current_cost, "baseline_cost": c.baseline_cost,
+            "delta_cost": c.delta_cost, "delta_pct": c.delta_pct,
+            "components": [{"name": x.name, "current": x.current, "baseline": x.baseline}
+                           for x in c.components],
+            "top_sessions": ranked(c.top_sessions), "top_projects": ranked(c.top_projects)}
+
+
+def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
+             as_json: bool = False) -> int:
     service = _service(config, now, err, selected)
     _print_roots_line(config, selected, err)
-    print(format_week(service.period_comparison("week", now, top_n=config.top_n)), file=out)
+    c = service.period_comparison("week", now, top_n=config.top_n)
+    print(json.dumps(week_json(c), indent=2) if as_json else format_week(c), file=out)
     return 0
 
 
@@ -764,11 +795,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
     def add_root(p, help=root_help):
         p.add_argument("--root", action="append", default=[], help=help)
-    add_root(sub.add_parser("today", help="print today's spend"))
-    add_root(sub.add_parser("week", help="print this calendar week's spend compared with the previous week"))
+    json_help = "print JSON on stdout instead of text"
+    for name, text in (("today", "print today's spend"),
+                       ("week", "print this calendar week's spend compared with the previous week")):
+        p = sub.add_parser(name, help=text)
+        add_root(p)
+        p.add_argument("--json", action="store_true", help=json_help)
     p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     add_root(p_drains)
+    p_drains.add_argument("--json", action="store_true", help=json_help)
     add_root(sub.add_parser("compact", help="show the learned Compact threshold per model"))
     p_ext = sub.add_parser("extensions", help="spend by Extension (skills, agents and MCP servers; MCP cost "
                                               "is an estimate): cost, share, invocations and average per invocation")
@@ -914,11 +950,12 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             return cmd_compact(config, now_fn(), out, err, selected)
         if args.command == "drains":
             try:
-                return cmd_drains(config, now_fn(), out, err, args.since, selected)
+                return cmd_drains(config, now_fn(), out, err, args.since, selected, args.json)
             except ConfigError as e:
                 print(f"claude-cost: {e}", file=err)
                 return 2
-        return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected)
+        return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected,
+                                                                    args.json)
     if args.command == "extensions":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind, selected)
