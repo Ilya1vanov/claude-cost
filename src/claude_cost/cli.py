@@ -21,6 +21,7 @@ from . import ingest as ingest_mod
 from . import localtime
 from . import pricing
 from . import store
+from . import compact as compact_mod
 from . import config as config_mod
 from . import releases as releases_mod
 from . import root_ops
@@ -131,10 +132,12 @@ def format_compact(analysis) -> str:
     return "\n".join(lines)
 
 
-def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None) -> int:
+def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None,
+                as_json: bool = False) -> int:
     svc = _service(config, now, err, selected)
     _print_roots_line(config, selected if selected is not None else config.roots, err)
-    print(format_compact(svc.compact_thresholds()), file=out)
+    analysis = svc.compact_thresholds()
+    print(compact_mod.to_json(analysis) if as_json else format_compact(analysis), file=out)
     return 0
 
 
@@ -275,8 +278,13 @@ def _kinds(value: str) -> tuple[str, ...]:
     return kinds
 
 
-def cmd_prices(config: Config, now: datetime, out, err) -> int:
+def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False) -> int:
     svc = _service(config, now, err)
+    if as_json:
+        print(json.dumps({"prices": [{**dataclasses.asdict(r), "effective_from": r.effective_from.isoformat()}
+                                     for r in svc.price_table()],
+                          "unpriced": svc.unpriced_models()}, indent=2), file=out)
+        return 0
     print("Prices in effect ($ per million tokens)", file=out)
     print(f"{'model':<22}{'from':<12}{'input':>8}{'output':>8}{'write5m':>9}{'write1h':>9}"
           f"{'read':>8}  note", file=out)
@@ -751,6 +759,9 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
         print(path, file=out)
     elif action == "get":
         setting = config_mod.get_setting(path, args.key, env)
+        if args.json:
+            print(json.dumps({"name": setting.name, "value": setting.value, "source": setting.source}), file=out)
+            return 0
         detected = "  (source: default (detected))" if setting.source == "default (detected)" else ""
         print(f"{setting.value}{detected}", file=out)
     elif action == "set":
@@ -762,6 +773,9 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
             print(f"claude-cost: cannot run the editor: {e}", file=err)
             return 1
         return getattr(result, "returncode", 0) or 0
+    elif args.json:
+        print(json.dumps([dataclasses.asdict(v) for v in config_mod.describe_settings(path, env)], indent=2),
+              file=out)
     else:
         for v in config_mod.describe_settings(path, env):
             print(f"{v.name} = {v.value}  (default: {v.default}, source: {v.source})", file=out)
@@ -805,7 +819,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     add_root(p_drains)
     p_drains.add_argument("--json", action="store_true", help=json_help)
-    add_root(sub.add_parser("compact", help="show the learned Compact threshold per model"))
+    p_compact = sub.add_parser("compact", help="show the learned Compact threshold per model")
+    p_compact.add_argument("--json", action="store_true", help=json_help)
+    add_root(p_compact)
     p_ext = sub.add_parser("extensions", help="spend by Extension (skills, agents and MCP servers; MCP cost "
                                               "is an estimate): cost, share, invocations and average per invocation")
     p_skills = sub.add_parser("skills", help="deprecated: use `extensions --kind skill`")
@@ -817,7 +833,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         add_root(p_cmd)
     p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS",
                        help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
-    sub.add_parser("prices", help="list the price table in effect and unpriced models")
+    sub.add_parser("prices", help="list the price table in effect and unpriced models") \
+        .add_argument("--json", action="store_true")
     p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
     add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
     p_ingest.add_argument("--rebuild", action="store_true",
@@ -886,11 +903,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     root_sub.add_parser("list", help="every Data root: name, path, account and Desktop session store") \
         .add_argument("--json", action="store_true")
     cfg = sub.add_parser("config", help="show or change settings in config.toml")
+    cfg.add_argument("--json", action="store_true")
     cfg_sub = cfg.add_subparsers(dest="config_action")
     cfg_sub.add_parser("path", help="print the config file location")
     cfg_sub.add_parser("edit", help="open the config file in $EDITOR")
     cfg_get = cfg_sub.add_parser("get", help="print one setting")
     cfg_get.add_argument("key")
+    cfg_get.add_argument("--json", action="store_true")
     cfg_set = cfg_sub.add_parser("set", help="validate and write one setting")
     cfg_set.add_argument("key")
     cfg_set.add_argument("value")
@@ -947,7 +966,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command in ("today", "week", "drains", "compact"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.command == "compact":
-            return cmd_compact(config, now_fn(), out, err, selected)
+            return cmd_compact(config, now_fn(), out, err, selected, args.json)
         if args.command == "drains":
             try:
                 return cmd_drains(config, now_fn(), out, err, args.since, selected, args.json)
@@ -966,7 +985,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",),
                               selected, legacy_skills=True)
     if args.command == "prices":
-        return cmd_prices(config, now_fn(), out, err)
+        return cmd_prices(config, now_fn(), out, err, args.json)
     if args.command == "spotlight":
         try:
             selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
