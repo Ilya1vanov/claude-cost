@@ -1,9 +1,9 @@
 ---
-name: verify
-description: Run the claude-cost dashboard from a worktree against real Claude data, isolated from the user's own store, to observe a change at its surface.
+name: verify-dashboard
+description: Launch the claude-cost Dashboard from a worktree against real Claude data, on its own port and store, isolated from the user's own. Use when verifying or running a change in the Dashboard.
 ---
 
-# Verify claude-cost
+# Launch the claude-cost Dashboard
 
 Serve the branch on its own port and store; the Data roots stay the real `~/.claude` (read only).
 
