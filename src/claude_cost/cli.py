@@ -382,7 +382,7 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
     elif action == "search":
         _print_session_search(svc.search_sessions(args.text, ""), args.json, out)
     elif action == "create":
-        svc.create_spotlight(args.name, args.session, args.include)
+        print(svc.create_spotlight(args.name, args.session, args.include), file=out)
     elif action == "delete":
         svc.delete_spotlight(args.name)
     elif action == "add":
