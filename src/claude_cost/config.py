@@ -315,6 +315,19 @@ class SettingView:
     value: str  # value in effect, as shown
     default: str
     source: str  # "default" or "config"
+    typed_value: Any = None  # the value in effect as a JSON-ready value (int, bool, list...); None = unset
+    typed_default: Any = None
+
+
+def _typed_default(s: Setting) -> Any:
+    """The default as a JSON-ready value: `default`, or the default text when that is JSON (the
+    `data_roots` list); None when the setting is unset by default."""
+    if s.default is not None:
+        return s.default
+    try:
+        return json.loads(s.default_text)
+    except ValueError:
+        return None
 
 
 def describe_settings(config_path: Path, env: Mapping[str, str] | None = None) -> list[SettingView]:
@@ -322,14 +335,17 @@ def describe_settings(config_path: Path, env: Mapping[str, str] | None = None) -
     home_dir = home(env)
     out = []
     for name, s in SETTINGS.items():
+        default = _typed_default(s)
         if name in raw:
-            out.append(SettingView(name, json.dumps(s.coerce(raw[name])), s.default_text, "config"))
+            value = s.coerce(raw[name])
+            out.append(SettingView(name, json.dumps(value), s.default_text, "config", value, default))
         else:
             found = s.detect(home_dir) if s.detect else None
             if found:
-                out.append(SettingView(name, json.dumps(found), s.default_text, "default (detected)"))
+                out.append(SettingView(name, json.dumps(found), s.default_text, "default (detected)",
+                                       found, default))
             else:
-                out.append(SettingView(name, s.default_text, s.default_text, "default"))
+                out.append(SettingView(name, s.default_text, s.default_text, "default", default, default))
     return out
 
 

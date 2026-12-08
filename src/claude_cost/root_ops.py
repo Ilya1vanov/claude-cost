@@ -101,6 +101,48 @@ def rename_root(config: Config, home: Path, root: str, name: str) -> DataRootInf
     return DataRootInfo(target.path, name, target.account, target.desktop_session_store)
 
 
+def plan_removal(config: Config, home: Path, root: str) -> tuple[DataRootInfo, int | None]:
+    """What `remove_root` would delete, without deleting: the root and how many requests leave the
+    store (not one that another root also holds; an Advisor call counts, as it goes with its Request).
+    The count is None when the store cannot be read to count (locked, unreadable): never a false 0.
+    Refuses as `remove_root` does, so a preview shows a real error."""
+    target = match_root(config.roots, root, home)
+    if len(config.roots) == 1:
+        raise RootError(f"{target.name} is the last Data root; add another before removing it")
+    return target, _count_removal(config.store_path, target.path)
+
+
+def _count_removal(store_path: Path, root: Path) -> int | None:
+    """Requests removing `root` deletes, read-only: a preview creates, migrates and writes nothing.
+    An older-schema store is counted on an in-memory copy, migrated there."""
+    if not store_path.exists():
+        return 0
+    try:
+        src = sqlite3.connect(f"{Path(os.path.abspath(store_path)).as_uri()}?mode=ro", uri=True)
+    except (sqlite3.Error, ValueError, OSError):
+        return None
+    conn = src
+    try:
+        if store._user_version(src) < store.LATEST_VERSION:
+            conn = sqlite3.connect(":memory:")
+            src.backup(conn)
+            store.migrate(conn)
+        gone: set[str] = set()
+        for m in _removal(conn, root)[3]:
+            gone.add(m)
+            gone.update(r[0] for r in conn.execute("SELECT message_id FROM requests WHERE message_id >= ? "
+                                                   "AND message_id < ?", (m + "#advisor-", m + "#advisor.")))
+        return sum(1 for m in gone if conn.execute("SELECT 1 FROM requests WHERE message_id = ?", (m,)).fetchone())
+    except sqlite3.OperationalError as e:
+        return 0 if "no such table" in str(e) else None  # an empty store holds nothing to delete
+    except (sqlite3.Error, store.StoreError, OSError):
+        return None
+    finally:
+        if conn is not src:
+            conn.close()
+        src.close()
+
+
 def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:
     """Remove a Data root: its rows from the store first (one transaction), then its config entry,
     so a failed delete leaves the root configured. Refuses the last one."""
@@ -120,6 +162,20 @@ def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:
     return target
 
 
+def _removal(conn: sqlite3.Connection, root: Path) -> tuple[list[str], set[str], set[str], set[str]]:
+    """What removing `root` takes, read without changing anything: the root's transcript paths, their
+    stems, the Requests another root's copy also holds (kept, owned by that copy afterwards) and the
+    Request ids that go. The one place both the preview and `delete_root_data` decide this."""
+    files = conn.execute("SELECT path, file_stem FROM ingest_files WHERE data_root = ?", (str(root),)).fetchall()
+    paths, stems = [r[0] for r in files], {r[1] for r in files}
+    mids = {r[0] for r in conn.execute("SELECT message_id FROM requests WHERE data_root = ?", (str(root),))}
+    mids |= {r[0] for p in paths for r in conn.execute("SELECT message_id FROM request_copies WHERE path = ?", (p,))}
+    own = set(paths)
+    kept = {m for m in mids if any(r[0] not in own for r in conn.execute(
+        "SELECT path FROM request_copies WHERE message_id = ?", (m,)))}  # held by another root
+    return paths, stems, kept, mids - kept
+
+
 def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None,
                      compact_settings: tuple[int, int] = (MIN_SAMPLE, STEP)) -> None:
     """Delete a root's requests, ingest state, request copies, transcript links and the rows of
@@ -128,19 +184,13 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
     A Request another root also holds is owned by that root's copy afterwards."""
     table = pricing.PRICE_TABLE if price_table is None else price_table
     with conn:
-        files = conn.execute("SELECT path, file_stem FROM ingest_files WHERE data_root = ?", (str(root),)).fetchall()
-        paths, stems = [r[0] for r in files], {r[1] for r in files}
-        mids = [r[0] for r in conn.execute("SELECT message_id FROM requests WHERE data_root = ?", (str(root),))]
-        mids += [r[0] for p in paths for r in conn.execute(
-            "SELECT message_id FROM request_copies WHERE path = ?", (p,))]
+        paths, stems, kept, doomed = _removal(conn, root)
         for p in paths:
             for t in _PATH_TABLES:
                 conn.execute(f"DELETE FROM {t} WHERE path = ?", (p,))
-        kept = {m for m in set(mids) if conn.execute(
-            "SELECT 1 FROM request_copies WHERE message_id = ?", (m,)).fetchone()}  # held by another root
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS _gone (message_id TEXT PRIMARY KEY)")
         conn.execute("DELETE FROM _gone")
-        for m in set(mids) - kept:  # the Request and its Advisor calls ("<id>#advisor-<n>"), by index range
+        for m in doomed:  # the Request and its Advisor calls ("<id>#advisor-<n>"), by index range
             conn.execute("INSERT OR IGNORE INTO _gone VALUES (?)", (m,))
             conn.execute("INSERT OR IGNORE INTO _gone SELECT message_id FROM requests "
                          "WHERE message_id >= ? AND message_id < ?", (m + "#advisor-", m + "#advisor."))

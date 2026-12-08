@@ -21,6 +21,7 @@ from . import ingest as ingest_mod
 from . import localtime
 from . import pricing
 from . import store
+from . import compact as compact_mod
 from . import config as config_mod
 from . import releases as releases_mod
 from . import root_ops
@@ -48,10 +49,10 @@ def _now(config: Config) -> datetime:
     return datetime.now(ZoneInfo(config.timezone) if config.timezone else None).astimezone()
 
 
-def _open(config: Config, selected: Sequence[DataRootInfo] | None = None) -> QueryService:
+def _open(config: Config, selected: Sequence[DataRootInfo] | None = None, schema: bool = False) -> QueryService:
     """A service on the store, scoped to the `selected` Data roots (None = all); callers ingest
-    first (which creates the schema)."""
-    return QueryService(store.connect(config.store_path, schema=False), config.timezone,
+    first (which creates the schema), or pass `schema=True` to migrate instead."""
+    return QueryService(store.connect(config.store_path, schema=schema), config.timezone,
                         roots=None if selected is None or len(selected) == len(config.roots)
                         else [r.path for r in selected],  # all roots: no scope
                         price_table=pricing.build_table(config.prices),
@@ -89,11 +90,23 @@ def format_findings(findings) -> str:
     return "\n".join(lines)
 
 
+def findings_json(findings) -> list[dict]:
+    """Findings in text order; avoidable stays a low-high range per finding, never totalled."""
+    return [{"id": f.id, "kind": f.kind, "title": f.title, "attributed": f.attributed,
+             "avoidable_low": f.avoidable,
+             "avoidable_high": None if f.avoidable is None else
+             (f.avoidable if f.avoidable_high is None else f.avoidable_high),
+             "requests": len(f.requests), "sessions": len(f.sessions),
+             "formula": f.formula, "detail": f.detail}
+            for kind in (DRAIN, OPPORTUNITY) for f in findings if f.kind == kind]
+
+
 def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
-               selected: Sequence[DataRootInfo] | None = None) -> int:
+               selected: Sequence[DataRootInfo] | None = None, as_json: bool = False) -> int:
     svc = _service(config, now, err, selected)
     _print_roots_line(config, selected if selected is not None else config.roots, err)
-    print(format_findings(svc.findings(parse_since(since, svc.today(now)) if since else None)), file=out)
+    found = svc.findings(parse_since(since, svc.today(now)) if since else None)
+    print(json.dumps(findings_json(found), indent=2) if as_json else format_findings(found), file=out)
     return 0
 
 
@@ -119,10 +132,12 @@ def format_compact(analysis) -> str:
     return "\n".join(lines)
 
 
-def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None) -> int:
+def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None,
+                as_json: bool = False) -> int:
     svc = _service(config, now, err, selected)
     _print_roots_line(config, selected if selected is not None else config.roots, err)
-    print(format_compact(svc.compact_thresholds()), file=out)
+    analysis = svc.compact_thresholds()
+    print(compact_mod.to_json(analysis) if as_json else format_compact(analysis), file=out)
     return 0
 
 
@@ -165,11 +180,16 @@ def _print_roots_line(config: Config, selected: Sequence[DataRootInfo], err) -> 
         print(line, file=err)
 
 
-def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
+def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
+              as_json: bool = False) -> int:
     svc = _service(config, now, err, selected)
     _print_roots_line(config, selected, err)
     day = svc.today(now)
     spend = svc.daily_spend(day, day)[0]
+    if as_json:
+        print(json.dumps({"date": day.isoformat(), "cost": spend.cost, "requests": spend.requests}, indent=2),
+              file=out)
+        return 0
     print(f"Today ({day.isoformat()}): ${spend.cost:.2f} across {spend.requests} requests", file=out)
     return 0
 
@@ -196,10 +216,24 @@ def format_week(c: PeriodComparison) -> str:
     return "\n".join(lines)
 
 
-def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo]) -> int:
+def week_json(c: PeriodComparison) -> dict:
+    period = lambda p: {"start": p.start.isoformat(), "end": p.end.isoformat()}
+    ranked = lambda rows: [{"key": r.key, "cost": r.cost, "requests": r.requests} for r in rows]
+    return {"current": period(c.current), "baseline": period(c.baseline), "partial": c.partial,
+            "elapsed_days": c.elapsed_days, "period_days": c.period_days,
+            "current_cost": c.current_cost, "baseline_cost": c.baseline_cost,
+            "delta_cost": c.delta_cost, "delta_pct": c.delta_pct,
+            "components": [{"name": x.name, "current": x.current, "baseline": x.baseline}
+                           for x in c.components],
+            "top_sessions": ranked(c.top_sessions), "top_projects": ranked(c.top_projects)}
+
+
+def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
+             as_json: bool = False) -> int:
     service = _service(config, now, err, selected)
     _print_roots_line(config, selected, err)
-    print(format_week(service.period_comparison("week", now, top_n=config.top_n)), file=out)
+    c = service.period_comparison("week", now, top_n=config.top_n)
+    print(json.dumps(week_json(c), indent=2) if as_json else format_week(c), file=out)
     return 0
 
 
@@ -244,8 +278,13 @@ def _kinds(value: str) -> tuple[str, ...]:
     return kinds
 
 
-def cmd_prices(config: Config, now: datetime, out, err) -> int:
+def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False) -> int:
     svc = _service(config, now, err)
+    if as_json:
+        print(json.dumps({"prices": [{**dataclasses.asdict(r), "effective_from": r.effective_from.isoformat()}
+                                     for r in svc.price_table()],
+                          "unpriced": svc.unpriced_models()}, indent=2), file=out)
+        return 0
     print("Prices in effect ($ per million tokens)", file=out)
     print(f"{'model':<22}{'from':<12}{'input':>8}{'output':>8}{'write5m':>9}{'write1h':>9}"
           f"{'read':>8}  note", file=out)
@@ -336,11 +375,17 @@ def _print_session_search(found, as_json: bool, out) -> None:
 
 
 def cmd_spotlight(args, config: Config, now: datetime, out, err,
-                  selected: Sequence[DataRootInfo] | None = None) -> int:
+                  selected: Sequence[DataRootInfo] | None = None, ask: Callable[[str], str] = input,
+                  is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty()) -> int:
     """`spotlight` group: each subcommand calls the QueryService operation the web uses, which
     validates names and Sessions and raises SpotlightError."""
-    svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
     action = args.spotlight_action
+    if action == "delete":  # no ingest and no store creation: a refused or previewed delete changes nothing
+        if not config.store_path.exists():
+            raise SpotlightError(f"no Spotlight named {args.name!r}")
+        svc = _open(config, selected, schema=True)  # migrates an older store; still no ingest
+    else:
+        svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
     if action in ("list", "show", "suggestions", "search") and not args.json \
             and not (action == "list" and args.dismissed):  # Dismissed keys are not per root
         _print_roots_line(config, selected, err)
@@ -374,8 +419,21 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
     elif action == "search":
         _print_session_search(svc.search_sessions(args.text, ""), args.json, out)
     elif action == "create":
-        svc.create_spotlight(args.name, args.session, args.include)
+        print(svc.create_spotlight(args.name, args.session, args.include), file=out)
     elif action == "delete":
+        sp_id = svc.resolve_spotlight(args.name)  # an unknown Spotlight fails before any flag matters
+        if args.dry_run:
+            print(f"would delete Spotlight {args.name} (id {sp_id})", file=out)
+            return 0
+        if not args.yes:
+            answer = _confirm(ask, is_terminal, f"Delete Spotlight {args.name} (id {sp_id})? [y/N] ")
+            if answer == "no terminal":
+                print(f"claude-cost: no terminal to confirm on, so Spotlight {args.name} was not deleted. "
+                      "Add --yes to delete it, or --dry-run to preview.", file=err)
+                return 2
+            if answer in ("no", "ended"):
+                print("Cancelled. Nothing was changed.", file=out)
+                return 0
         svc.delete_spotlight(args.name)
     elif action == "add":
         svc.add_sessions(args.name, args.session, create=False)
@@ -548,9 +606,20 @@ def _answer(ask: Callable[[str], str], prompt: str) -> str | None:
         return None
 
 
+def _confirm(ask: Callable[[str], str], is_terminal: Callable[[], bool], prompt: str) -> str:
+    """ADR-0013: "no terminal" without asking, "ended" when input ended, else "yes" or "no"."""
+    if not is_terminal():
+        return "no terminal"
+    reply = _answer(ask, prompt)
+    if reply is None:
+        return "ended"
+    return "yes" if reply.strip().lower() in ("y", "yes") else "no"
+
+
 def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
                releases: releases_mod.Releases, installer: Installer, dashboard: Dashboard,
-               probe_server: Callable[[str], str | None], ask: Callable[[str], str]) -> int:
+               probe_server: Callable[[str], str | None], ask: Callable[[str], str],
+               is_terminal: Callable[[], bool]) -> int:
     from .web import HEALTH
 
     if not installer.is_tool_install():
@@ -573,9 +642,15 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
     print(f"claude-cost {release.version} is available (you have {current}).", file=out)
     if release.notes.strip():
         print(f"\n{release.notes.strip()}\n", file=out)
-    if not yes and (_answer(ask, "Update now? [y/N] ") or "").strip().lower() not in ("y", "yes"):
-        print("Update cancelled. Nothing was changed.", file=out)
-        return 0
+    if not yes:
+        answer = _confirm(ask, is_terminal, "Update now? [y/N] ")
+        if answer == "no terminal":
+            print("claude-cost: no terminal to confirm on, so nothing was updated. Add --yes to update.",
+                  file=err)
+            return 2
+        if answer in ("no", "ended"):
+            print("Update cancelled. Nothing was changed.", file=out)
+            return 0
 
     running = probe_server(f"http://{HOST}:{config.port}/") == HEALTH
 
@@ -628,8 +703,9 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
     return 0
 
 
-def cmd_uninstall(config: Config, out, err, *, purge: bool, installer: Installer, dashboard: Dashboard,
-                  probe_server: Callable[[str], str | None], ask: Callable[[str], str]) -> int:
+def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, installer: Installer,
+                  dashboard: Dashboard, probe_server: Callable[[str], str | None],
+                  ask: Callable[[str], str], is_terminal: Callable[[], bool]) -> int:
     from .web import HEALTH
 
     if not installer.is_tool_install():
@@ -640,14 +716,18 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, installer: Installer
     data = [store_file, *store_file.parent.glob(f"{store_file.name}-*"),
             *store_file.parent.glob(f"{store_file.name}.*.bak"),
             store_file.parent / releases_mod.CACHE_FILE, config.config_path]
-    if purge:
-        delete = True
+    if purge or keep_data:
+        delete = purge
     else:
-        reply = _answer(ask, "Also delete your data (Spotlights, settings)? [y/N] ")
-        if reply is None:
+        answer = _confirm(ask, is_terminal, "Also delete your data (Spotlights, settings)? [y/N] ")
+        if answer == "no terminal":
+            print("claude-cost: no terminal to confirm on, so nothing was removed. "
+                  "Add --purge to also delete your data, or --keep-data to keep it.", file=err)
+            return 2
+        if answer == "ended":
             print("Uninstall cancelled. Nothing was changed.", file=out)
             return 0
-        delete = reply.strip().lower() in ("y", "yes")
+        delete = answer == "yes"
     running = probe_server(f"http://{HOST}:{config.port}/") == HEALTH
     stopped = False
     try:
@@ -681,7 +761,8 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, installer: Installer
     return 0
 
 
-def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err) -> int:
+def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err,
+             ask: Callable[[str], str], is_terminal: Callable[[], bool]) -> int:
     """`root list` shows every Data root; `add`, `rename` and `remove` change them (root_ops)."""
     home = config_mod.home(env)
     if args.root_action == "add":
@@ -698,6 +779,21 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
         print(f"Renamed Data root {args.root} to {root.name}", file=out)
         return 0
     if args.root_action == "remove":
+        target, count = root_ops.plan_removal(config, home, args.root)
+        shown = "an unknown number of" if count is None else count  # the store could not be read to count
+        if args.dry_run:
+            print(f"would remove Data root {target.name} ({target.path}) and {shown} requests", file=out)
+            return 0
+        if not args.yes:
+            answer = _confirm(ask, is_terminal, f"Remove Data root {target.name} ({target.path}) and delete "
+                                                f"{shown} requests from the store? [y/N] ")
+            if answer == "no terminal":
+                print("claude-cost: no terminal to confirm on, so nothing was removed. "
+                      "Add --yes to remove, or --dry-run to preview.", file=err)
+                return 2
+            if answer != "yes":
+                print("Nothing removed.", file=out)
+                return 0
         root = root_ops.remove_root(config, home, args.root)
         print(f"Removed Data root {root.name} ({root.path}) and its data from the store", file=out)
         return 0
@@ -720,6 +816,9 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
         print(path, file=out)
     elif action == "get":
         setting = config_mod.get_setting(path, args.key, env)
+        if args.json:
+            print(json.dumps({"name": setting.name, "value": setting.typed_value, "source": setting.source}), file=out)
+            return 0
         detected = "  (source: default (detected))" if setting.source == "default (detected)" else ""
         print(f"{setting.value}{detected}", file=out)
     elif action == "set":
@@ -731,6 +830,10 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
             print(f"claude-cost: cannot run the editor: {e}", file=err)
             return 1
         return getattr(result, "returncode", 0) or 0
+    elif args.json:
+        print(json.dumps([{"name": v.name, "value": v.typed_value, "default": v.typed_default,
+                           "source": v.source} for v in config_mod.describe_settings(path, env)], indent=2),
+              file=out)
     else:
         for v in config_mod.describe_settings(path, env):
             print(f"{v.name} = {v.value}  (default: {v.default}, source: {v.source})", file=out)
@@ -738,7 +841,10 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
 
 
 def _positive_int(text: str) -> int:
-    n = int(text)
+    try:
+        n = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer: {text!r}") from None
     if n < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return n
@@ -752,113 +858,170 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
          run_editor: Callable[[list[str]], object] = subprocess.run,
          releases: releases_mod.Releases | None = None,
          installer: Installer | None = None, dashboard: Dashboard | None = None,
-         ask: Callable[[str], str] = input) -> int:
+         ask: Callable[[str], str] = input,
+         is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty()) -> int:
     """Entry point with injectable env/clock/server so tests never touch real state."""
     env = os.environ if env is None else env
     out = out or sys.stdout
     err = err or sys.stderr
     parser = argparse.ArgumentParser(prog="claude-cost")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {_version()}")
+    sub = parser.add_subparsers(dest="command")
     root_help = "count only this Data root, by name or path (repeatable; default: all)"
 
     def add_root(p, help=root_help):
         p.add_argument("--root", action="append", default=[], help=help)
-    add_root(sub.add_parser("today", help="print today's spend"))
-    add_root(sub.add_parser("week", help="print this calendar week's spend compared with the previous week"))
-    p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
+
+    def add_cmd(subs, name, text, *examples):
+        return subs.add_parser(name, help=text, description=text, formatter_class=argparse.RawDescriptionHelpFormatter,
+                               epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
+
+    def add_group(subs, name, text, dest):
+        group = subs.add_parser(name, help=text, description=text)
+        return group, group.add_subparsers(dest=dest)
+    json_help = "print JSON on stdout instead of text"
+    for name, text, examples in (
+            ("today", "print today's spend", ("claude-cost today", "claude-cost today --json")),
+            ("week", "print this calendar week's spend compared with the previous week",
+             ("claude-cost week", "claude-cost week --json --root work"))):
+        p = add_cmd(sub, name, text, *examples)
+        add_root(p)
+        p.add_argument("--json", action="store_true", help=json_help)
+    p_drains = add_cmd(sub, "drains", "list findings: Drains and Opportunities",
+                       "claude-cost drains", "claude-cost drains --since 7d --json")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     add_root(p_drains)
-    add_root(sub.add_parser("compact", help="show the learned Compact threshold per model"))
-    p_ext = sub.add_parser("extensions", help="spend by Extension (skills, agents and MCP servers; MCP cost "
-                                              "is an estimate): cost, share, invocations and average per invocation")
-    p_skills = sub.add_parser("skills", help="deprecated: use `extensions --kind skill`")
+    p_drains.add_argument("--json", action="store_true", help=json_help)
+    p_compact = add_cmd(sub, "compact", "show the learned Compact threshold per model",
+                        "claude-cost compact", "claude-cost compact --json")
+    p_compact.add_argument("--json", action="store_true", help=json_help)
+    add_root(p_compact)
+    p_ext = add_cmd(sub, "extensions", "spend by Extension (skills, agents and MCP servers; MCP cost "
+                                       "is an estimate): cost, share, invocations and average per invocation",
+                    "claude-cost extensions", "claude-cost extensions --kind skill,mcp --top 5 --json")
+    p_skills = add_cmd(sub, "skills", "deprecated: use `extensions --kind skill`", "claude-cost skills --top 5")
     for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
         p_cmd.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
                            help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
         p_cmd.add_argument("--top", type=_positive_int, metavar="N", help=f"only the N costliest {noun}")
-        p_cmd.add_argument("--json", action="store_true")
+        p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
     p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS",
                        help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
-    sub.add_parser("prices", help="list the price table in effect and unpriced models")
-    p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
+    add_cmd(sub, "prices", "list the price table in effect and unpriced models",
+            "claude-cost prices", "claude-cost prices --json").add_argument("--json", action="store_true",
+                                                                           help=json_help)
+    p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store",
+                       "claude-cost ingest", "claude-cost ingest --rebuild")
     add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
     p_ingest.add_argument("--rebuild", action="store_true",
                           help="re-read every transcript that still exists and recompute all requests")
-    p_update = sub.add_parser("update", help="install the latest Release")
+    p_update = add_cmd(sub, "update", "install the latest Release", "claude-cost update", "claude-cost update --yes")
     p_update.add_argument("--yes", action="store_true", help="don't ask for confirmation")
-    p_uninstall = sub.add_parser("uninstall", help="remove claude-cost (never uv)")
-    p_uninstall.add_argument("--purge", action="store_true", help="also delete your data, without asking")
-    sub.add_parser("migrate", help="bring the store up to date with this version")
-    p_serve = sub.add_parser("serve", help="start the web dashboard on 127.0.0.1")
+    p_uninstall = add_cmd(sub, "uninstall", "remove claude-cost (never uv)",
+                          "claude-cost uninstall", "claude-cost uninstall --keep-data", "claude-cost uninstall --purge")
+    uninstall_data = p_uninstall.add_mutually_exclusive_group()
+    uninstall_data.add_argument("--purge", action="store_true", help="also delete your data, without asking")
+    uninstall_data.add_argument("--keep-data", action="store_true",
+                                help="keep your data (Spotlights, settings), without asking")
+    add_cmd(sub, "migrate", "bring the store up to date with this version", "claude-cost migrate")
+    p_serve = add_cmd(sub, "serve", "start the web dashboard on 127.0.0.1",
+                      "claude-cost serve", "claude-cost serve --browser none")
     p_serve.add_argument("--browser", choices=["default", "none"],
                          help="none: don't open a browser (also BROWSER=none)")
-    spot = sub.add_parser("spotlight", help="list, show, create and edit Spotlights")
-    spot_sub = spot.add_subparsers(dest="spotlight_action", required=True)
-    sp = spot_sub.add_parser("list", help="every Spotlight with its total")
-    sp.add_argument("--json", action="store_true")
+    spot, spot_sub = add_group(sub, "spotlight", "list, show, create and edit Spotlights", "spotlight_action")
+    sp = add_cmd(spot_sub, "list", "every Spotlight with its total",
+                 "claude-cost spotlight list", "claude-cost spotlight list --json", "claude-cost spotlight list --dismissed")
+    sp.add_argument("--json", action="store_true", help=json_help)
     sp.add_argument("--dismissed", action="store_true", help="list Dismissed keys instead")
     add_root(sp)
     for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
                              ("restore-key", "show a Dismissed key's Auto-spotlight again, with everything it had")):
-        spot_sub.add_parser(action, help=helptext).add_argument("key")
-    sp = spot_sub.add_parser("show", help="one Spotlight: included Spotlights and sessions")
-    sp.add_argument("name")
-    add_root(sp)
-    sp.add_argument("--json", action="store_true")
-    sp = spot_sub.add_parser("rename", help="rename a Spotlight (any Spotlight, to a non-empty name)")
+        add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1") \
+            .add_argument("key", help="the key of an Auto-spotlight")
+    sp = add_cmd(spot_sub, "show", "one Spotlight: included Spotlights and sessions",
+                 "claude-cost spotlight show Checkout", "claude-cost spotlight show Checkout --json")
     sp.add_argument("name", help="id, key or unique name")
-    sp.add_argument("new_name")
+    add_root(sp)
+    sp.add_argument("--json", action="store_true", help=json_help)
+    sp = add_cmd(spot_sub, "rename", "rename a Spotlight (any Spotlight, to a non-empty name)",
+                 "claude-cost spotlight rename Checkout Payments")
+    sp.add_argument("name", help="id, key or unique name")
+    sp.add_argument("new_name", help="the new name")
     for action, helptext in (("lock", "lock an Auto-spotlight: its Key matches become Picked sessions and "
                                       "sessions carrying its key are only suggested"),
                              ("unlock", "unlock an Auto-spotlight: Key matches join automatically again")):
-        spot_sub.add_parser(action, help=helptext).add_argument("name", help="id or key of an Auto-spotlight")
-    sp = spot_sub.add_parser("suggestions", help="every pending Suggested session, grouped by key")
+        add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1") \
+            .add_argument("name", help="id or key of an Auto-spotlight")
+    sp = add_cmd(spot_sub, "suggestions", "every pending Suggested session, grouped by key",
+                 "claude-cost spotlight suggestions", "claude-cost spotlight suggestions --json")
     add_root(sp)
-    sp.add_argument("--json", action="store_true")
-    sp = spot_sub.add_parser("search", help="find sessions by key or text, ranked as the web picker does")
-    sp.add_argument("text")
+    sp.add_argument("--json", action="store_true", help=json_help)
+    sp = add_cmd(spot_sub, "search", "find sessions by key or text, ranked as the web picker does",
+                 "claude-cost spotlight search checkout", "claude-cost spotlight search PROJ-1 --json")
+    sp.add_argument("text", help="a key or words to look for")
     add_root(sp)
-    sp.add_argument("--json", action="store_true")
-    sp = spot_sub.add_parser("create", help="create a Spotlight")
-    sp.add_argument("name")
+    sp.add_argument("--json", action="store_true", help=json_help)
+    sp = add_cmd(spot_sub, "create", "create a Spotlight and print its id",
+                 "claude-cost spotlight create Checkout",
+                 "claude-cost spotlight create Checkout --session 1a2b3c4d")
+    sp.add_argument("name", help="the new Spotlight's name (duplicates are allowed)")
     sp.add_argument("--session", action="append", default=[], help="Picked session id (repeatable)")
     sp.add_argument("--include", action="append", default=[], help="Spotlight to include (repeatable)")
-    spot_sub.add_parser("delete", help="delete a Spotlight").add_argument("name")
+    sp = add_cmd(spot_sub, "delete", "delete a Spotlight",
+                 "claude-cost spotlight delete Checkout --dry-run", "claude-cost spotlight delete Checkout --yes")
+    sp.add_argument("name", help="id, key or unique name")
+    sp.add_argument("--yes", action="store_true", help="delete without asking")
+    sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and change nothing")
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
                              ("restore", "restore Dismissed sessions of an Auto-spotlight")):
-        sp = spot_sub.add_parser(action, help=helptext)
-        sp.add_argument("name")
-        sp.add_argument("session", nargs="+")
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout 1a2b3c4d 5e6f7a8b")
+        sp.add_argument("name", help="id, key or unique name of the Spotlight")
+        sp.add_argument("session", nargs="+", help="session id (one or more)")
     for action, helptext in (("include", "include Spotlights"), ("exclude", "stop including Spotlights")):
-        sp = spot_sub.add_parser(action, help=helptext)
-        sp.add_argument("name")
-        sp.add_argument("other", nargs="+")
-    root = sub.add_parser("root", help="list, add, rename and remove Data roots")
-    root_sub = root.add_subparsers(dest="root_action", required=True)
-    sp = root_sub.add_parser("add", help="add a Data root and read it")
-    sp.add_argument("path")
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout Payments")
+        sp.add_argument("name", help="id, key or unique name of the including Spotlight")
+        sp.add_argument("other", nargs="+", help="id, key or unique name of a Spotlight (one or more)")
+    root, root_sub = add_group(sub, "root", "list, add, rename and remove Data roots", "root_action")
+    sp = add_cmd(root_sub, "add", "add a Data root and read it",
+                 "claude-cost root add ~/.claude-work --name work")
+    sp.add_argument("path", help="the Data root's folder (a Claude config folder)")
     sp.add_argument("--name", help="a unique name (default: the account email, then the folder name)")
     sp.add_argument("--desktop-store", help="Desktop session store folder of this root")
-    sp = root_sub.add_parser("rename", help="change a Data root's name; its data stays")
+    sp = add_cmd(root_sub, "rename", "change a Data root's name; its data stays",
+                 "claude-cost root rename work office")
     sp.add_argument("root", help="name or path")
-    sp.add_argument("new_name")
-    root_sub.add_parser("remove", help="remove a Data root and delete its requests from the store") \
-        .add_argument("root", help="name or path")
-    root_sub.add_parser("list", help="every Data root: name, path, account and Desktop session store") \
-        .add_argument("--json", action="store_true")
-    cfg = sub.add_parser("config", help="show or change settings in config.toml")
-    cfg_sub = cfg.add_subparsers(dest="config_action")
-    cfg_sub.add_parser("path", help="print the config file location")
-    cfg_sub.add_parser("edit", help="open the config file in $EDITOR")
-    cfg_get = cfg_sub.add_parser("get", help="print one setting")
-    cfg_get.add_argument("key")
-    cfg_set = cfg_sub.add_parser("set", help="validate and write one setting")
-    cfg_set.add_argument("key")
-    cfg_set.add_argument("value")
+    sp.add_argument("new_name", help="the new name")
+    sp = add_cmd(root_sub, "remove", "remove a Data root and delete its requests from the store",
+                 "claude-cost root remove work --dry-run", "claude-cost root remove work --yes")
+    sp.add_argument("root", help="name or path")
+    sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    sp.add_argument("--dry-run", action="store_true", help="print what would be removed and change nothing")
+    add_cmd(root_sub, "list", "every Data root: name, path, account and Desktop session store",
+            "claude-cost root list", "claude-cost root list --json") \
+        .add_argument("--json", action="store_true", help=json_help)
+    cfg = add_cmd(sub, "config", "show or change settings in config.toml",
+                  "claude-cost config", "claude-cost config --json")
+    cfg.add_argument("--json", action="store_true", help=json_help)
+    cfg_sub = cfg.add_subparsers(dest="config_action", title="subcommands")
+    add_cmd(cfg_sub, "path", "print the config file location", "claude-cost config path")
+    add_cmd(cfg_sub, "edit", "open the config file in $EDITOR", "claude-cost config edit")
+    cfg_get = add_cmd(cfg_sub, "get", "print one setting",
+                      "claude-cost config get store_path", "claude-cost config get store_path --json")
+    cfg_get.add_argument("key", help="the setting's name (see `claude-cost config`)")
+    cfg_get.add_argument("--json", action="store_true", default=argparse.SUPPRESS,  # keep `config --json get`
+                         help=json_help)
+    cfg_set = add_cmd(cfg_sub, "set", "validate and write one setting", "claude-cost config set timezone UTC")
+    cfg_set.add_argument("key", help="the setting's name (see `claude-cost config`)")
+    cfg_set.add_argument("value", help="the new value")
     args = parser.parse_args(argv)
+    for missing, group in ((args.command is None, parser),
+                           (args.command == "spotlight" and args.spotlight_action is None, spot),
+                           (args.command == "root" and args.root_action is None, root)):
+        if missing:
+            group.print_help(err)
+            return 2
 
     try:
         if args.command == "config":
@@ -877,7 +1040,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     update_available = _update_checker(config, now_fn, releases)
     try:
         code = _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, focus_tab,
-                         probe_server, update_available, releases, installer, dashboard, ask)
+                         probe_server, update_available, releases, installer, dashboard, ask, is_terminal)
     except store.StoreError as e:
         return _store_failure(e, config.store_path, err)
     except BrokenPipeError:
@@ -895,30 +1058,31 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
 
 def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, focus_tab,
-              probe_server, update_available, releases, installer, dashboard, ask) -> int:
+              probe_server, update_available, releases, installer, dashboard, ask, is_terminal) -> int:
     if args.command == "update":
         return cmd_update(config, env, out, err, yes=args.yes, releases=releases or releases_mod.github_latest,
                           installer=installer or UvToolInstaller(), dashboard=dashboard or Dashboard(),
-                          probe_server=probe_server or _probe_server, ask=ask)
+                          probe_server=probe_server or _probe_server, ask=ask, is_terminal=is_terminal)
     if args.command == "uninstall":
-        return cmd_uninstall(config, out, err, purge=args.purge, installer=installer or UvToolInstaller(),
+        return cmd_uninstall(config, out, err, purge=args.purge, keep_data=args.keep_data, installer=installer or UvToolInstaller(),
                              dashboard=dashboard or Dashboard(), probe_server=probe_server or _probe_server,
-                             ask=ask)
+                             ask=ask, is_terminal=is_terminal)
     if args.command == "migrate":
         return cmd_migrate(config, out)
     if args.command == "root":
-        return cmd_root(args, config, env, now_fn(), out, err)
+        return cmd_root(args, config, env, now_fn(), out, err, ask, is_terminal)
     if args.command in ("today", "week", "drains", "compact"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.command == "compact":
-            return cmd_compact(config, now_fn(), out, err, selected)
+            return cmd_compact(config, now_fn(), out, err, selected, args.json)
         if args.command == "drains":
             try:
-                return cmd_drains(config, now_fn(), out, err, args.since, selected)
+                return cmd_drains(config, now_fn(), out, err, args.since, selected, args.json)
             except ConfigError as e:
                 print(f"claude-cost: {e}", file=err)
                 return 2
-        return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected)
+        return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected,
+                                                                    args.json)
     if args.command == "extensions":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind, selected)
@@ -929,11 +1093,11 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",),
                               selected, legacy_skills=True)
     if args.command == "prices":
-        return cmd_prices(config, now_fn(), out, err)
+        return cmd_prices(config, now_fn(), out, err, args.json)
     if args.command == "spotlight":
         try:
             selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
-            return cmd_spotlight(args, config, now_fn(), out, err, selected)
+            return cmd_spotlight(args, config, now_fn(), out, err, selected, ask, is_terminal)
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1

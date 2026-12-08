@@ -98,7 +98,7 @@ def test_add_remove_include_exclude_delete(cenv):
     assert show(cenv, "S")["includes"] == 2
     ok(["exclude", "S", "PROJ-1"], cenv)
     assert [i["name"] for i in show(cenv, "S")["included"]] == ["PROJ-2"]
-    ok(["delete", "S"], cenv)
+    ok(["delete", "S", "--yes"], cenv)
     assert "S" not in names(cenv)
 
 
@@ -120,7 +120,8 @@ def test_search_uses_the_picker_ranking(cenv):
 def test_unknown_spotlights_are_one_line_errors(cenv):
     ok(["create", "S"], cenv)
     fails(["show", "Nope"], cenv, "Nope")
-    fails(["delete", "Nope"], cenv, "Nope")
+    for flags in ([], ["--dry-run"], ["--yes"], ["--yes", "--dry-run"]):
+        fails(["delete", "Nope", *flags], cenv, "Nope")
     fails(["add", "Nope", "aaaa1111"], cenv, "Nope")
     fails(["remove", "Nope", "aaaa1111"], cenv, "Nope")
     fails(["include", "Nope", "PROJ-1"], cenv, "Nope")
@@ -193,3 +194,76 @@ def test_a_failed_multi_argument_command_changes_nothing(cenv):
     fails(["exclude", "S", "PROJ-1", "nosuch"], cenv, "nosuch")
     fails(["restore", "PROJ-1", "aaaa1111", "ghost"], cenv, "ghost")
     assert {n: show(cenv, n) for n in before} == before
+
+
+def test_create_prints_only_the_new_id_and_show_accepts_it(cenv):
+    first = ok(["create", "Sprint"], cenv)
+    second = ok(["create", "Sprint"], cenv)  # duplicate names stay allowed (ADR-0004)
+    assert first.endswith("\n") and first.strip() and first.strip() == first[:-1]
+    assert " " not in first.strip() and second != first
+    shown = json.loads(ok(["show", first.strip(), "--json"], cenv))
+    assert shown["name"] == "Sprint"
+
+
+def delete(env, extra, *, terminal, reply="y"):
+    out, err = io.StringIO(), io.StringIO()
+    asked = []
+    code = cli.main(["spotlight", "delete", "S", *extra], env=env, now=NOW, out=out, err=err,
+                    ask=lambda p: asked.append(p) or reply, is_terminal=lambda: terminal)
+    return code, out.getvalue(), err.getvalue(), asked
+
+
+def test_delete_on_a_terminal_asks_naming_the_spotlight(cenv):
+    ok(["create", "S"], cenv)
+    code, out, err, asked = delete(cenv, [], terminal=True, reply="y")
+    assert code == 0 and "S" in asked[0] and "S" not in names(cenv)
+
+
+@pytest.mark.parametrize("reply", ["n", ""])
+def test_delete_declined_or_ended_changes_nothing(cenv, reply):
+    ok(["create", "S"], cenv)
+    code, out, err, _ = delete(cenv, [], terminal=True, reply=reply)
+    assert code == 0 and "S" in names(cenv)
+
+
+def test_delete_yes_skips_the_prompt(cenv):
+    ok(["create", "S"], cenv)
+    code, out, err, asked = delete(cenv, ["--yes"], terminal=True)
+    assert (code, asked) == (0, []) and "S" not in names(cenv)
+
+
+def test_delete_without_a_terminal_or_yes_exits_2(cenv):
+    ok(["create", "S"], cenv)
+    code, out, err, asked = delete(cenv, [], terminal=False)
+    assert (code, out, asked) == (2, "", [])
+    assert "--yes" in err and "--dry-run" in err and "S" in names(cenv)
+
+
+@pytest.mark.parametrize("extra", [["--dry-run"], ["--dry-run", "--yes"]])
+def test_delete_dry_run_prints_and_changes_nothing(cenv, extra):
+    sid = ok(["create", "S"], cenv).strip()
+    code, out, err, asked = delete(cenv, extra, terminal=False)
+    assert (code, out, asked) == (0, f"would delete Spotlight S (id {sid})\n", [])
+    assert "S" in names(cenv)
+
+
+def _store_bytes(env):
+    from claude_cost.config import load_config
+    return load_config(env).store_path.read_bytes()
+
+
+@pytest.mark.parametrize("extra, terminal, reply", [(["--dry-run"], False, "y"), ([], False, "y"),
+                                                    ([], True, "n")])
+def test_a_refused_delete_does_not_ingest_or_touch_the_store(cenv, root, extra, terminal, reply):
+    ok(["create", "S"], cenv)
+    root.write_transcript("p", "dddd4444", [req("m4", "2026-10-29T04:00:00Z", output=M)])  # ingest would write
+    before = _store_bytes(cenv)
+    delete(cenv, extra, terminal=terminal, reply=reply)
+    assert _store_bytes(cenv) == before
+
+
+def test_delete_with_no_store_yet_is_a_plain_unknown_spotlight_and_creates_none(cenv):
+    from claude_cost.config import load_config
+    code, out, err, _ = delete(cenv, ["--dry-run"], terminal=False)
+    assert code == 1 and "no Spotlight named 'S'" in err and out == ""
+    assert not load_config(cenv).store_path.exists()
