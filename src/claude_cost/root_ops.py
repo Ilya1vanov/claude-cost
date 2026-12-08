@@ -108,14 +108,16 @@ def plan_removal(config: Config, home: Path, root: str) -> tuple[DataRootInfo, i
     target = match_root(config.roots, root, home)
     if len(config.roots) == 1:
         raise RootError(f"{target.name} is the last Data root; add another before removing it")
-    conn = store.connect(config.store_path)
-    try:
-        (count,) = conn.execute(
-            "SELECT COUNT(*) FROM requests r WHERE r.data_root = ? AND r.message_id NOT LIKE '%#advisor-%' "
-            "AND NOT EXISTS (SELECT 1 FROM request_copies c WHERE c.message_id = r.message_id AND c.path NOT IN "
-            "(SELECT path FROM ingest_files WHERE data_root = ?))", (str(target.path),) * 2).fetchone()
-    finally:
-        conn.close()
+    count = 0
+    if config.store_path.exists():  # read-only: a preview creates, migrates and writes nothing
+        conn = sqlite3.connect(f"{config.store_path.as_uri()}?mode=ro", uri=True)
+        try:
+            count = sum(1 for m in _removal(conn, target.path)[3] if "#advisor-" not in m and conn.execute(
+                "SELECT 1 FROM requests WHERE message_id = ?", (m,)).fetchone())
+        except sqlite3.OperationalError:  # a store without the tables yet holds nothing to delete
+            pass
+        finally:
+            conn.close()
     return target, count
 
 
@@ -138,6 +140,20 @@ def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:
     return target
 
 
+def _removal(conn: sqlite3.Connection, root: Path) -> tuple[list[str], set[str], set[str], set[str]]:
+    """What removing `root` takes, read without changing anything: the root's transcript paths, their
+    stems, the Requests another root's copy also holds (kept, owned by that copy afterwards) and the
+    Request ids that go. The one place both the preview and `delete_root_data` decide this."""
+    files = conn.execute("SELECT path, file_stem FROM ingest_files WHERE data_root = ?", (str(root),)).fetchall()
+    paths, stems = [r[0] for r in files], {r[1] for r in files}
+    mids = {r[0] for r in conn.execute("SELECT message_id FROM requests WHERE data_root = ?", (str(root),))}
+    mids |= {r[0] for p in paths for r in conn.execute("SELECT message_id FROM request_copies WHERE path = ?", (p,))}
+    own = set(paths)
+    kept = {m for m in mids if any(r[0] not in own for r in conn.execute(
+        "SELECT path FROM request_copies WHERE message_id = ?", (m,)))}  # held by another root
+    return paths, stems, kept, mids - kept
+
+
 def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None,
                      compact_settings: tuple[int, int] = (MIN_SAMPLE, STEP)) -> None:
     """Delete a root's requests, ingest state, request copies, transcript links and the rows of
@@ -146,19 +162,13 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
     A Request another root also holds is owned by that root's copy afterwards."""
     table = pricing.PRICE_TABLE if price_table is None else price_table
     with conn:
-        files = conn.execute("SELECT path, file_stem FROM ingest_files WHERE data_root = ?", (str(root),)).fetchall()
-        paths, stems = [r[0] for r in files], {r[1] for r in files}
-        mids = [r[0] for r in conn.execute("SELECT message_id FROM requests WHERE data_root = ?", (str(root),))]
-        mids += [r[0] for p in paths for r in conn.execute(
-            "SELECT message_id FROM request_copies WHERE path = ?", (p,))]
+        paths, stems, kept, doomed = _removal(conn, root)
         for p in paths:
             for t in _PATH_TABLES:
                 conn.execute(f"DELETE FROM {t} WHERE path = ?", (p,))
-        kept = {m for m in set(mids) if conn.execute(
-            "SELECT 1 FROM request_copies WHERE message_id = ?", (m,)).fetchone()}  # held by another root
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS _gone (message_id TEXT PRIMARY KEY)")
         conn.execute("DELETE FROM _gone")
-        for m in set(mids) - kept:  # the Request and its Advisor calls ("<id>#advisor-<n>"), by index range
+        for m in doomed:  # the Request and its Advisor calls ("<id>#advisor-<n>"), by index range
             conn.execute("INSERT OR IGNORE INTO _gone VALUES (?)", (m,))
             conn.execute("INSERT OR IGNORE INTO _gone SELECT message_id FROM requests "
                          "WHERE message_id >= ? AND message_id < ?", (m + "#advisor-", m + "#advisor."))

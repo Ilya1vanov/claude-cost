@@ -413,3 +413,50 @@ def test_add_writes_the_default_name_so_it_never_moves(tmp_path, configure):
     assert cfg["data_roots"] == [str(one.path), {"path": str(two_.path), "name": "claude-2"}]
     ok(["root", "rename", "claude", "first"], env)  # the first root's name frees up "claude"
     assert names(env) == ["first", "claude-2"]  # the second keeps its name
+
+
+def _store_path(env):
+    from claude_cost.config import load_config
+    return load_config(env).store_path
+
+
+@pytest.mark.parametrize("flags, terminal, reply", [(["--dry-run"], False, "y"), ([], False, "y"), ([], True, "n")])
+def test_a_refused_remove_leaves_the_store_untouched(two, flags, terminal, reply):
+    b, env = _three(two)
+    b.append_to_transcript("p", "bbbb2222", [req("m9", "2026-10-29T05:00:00Z", output=M)])  # ingest would write
+    before = _store_path(env).read_bytes()
+    run(["root", "remove", "b", *flags], env, is_terminal=lambda: terminal, ask=lambda p: reply)
+    assert _store_path(env).read_bytes() == before
+
+
+def test_a_dry_run_before_any_ingest_creates_no_store(tmp_path, configure):
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    b.write_transcript("p", "bbbb2222", [req("m2", "2026-10-29T02:00:00Z", output=M)])
+    env = configure(a, b)
+    assert ok(["root", "remove", "b", "--dry-run"], env).endswith(" and 0 requests\n")
+    assert not _store_path(env).exists()
+
+
+def _request_rows(env):
+    import sqlite3
+    conn = sqlite3.connect(_store_path(env))
+    try:
+        return conn.execute("SELECT COUNT(*) FROM requests WHERE message_id NOT LIKE '%#advisor-%'").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_the_previewed_count_is_what_remove_deletes_including_a_request_held_under_two_roots(tmp_path, configure):
+    a, b, c = (DataRoot(tmp_path / n) for n in "abc")
+    for r in (a, b):  # m1 under two roots
+        r.write_transcript("p", "cccc3333", [req("m1", "2026-10-29T01:00:00Z", output=M)])
+    b.write_transcript("p", "dddd4444", [req("m2", "2026-10-29T02:00:00Z", output=M),
+                                         req("m3", "2026-10-29T03:00:00Z", output=M)])
+    c.write_transcript("p", "dddd4444", [req("m3", "2026-10-29T03:00:00Z", output=M)])  # m3 under b and c
+    env = configure(a, b, c)
+    ok(["ingest"], env)
+    for victim in ("b", "a"):
+        before = _request_rows(env)
+        preview = int(ok(["root", "remove", victim, "--dry-run"], env).split(" and ")[1].split()[0])
+        ok(["root", "remove", victim, "--yes"], env)
+        assert before - _request_rows(env) == preview

@@ -34,13 +34,13 @@ The steps live in [`docs/agent-setup.md`](docs/agent-setup.md). It uses the same
 
 ## Update
 
-Run `claude-cost update`. It shows what changed, asks you to confirm (`--yes` skips the question), backs up your data, installs the new version and upgrades your data. If anything fails, your data is left as it was and the previous version is reinstalled. claude-cost also tells you, at most once a day, when a newer release exists. Already on the latest release? `update` says so and does nothing. Re-running the install line also works.
+Run `claude-cost update`. It shows what changed, asks you to confirm (`--yes` skips the question; without a terminal and without `--yes` it changes nothing, names `--yes` on stderr and exits 2), backs up your data, installs the new version and upgrades your data. If anything fails, your data is left as it was and the previous version is reinstalled. claude-cost also tells you, at most once a day, when a newer release exists. Already on the latest release? `update` says so and does nothing. Re-running the install line also works.
 
 The once-a-day check described under Install is the only network call besides `update` itself; the opt-out is the same.
 
 ## Uninstall
 
-Run `claude-cost uninstall`. It removes claude-cost and asks whether to also delete your data (Spotlights, settings); the default keeps it. `--purge` deletes the data without asking. It never removes `uv`.
+Run `claude-cost uninstall`. It removes claude-cost and asks whether to also delete your data (Spotlights, settings); the default keeps it. `--purge` deletes the data without asking, `--keep-data` keeps it without asking (the two cannot be combined). Without a terminal (a script, an agent) and with neither flag, it changes nothing, names both flags on stderr and exits 2. It never removes `uv`.
 
 By hand: `uv tool uninstall claude-cost`. Your data is the claude-cost data folder, `<home>/.local/share/claude-cost/` by default (`store.sqlite`, its backups and the update-check cache; `CLAUDE_COST_DATA_DIR` moves it), and the settings file `<home>/.config/claude-cost/config.toml` by default (`CLAUDE_COST_CONFIG_DIR` moves it; `claude-cost config path` prints where). Delete them to remove everything.
 
@@ -49,7 +49,12 @@ By hand: `uv tool uninstall claude-cost`. Your data is the claude-cost data fold
 The dashboard's **Explore** page (`/explore`, CSV at `/explore.csv`) filters spend and splits it into a Breakdown by any dimension.
 
 ```
-claude-cost today      # today's spend
+claude-cost today [--json]  # today's spend
+claude-cost week [--json]   # this week against the previous week
+claude-cost drains [--since DATE|Nd] [--json]  # Drains and Opportunities; JSON gives each finding's id and a low-high avoidable range, never totalled
+claude-cost compact [--json]  # the learned Compact threshold per model
+claude-cost prices [--json]   # the price table in effect and unpriced models
+claude-cost config [--json]   # every setting; `config get KEY [--json]` one setting (typed JSON values)
 claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week, drains, compact,
                                       # extensions, skills and spotlight list/show/suggestions/search; with 2+ roots, a `Data roots:` line
                                       # on stderr names the roots counted (stdout is unchanged)
@@ -59,12 +64,12 @@ claude-cost serve      # dashboard on http://127.0.0.1:8765/; reuses an open Chr
 claude-cost serve --browser=none  # same, without opening a browser (or BROWSER=none)
 claude-cost --version  # installed version
 claude-cost update [--yes]        # install the latest release, backing up and upgrading your data
-claude-cost uninstall [--purge]   # remove claude-cost; asks before deleting your data
+claude-cost uninstall [--purge|--keep-data]  # remove claude-cost; asks before deleting your data unless a flag answers
 claude-cost migrate    # upgrade the data store to this version's format (also done automatically on use)
 claude-cost root list [--json]    # every Data root: name, path, account, Desktop session store
 claude-cost root add <path> [--name N] [--desktop-store DIR]   # check, save to config.toml, read it
 claude-cost root rename <root> <name>   # <root> is a name or a path
-claude-cost root remove <root>          # also deletes its requests from the store; Spotlights stay
+claude-cost root remove <root> [--yes] [--dry-run]  # also deletes its requests from the store; Spotlights stay
 claude-cost ingest --root <root>        # read only these roots (repeatable)
 
 # Spotlights from Bash (any Claude session can drive these; no LLM or Jira inside claude-cost)
@@ -72,13 +77,15 @@ claude-cost spotlight list [--json]
 claude-cost spotlight show "Sprint 5" [--json]
 claude-cost spotlight rename "Sprint 5" "Sprint 6"     # any Spotlight; names need not be unique
 claude-cost spotlight search PROJ-12 [--json]        # same ranking as the web picker; prints full session ids
-claude-cost spotlight create "Sprint 5" [--session ID]... [--include SPOTLIGHT]...
+claude-cost spotlight create "Sprint 5" [--session ID]... [--include SPOTLIGHT]...   # prints the new id: id=$(claude-cost spotlight create NAME)
 claude-cost spotlight add "Sprint 5" ID...           # Picked sessions
 claude-cost spotlight remove "Sprint 5" ID...
 claude-cost spotlight include "Sprint 5" PROJ-12 PROJ-13   # Included spotlights, one level of nesting
 claude-cost spotlight exclude "Sprint 5" PROJ-13
-claude-cost spotlight delete "Sprint 5"
+claude-cost spotlight delete "Sprint 5" [--yes] [--dry-run]
 ```
+
+Destructive commands (`update`, `uninstall`, `root remove`, `spotlight delete`) ask only on a terminal. `--yes` answers for you (`uninstall` takes `--purge` or `--keep-data`), and `--dry-run` (`root remove`, `spotlight delete`) prints what would change on stdout and changes nothing. Without a terminal and without such a flag they change nothing, name the flag to add on stderr and exit 2; the same holds for a refused or previewed run, which neither reads transcripts nor writes the store. `--json` prints JSON on stdout (snake_case fields, costs as numbers in dollars, ISO dates, typed setting values) and suppresses the update notice; the `Data roots:` line stays on stderr.
 
 Every Spotlight command takes a Spotlight by id, key or name (a name only while exactly one Spotlight has it; otherwise it fails listing the ids). Spotlight commands ingest first, call the same `QueryService` operations as the web, and on a bad name, session id or nesting print one `claude-cost: ...` line to stderr and exit 1. `--json` shapes: `list` is an array of `{id, name, key, kind, total, requests, sessions, includes, first_activity, last_activity}`; `show` is that object plus `picked` (ids), `included` (`{id, name, kind, cost, sessions}`) and `members` (`{id, label, cost, requests, joined_as, picked, key_matched, via}`); `search` is an array of `{id, label, cost, kind}`.
 

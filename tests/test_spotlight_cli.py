@@ -245,3 +245,25 @@ def test_delete_dry_run_prints_and_changes_nothing(cenv, extra):
     code, out, err, asked = delete(cenv, extra, terminal=False)
     assert (code, out, asked) == (0, f"would delete Spotlight S (id {sid})\n", [])
     assert "S" in names(cenv)
+
+
+def _store_bytes(env):
+    from claude_cost.config import load_config
+    return load_config(env).store_path.read_bytes()
+
+
+@pytest.mark.parametrize("extra, terminal, reply", [(["--dry-run"], False, "y"), ([], False, "y"),
+                                                    ([], True, "n")])
+def test_a_refused_delete_does_not_ingest_or_touch_the_store(cenv, root, extra, terminal, reply):
+    ok(["create", "S"], cenv)
+    root.write_transcript("p", "dddd4444", [req("m4", "2026-10-29T04:00:00Z", output=M)])  # ingest would write
+    before = _store_bytes(cenv)
+    delete(cenv, extra, terminal=terminal, reply=reply)
+    assert _store_bytes(cenv) == before
+
+
+def test_delete_with_no_store_yet_is_a_plain_unknown_spotlight_and_creates_none(cenv):
+    from claude_cost.config import load_config
+    code, out, err, _ = delete(cenv, ["--dry-run"], terminal=False)
+    assert code == 1 and "no Spotlight named 'S'" in err and out == ""
+    assert not load_config(cenv).store_path.exists()

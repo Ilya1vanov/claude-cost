@@ -16,6 +16,9 @@ the version it tags; the release check fails when the tag has no entry.
 - `claude-cost update` and `claude-cost uninstall` now ask only when run in a terminal. Without one (a script, an agent) and without a flag that answers the question, they change nothing, name the flag to add on stderr and exit 2; before, they said "cancelled" and exited 0. `update` takes `--yes`; `uninstall` takes `--purge` (also delete your data) or the new `--keep-data` (remove the tool, keep your data), and the two cannot be combined.
 - `claude-cost spotlight delete NAME` now asks first on a terminal. Without one it changes nothing, names `--yes` and `--dry-run` on stderr and exits 2. `--yes` deletes without asking; `--dry-run` prints `would delete Spotlight NAME (id ID)` and changes nothing.
 - `claude-cost root remove` now asks first in a terminal, naming the Data root and how many requests it will delete from the store. `--yes` skips the question; without a terminal and without `--yes` it changes nothing, names `--yes` and `--dry-run` on stderr and exits 2. The new `--dry-run` prints `would remove Data root NAME (PATH) and N requests` and changes nothing.
+- `claude-cost today`, `week`, `drains`, `compact`, `prices`, `config` and `config get KEY` take `--json`, which prints JSON on stdout (snake_case fields, costs as numbers in dollars, ISO dates, settings as typed values) and hides the update notice. In `drains --json` each finding has its stable `id`, and avoidable stays a low-high range per finding, never totalled. `config --json get KEY` and `config get KEY --json` both work.
+- `claude-cost spotlight create NAME` now prints the new Spotlight's id on stdout.
+- A refused, declined or previewed `spotlight delete` or `root remove` no longer reads your transcripts or writes the store, and the request count `root remove` shows is exactly what it deletes.
 
 ## v0.6.0 - 2026-12-06
 

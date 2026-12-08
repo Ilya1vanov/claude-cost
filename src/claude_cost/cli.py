@@ -92,7 +92,7 @@ def format_findings(findings) -> str:
 
 def findings_json(findings) -> list[dict]:
     """Findings in text order; avoidable stays a low-high range per finding, never totalled."""
-    return [{"kind": f.kind, "title": f.title, "attributed": f.attributed,
+    return [{"id": f.id, "kind": f.kind, "title": f.title, "attributed": f.attributed,
              "avoidable_low": f.avoidable,
              "avoidable_high": None if f.avoidable is None else
              (f.avoidable if f.avoidable_high is None else f.avoidable_high),
@@ -379,8 +379,13 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
                   is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty()) -> int:
     """`spotlight` group: each subcommand calls the QueryService operation the web uses, which
     validates names and Sessions and raises SpotlightError."""
-    svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
     action = args.spotlight_action
+    if action == "delete":  # no ingest and no store creation: a refused or previewed delete changes nothing
+        if not config.store_path.exists():
+            raise SpotlightError(f"no Spotlight named {args.name!r}")
+        svc = _open(config, selected)
+    else:
+        svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
     if action in ("list", "show", "suggestions", "search") and not args.json \
             and not (action == "list" and args.dismissed):  # Dismissed keys are not per root
         _print_roots_line(config, selected, err)
@@ -811,7 +816,7 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
     elif action == "get":
         setting = config_mod.get_setting(path, args.key, env)
         if args.json:
-            print(json.dumps({"name": setting.name, "value": setting.value, "source": setting.source}), file=out)
+            print(json.dumps({"name": setting.name, "value": setting.typed_value, "source": setting.source}), file=out)
             return 0
         detected = "  (source: default (detected))" if setting.source == "default (detected)" else ""
         print(f"{setting.value}{detected}", file=out)
@@ -825,7 +830,8 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
             return 1
         return getattr(result, "returncode", 0) or 0
     elif args.json:
-        print(json.dumps([dataclasses.asdict(v) for v in config_mod.describe_settings(path, env)], indent=2),
+        print(json.dumps([{"name": v.name, "value": v.typed_value, "default": v.typed_default,
+                           "source": v.source} for v in config_mod.describe_settings(path, env)], indent=2),
               file=out)
     else:
         for v in config_mod.describe_settings(path, env):
@@ -1003,7 +1009,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     cfg_get = add_cmd(cfg_sub, "get", "print one setting",
                       "claude-cost config get store_path", "claude-cost config get store_path --json")
     cfg_get.add_argument("key", help="the setting's name (see `claude-cost config`)")
-    cfg_get.add_argument("--json", action="store_true", help=json_help)
+    cfg_get.add_argument("--json", action="store_true", default=argparse.SUPPRESS,  # keep `config --json get`
+                         help=json_help)
     cfg_set = add_cmd(cfg_sub, "set", "validate and write one setting", "claude-cost config set timezone UTC")
     cfg_set.add_argument("key", help="the setting's name (see `claude-cost config`)")
     cfg_set.add_argument("value", help="the new value")

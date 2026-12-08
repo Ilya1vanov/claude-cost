@@ -57,15 +57,33 @@ def test_config_json_lists_every_setting_with_value_default_and_source(env):
     rows = {r["name"]: r for r in json.loads(out)}
     assert code == 0 and "claude-cost update" not in err
     assert set(rows["port"]) == {"name", "value", "default", "source"}
-    assert rows["port"]["value"] == "9321" and rows["port"]["source"] == "config"
-    assert rows["timezone"]["source"] == "default"
+    assert rows["port"]["value"] == 9321 and rows["port"]["default"] == config.DEFAULT_PORT
+    assert rows["port"]["source"] == "config"
+    assert rows["timezone"]["source"] == "default" and rows["timezone"]["value"] is None
+    assert rows["update_check"]["value"] is True and rows["update_check"]["default"] is True
+    assert rows["data_roots"]["value"] == ["~/.claude"] and rows["data_roots"]["default"] == ["~/.claude"]
+    assert rows["desktop_session_stores"]["default"] == []
     assert [r["name"] for r in json.loads(out)] == list(config.SETTINGS)
 
 
 def test_config_get_json_reports_value_and_source(env):
     run(["config", "set", "port", "9321"], env)
     code, out, _ = run(["config", "get", "port", "--json"], env)
-    assert code == 0 and json.loads(out) == {"name": "port", "value": "9321", "source": "config"}
+    assert code == 0 and json.loads(out) == {"name": "port", "value": 9321, "source": "config"}
+
+
+@pytest.mark.parametrize("argv", [["config", "--json", "get", "port"], ["config", "get", "--json", "port"],
+                                  ["config", "get", "port", "--json"]])
+def test_config_get_json_works_in_any_flag_order(env, argv):
+    run(["config", "set", "port", "9321"], env)
+    code, out, _ = run(argv, env)
+    assert code == 0 and json.loads(out) == {"name": "port", "value": 9321, "source": "config"}
+
+
+def test_config_get_json_gives_a_list_setting_as_a_list(env):
+    run(["config", "set", "data_roots", "/x,/y"], env)
+    _, out, _ = run(["config", "get", "data_roots", "--json"], env)
+    assert json.loads(out)["value"] == ["/x", "/y"]
 
 
 def test_config_get_json_reports_a_detected_default_through_source(env, monkeypatch):
@@ -74,7 +92,7 @@ def test_config_get_json_reports_a_detected_default_through_source(env, monkeypa
     folder.mkdir(parents=True)
     code, out, _ = run(["config", "get", "desktop_session_stores", "--json"], env)
     data = json.loads(out)
-    assert code == 0 and data["source"] == "default (detected)" and str(folder) in data["value"]
+    assert code == 0 and data["source"] == "default (detected)" and data["value"] == [str(folder)]
 
 
 def test_config_get_json_error_stays_plain_text(env):
