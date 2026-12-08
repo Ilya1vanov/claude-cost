@@ -98,7 +98,7 @@ def test_add_remove_include_exclude_delete(cenv):
     assert show(cenv, "S")["includes"] == 2
     ok(["exclude", "S", "PROJ-1"], cenv)
     assert [i["name"] for i in show(cenv, "S")["included"]] == ["PROJ-2"]
-    ok(["delete", "S"], cenv)
+    ok(["delete", "S", "--yes"], cenv)
     assert "S" not in names(cenv)
 
 
@@ -120,7 +120,8 @@ def test_search_uses_the_picker_ranking(cenv):
 def test_unknown_spotlights_are_one_line_errors(cenv):
     ok(["create", "S"], cenv)
     fails(["show", "Nope"], cenv, "Nope")
-    fails(["delete", "Nope"], cenv, "Nope")
+    for flags in ([], ["--dry-run"], ["--yes"], ["--yes", "--dry-run"]):
+        fails(["delete", "Nope", *flags], cenv, "Nope")
     fails(["add", "Nope", "aaaa1111"], cenv, "Nope")
     fails(["remove", "Nope", "aaaa1111"], cenv, "Nope")
     fails(["include", "Nope", "PROJ-1"], cenv, "Nope")
@@ -202,3 +203,45 @@ def test_create_prints_only_the_new_id_and_show_accepts_it(cenv):
     assert " " not in first.strip() and second != first
     shown = json.loads(ok(["show", first.strip(), "--json"], cenv))
     assert shown["name"] == "Sprint"
+
+
+def delete(env, extra, *, terminal, reply="y"):
+    out, err = io.StringIO(), io.StringIO()
+    asked = []
+    code = cli.main(["spotlight", "delete", "S", *extra], env=env, now=NOW, out=out, err=err,
+                    ask=lambda p: asked.append(p) or reply, is_terminal=lambda: terminal)
+    return code, out.getvalue(), err.getvalue(), asked
+
+
+def test_delete_on_a_terminal_asks_naming_the_spotlight(cenv):
+    ok(["create", "S"], cenv)
+    code, out, err, asked = delete(cenv, [], terminal=True, reply="y")
+    assert code == 0 and "S" in asked[0] and "S" not in names(cenv)
+
+
+@pytest.mark.parametrize("reply", ["n", ""])
+def test_delete_declined_or_ended_changes_nothing(cenv, reply):
+    ok(["create", "S"], cenv)
+    code, out, err, _ = delete(cenv, [], terminal=True, reply=reply)
+    assert code == 0 and "S" in names(cenv)
+
+
+def test_delete_yes_skips_the_prompt(cenv):
+    ok(["create", "S"], cenv)
+    code, out, err, asked = delete(cenv, ["--yes"], terminal=True)
+    assert (code, asked) == (0, []) and "S" not in names(cenv)
+
+
+def test_delete_without_a_terminal_or_yes_exits_2(cenv):
+    ok(["create", "S"], cenv)
+    code, out, err, asked = delete(cenv, [], terminal=False)
+    assert (code, out, asked) == (2, "", [])
+    assert "--yes" in err and "--dry-run" in err and "S" in names(cenv)
+
+
+@pytest.mark.parametrize("extra", [["--dry-run"], ["--dry-run", "--yes"]])
+def test_delete_dry_run_prints_and_changes_nothing(cenv, extra):
+    sid = ok(["create", "S"], cenv).strip()
+    code, out, err, asked = delete(cenv, extra, terminal=False)
+    assert (code, out, asked) == (0, f"would delete Spotlight S (id {sid})\n", [])
+    assert "S" in names(cenv)
