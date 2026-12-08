@@ -54,7 +54,7 @@ def installed_version(monkeypatch):
     monkeypatch.setattr(cli, "_version", lambda: "0.1.0")
 
 
-def run(argv, env, *, release=NEW, tool=True, running=False, answer="y", **installer_kw):
+def run(argv, env, *, release=NEW, tool=True, running=False, answer="y", terminal=True, **installer_kw):
     log = []
     installer = FakeInstaller(tool=tool, log=log, **installer_kw)
     asked = []
@@ -66,7 +66,7 @@ def run(argv, env, *, release=NEW, tool=True, running=False, answer="y", **insta
         return answer
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(argv, env=env, now=NOW, out=out, err=err, releases=lambda: release,
-                    installer=installer, dashboard=FakeDashboard(log), ask=ask,
+                    installer=installer, dashboard=FakeDashboard(log), ask=ask, is_terminal=lambda: terminal,
                     probe_server=lambda url: HEALTH if running else None)
     return code, out.getvalue(), err.getvalue(), log, asked
 
@@ -186,3 +186,21 @@ def test_update_treats_ended_input_as_no(env, ended):
     code, out, err, log, _ = run(["update"], env, answer=ended)
     assert code == 0 and log == []
     assert "Nothing was changed." in out and "Traceback" not in err
+
+
+def test_update_without_terminal_or_yes_changes_nothing_and_names_yes(env):
+    make_store(env)
+    code, out, err, log, asked = run(["update"], env, terminal=False)
+    assert code == 2 and log == [] and asked == []
+    assert err.count("\n") == 1 and err.startswith("claude-cost:") and "--yes" in err
+
+
+def test_update_without_terminal_with_yes_installs(env):
+    make_store(env)
+    code, out, err, log, asked = run(["update", "--yes"], env, terminal=False)
+    assert code == 0 and ("install", WHEEL) in log and asked == []
+
+
+def test_update_when_up_to_date_needs_no_terminal(env):
+    code, out, err, log, _ = run(["update"], env, release=Release("0.0.1", "", WHEEL), terminal=False)
+    assert code == 0 and "up to date" in out
