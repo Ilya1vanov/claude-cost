@@ -834,7 +834,10 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
 
 
 def _positive_int(text: str) -> int:
-    n = int(text)
+    try:
+        n = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer: {text!r}") from None
     if n < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return n
@@ -855,125 +858,162 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     out = out or sys.stdout
     err = err or sys.stderr
     parser = argparse.ArgumentParser(prog="claude-cost")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {_version()}")
+    sub = parser.add_subparsers(dest="command")
     root_help = "count only this Data root, by name or path (repeatable; default: all)"
 
     def add_root(p, help=root_help):
         p.add_argument("--root", action="append", default=[], help=help)
+
+    def add_cmd(subs, name, text, *examples):
+        return subs.add_parser(name, help=text, description=text, formatter_class=argparse.RawDescriptionHelpFormatter,
+                               epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
+
+    def add_group(subs, name, text, dest):
+        group = subs.add_parser(name, help=text, description=text)
+        return group, group.add_subparsers(dest=dest)
     json_help = "print JSON on stdout instead of text"
-    for name, text in (("today", "print today's spend"),
-                       ("week", "print this calendar week's spend compared with the previous week")):
-        p = sub.add_parser(name, help=text)
+    for name, text, examples in (
+            ("today", "print today's spend", ("claude-cost today", "claude-cost today --json")),
+            ("week", "print this calendar week's spend compared with the previous week",
+             ("claude-cost week", "claude-cost week --json --root work"))):
+        p = add_cmd(sub, name, text, *examples)
         add_root(p)
         p.add_argument("--json", action="store_true", help=json_help)
-    p_drains = sub.add_parser("drains", help="list findings: Drains and Opportunities")
+    p_drains = add_cmd(sub, "drains", "list findings: Drains and Opportunities",
+                       "claude-cost drains", "claude-cost drains --since 7d --json")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     add_root(p_drains)
     p_drains.add_argument("--json", action="store_true", help=json_help)
-    p_compact = sub.add_parser("compact", help="show the learned Compact threshold per model")
+    p_compact = add_cmd(sub, "compact", "show the learned Compact threshold per model",
+                        "claude-cost compact", "claude-cost compact --json")
     p_compact.add_argument("--json", action="store_true", help=json_help)
     add_root(p_compact)
-    p_ext = sub.add_parser("extensions", help="spend by Extension (skills, agents and MCP servers; MCP cost "
-                                              "is an estimate): cost, share, invocations and average per invocation")
-    p_skills = sub.add_parser("skills", help="deprecated: use `extensions --kind skill`")
+    p_ext = add_cmd(sub, "extensions", "spend by Extension (skills, agents and MCP servers; MCP cost "
+                                       "is an estimate): cost, share, invocations and average per invocation",
+                    "claude-cost extensions", "claude-cost extensions --kind skill,mcp --top 5 --json")
+    p_skills = add_cmd(sub, "skills", "deprecated: use `extensions --kind skill`", "claude-cost skills --top 5")
     for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
         p_cmd.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
                            help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
         p_cmd.add_argument("--top", type=_positive_int, metavar="N", help=f"only the N costliest {noun}")
-        p_cmd.add_argument("--json", action="store_true")
+        p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
     p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS",
                        help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
-    sub.add_parser("prices", help="list the price table in effect and unpriced models") \
-        .add_argument("--json", action="store_true")
-    p_ingest = sub.add_parser("ingest", help="read new transcript data into the store")
+    add_cmd(sub, "prices", "list the price table in effect and unpriced models",
+            "claude-cost prices", "claude-cost prices --json").add_argument("--json", action="store_true",
+                                                                           help=json_help)
+    p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store",
+                       "claude-cost ingest", "claude-cost ingest --rebuild")
     add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
     p_ingest.add_argument("--rebuild", action="store_true",
                           help="re-read every transcript that still exists and recompute all requests")
-    p_update = sub.add_parser("update", help="install the latest Release")
+    p_update = add_cmd(sub, "update", "install the latest Release", "claude-cost update", "claude-cost update --yes")
     p_update.add_argument("--yes", action="store_true", help="don't ask for confirmation")
-    p_uninstall = sub.add_parser("uninstall", help="remove claude-cost (never uv)")
+    p_uninstall = add_cmd(sub, "uninstall", "remove claude-cost (never uv)",
+                          "claude-cost uninstall", "claude-cost uninstall --keep-data", "claude-cost uninstall --purge")
     uninstall_data = p_uninstall.add_mutually_exclusive_group()
     uninstall_data.add_argument("--purge", action="store_true", help="also delete your data, without asking")
     uninstall_data.add_argument("--keep-data", action="store_true",
                                 help="keep your data (Spotlights, settings), without asking")
-    sub.add_parser("migrate", help="bring the store up to date with this version")
-    p_serve = sub.add_parser("serve", help="start the web dashboard on 127.0.0.1")
+    add_cmd(sub, "migrate", "bring the store up to date with this version", "claude-cost migrate")
+    p_serve = add_cmd(sub, "serve", "start the web dashboard on 127.0.0.1",
+                      "claude-cost serve", "claude-cost serve --browser none")
     p_serve.add_argument("--browser", choices=["default", "none"],
                          help="none: don't open a browser (also BROWSER=none)")
-    spot = sub.add_parser("spotlight", help="list, show, create and edit Spotlights")
-    spot_sub = spot.add_subparsers(dest="spotlight_action", required=True)
-    sp = spot_sub.add_parser("list", help="every Spotlight with its total")
-    sp.add_argument("--json", action="store_true")
+    spot, spot_sub = add_group(sub, "spotlight", "list, show, create and edit Spotlights", "spotlight_action")
+    sp = add_cmd(spot_sub, "list", "every Spotlight with its total",
+                 "claude-cost spotlight list", "claude-cost spotlight list --json", "claude-cost spotlight list --dismissed")
+    sp.add_argument("--json", action="store_true", help=json_help)
     sp.add_argument("--dismissed", action="store_true", help="list Dismissed keys instead")
     add_root(sp)
     for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
                              ("restore-key", "show a Dismissed key's Auto-spotlight again, with everything it had")):
-        spot_sub.add_parser(action, help=helptext).add_argument("key")
-    sp = spot_sub.add_parser("show", help="one Spotlight: included Spotlights and sessions")
-    sp.add_argument("name")
-    add_root(sp)
-    sp.add_argument("--json", action="store_true")
-    sp = spot_sub.add_parser("rename", help="rename a Spotlight (any Spotlight, to a non-empty name)")
+        add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1") \
+            .add_argument("key", help="the key of an Auto-spotlight")
+    sp = add_cmd(spot_sub, "show", "one Spotlight: included Spotlights and sessions",
+                 "claude-cost spotlight show Checkout", "claude-cost spotlight show Checkout --json")
     sp.add_argument("name", help="id, key or unique name")
-    sp.add_argument("new_name")
+    add_root(sp)
+    sp.add_argument("--json", action="store_true", help=json_help)
+    sp = add_cmd(spot_sub, "rename", "rename a Spotlight (any Spotlight, to a non-empty name)",
+                 "claude-cost spotlight rename Checkout Payments")
+    sp.add_argument("name", help="id, key or unique name")
+    sp.add_argument("new_name", help="the new name")
     for action, helptext in (("lock", "lock an Auto-spotlight: its Key matches become Picked sessions and "
                                       "sessions carrying its key are only suggested"),
                              ("unlock", "unlock an Auto-spotlight: Key matches join automatically again")):
-        spot_sub.add_parser(action, help=helptext).add_argument("name", help="id or key of an Auto-spotlight")
-    sp = spot_sub.add_parser("suggestions", help="every pending Suggested session, grouped by key")
+        add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1") \
+            .add_argument("name", help="id or key of an Auto-spotlight")
+    sp = add_cmd(spot_sub, "suggestions", "every pending Suggested session, grouped by key",
+                 "claude-cost spotlight suggestions", "claude-cost spotlight suggestions --json")
     add_root(sp)
-    sp.add_argument("--json", action="store_true")
-    sp = spot_sub.add_parser("search", help="find sessions by key or text, ranked as the web picker does")
-    sp.add_argument("text")
+    sp.add_argument("--json", action="store_true", help=json_help)
+    sp = add_cmd(spot_sub, "search", "find sessions by key or text, ranked as the web picker does",
+                 "claude-cost spotlight search checkout", "claude-cost spotlight search PROJ-1 --json")
+    sp.add_argument("text", help="a key or words to look for")
     add_root(sp)
-    sp.add_argument("--json", action="store_true")
-    sp = spot_sub.add_parser("create", help="create a Spotlight")
-    sp.add_argument("name")
+    sp.add_argument("--json", action="store_true", help=json_help)
+    sp = add_cmd(spot_sub, "create", "create a Spotlight and print its id",
+                 "claude-cost spotlight create Checkout",
+                 "claude-cost spotlight create Checkout --session 1a2b3c4d")
+    sp.add_argument("name", help="the new Spotlight's name (duplicates are allowed)")
     sp.add_argument("--session", action="append", default=[], help="Picked session id (repeatable)")
     sp.add_argument("--include", action="append", default=[], help="Spotlight to include (repeatable)")
-    sp = spot_sub.add_parser("delete", help="delete a Spotlight")
-    sp.add_argument("name")
+    sp = add_cmd(spot_sub, "delete", "delete a Spotlight",
+                 "claude-cost spotlight delete Checkout --dry-run", "claude-cost spotlight delete Checkout --yes")
+    sp.add_argument("name", help="id, key or unique name")
     sp.add_argument("--yes", action="store_true", help="delete without asking")
     sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and change nothing")
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
                              ("restore", "restore Dismissed sessions of an Auto-spotlight")):
-        sp = spot_sub.add_parser(action, help=helptext)
-        sp.add_argument("name")
-        sp.add_argument("session", nargs="+")
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout 1a2b3c4d 5e6f7a8b")
+        sp.add_argument("name", help="id, key or unique name of the Spotlight")
+        sp.add_argument("session", nargs="+", help="session id (one or more)")
     for action, helptext in (("include", "include Spotlights"), ("exclude", "stop including Spotlights")):
-        sp = spot_sub.add_parser(action, help=helptext)
-        sp.add_argument("name")
-        sp.add_argument("other", nargs="+")
-    root = sub.add_parser("root", help="list, add, rename and remove Data roots")
-    root_sub = root.add_subparsers(dest="root_action", required=True)
-    sp = root_sub.add_parser("add", help="add a Data root and read it")
-    sp.add_argument("path")
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout Payments")
+        sp.add_argument("name", help="id, key or unique name of the including Spotlight")
+        sp.add_argument("other", nargs="+", help="id, key or unique name of a Spotlight (one or more)")
+    root, root_sub = add_group(sub, "root", "list, add, rename and remove Data roots", "root_action")
+    sp = add_cmd(root_sub, "add", "add a Data root and read it",
+                 "claude-cost root add ~/.claude-work --name work")
+    sp.add_argument("path", help="the Data root's folder (a Claude config folder)")
     sp.add_argument("--name", help="a unique name (default: the account email, then the folder name)")
     sp.add_argument("--desktop-store", help="Desktop session store folder of this root")
-    sp = root_sub.add_parser("rename", help="change a Data root's name; its data stays")
+    sp = add_cmd(root_sub, "rename", "change a Data root's name; its data stays",
+                 "claude-cost root rename work office")
     sp.add_argument("root", help="name or path")
-    sp.add_argument("new_name")
-    sp = root_sub.add_parser("remove", help="remove a Data root and delete its requests from the store")
+    sp.add_argument("new_name", help="the new name")
+    sp = add_cmd(root_sub, "remove", "remove a Data root and delete its requests from the store",
+                 "claude-cost root remove work --dry-run", "claude-cost root remove work --yes")
     sp.add_argument("root", help="name or path")
     sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     sp.add_argument("--dry-run", action="store_true", help="print what would be removed and change nothing")
-    root_sub.add_parser("list", help="every Data root: name, path, account and Desktop session store") \
-        .add_argument("--json", action="store_true")
-    cfg = sub.add_parser("config", help="show or change settings in config.toml")
-    cfg.add_argument("--json", action="store_true")
-    cfg_sub = cfg.add_subparsers(dest="config_action")
-    cfg_sub.add_parser("path", help="print the config file location")
-    cfg_sub.add_parser("edit", help="open the config file in $EDITOR")
-    cfg_get = cfg_sub.add_parser("get", help="print one setting")
-    cfg_get.add_argument("key")
-    cfg_get.add_argument("--json", action="store_true")
-    cfg_set = cfg_sub.add_parser("set", help="validate and write one setting")
-    cfg_set.add_argument("key")
-    cfg_set.add_argument("value")
+    add_cmd(root_sub, "list", "every Data root: name, path, account and Desktop session store",
+            "claude-cost root list", "claude-cost root list --json") \
+        .add_argument("--json", action="store_true", help=json_help)
+    cfg = add_cmd(sub, "config", "show or change settings in config.toml",
+                  "claude-cost config", "claude-cost config --json")
+    cfg.add_argument("--json", action="store_true", help=json_help)
+    cfg_sub = cfg.add_subparsers(dest="config_action", title="subcommands")
+    add_cmd(cfg_sub, "path", "print the config file location", "claude-cost config path")
+    add_cmd(cfg_sub, "edit", "open the config file in $EDITOR", "claude-cost config edit")
+    cfg_get = add_cmd(cfg_sub, "get", "print one setting",
+                      "claude-cost config get store_path", "claude-cost config get store_path --json")
+    cfg_get.add_argument("key", help="the setting's name (see `claude-cost config`)")
+    cfg_get.add_argument("--json", action="store_true", help=json_help)
+    cfg_set = add_cmd(cfg_sub, "set", "validate and write one setting", "claude-cost config set timezone UTC")
+    cfg_set.add_argument("key", help="the setting's name (see `claude-cost config`)")
+    cfg_set.add_argument("value", help="the new value")
     args = parser.parse_args(argv)
+    for missing, group in ((args.command is None, parser),
+                           (args.command == "spotlight" and args.spotlight_action is None, spot),
+                           (args.command == "root" and args.root_action is None, root)):
+        if missing:
+            group.print_help(err)
+            return 2
 
     try:
         if args.command == "config":
