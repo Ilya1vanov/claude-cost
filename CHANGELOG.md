@@ -8,7 +8,9 @@ about what you will notice as a user. Skip internal details. The release step ad
 the version it tags; the release check fails when the tag has no entry.
 -->
 
-## Unreleased
+## v0.7.0 - 2026-12-09
+
+A CLI that scripts and agents can drive.
 
 - Every `claude-cost` subcommand's `--help` now starts with a description, explains each argument and flag, and ends with runnable `Examples:`. The top-level `--help` stays a short index.
 - Running `claude-cost`, `claude-cost spotlight` or `claude-cost root` with no subcommand now prints that command's full help on stderr and exits 2, instead of a one-line error naming internal fields.
