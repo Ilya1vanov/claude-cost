@@ -198,3 +198,26 @@ def test_stage_done_when_the_github_release_exists(repo):
 def test_stage_ignores_the_github_release_flag_before_the_tag(repo):
     repo.commit("release: claude-cost v0.7.1")
     assert repo.run("stage", "--github-release").stdout == "tag\n"
+
+
+@pytest.fixture
+def no_repo(tmp_path):
+    """A directory that is not a git repository, so every git command fails."""
+    def run(*args):
+        return subprocess.run([sys.executable, str(TOOL), *args], cwd=tmp_path,
+                              capture_output=True, text=True)
+    return run
+
+
+@pytest.mark.parametrize("args", [("stage",), ("bump",)])
+def test_a_failing_git_command_fails_instead_of_reading_as_empty(no_repo, args):
+    done = no_repo(*args)
+    assert done.returncode == 1 and done.stdout == ""
+    assert len(done.stderr.strip().splitlines()) == 1
+
+
+def test_notes_empty_section_fails_with_one_line_error(repo):
+    repo.changelog("# Changelog\n\n## [0.8.0] - 2026-12-10\n\n## [0.7.0] - 2026-12-01\n\n- Old.\n")
+    done = repo.run("notes", "0.8.0")
+    assert done.returncode == 1 and done.stdout == ""
+    assert len(done.stderr.strip().splitlines()) == 1 and "0.8.0" in done.stderr

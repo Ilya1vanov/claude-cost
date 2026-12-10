@@ -26,6 +26,8 @@ def git(*args):
 def last_version():
     """The newest `vX.Y.Z` tag reachable from HEAD as a tuple, or None."""
     code, out = git("tag", "--merged", "HEAD", "--list", "v[0-9]*")
+    if code:
+        fail("cannot list the git tags; run from inside a git repository with commits")
     versions = [tuple(map(int, t[1:].split("."))) for t in out.split() if SEMVER.fullmatch(t[1:])]
     return max(versions, default=None)
 
@@ -81,15 +83,24 @@ def notes(args):
             found = True
     if not found:
         fail(f"CHANGELOG.md has no section '{heading}'")
-    print("\n".join(body).strip())
+    text = "\n".join(body).strip()
+    if not text:
+        fail(f"CHANGELOG.md section '{heading}' is empty")
+    print(text)
 
 
 RELEASE_SUBJECT = re.compile(r"^release: claude-cost v(\d+\.\d+\.\d+)$")
 
 
 def stage(args):
-    code, subject = git("log", "-1", "--format=%s")
-    match = RELEASE_SUBJECT.match(subject.strip()) if code == 0 else None
+    if git("rev-parse", "--git-dir")[0]:
+        fail("not inside a git repository")
+    subject = ""
+    if git("rev-parse", "-q", "--verify", "HEAD")[0] == 0:  # a repository with no commit is "full"
+        code, subject = git("log", "-1", "--format=%s")
+        if code:
+            fail("cannot read the git log")
+    match = RELEASE_SUBJECT.match(subject.strip())
     if not match:
         print("full")
         return

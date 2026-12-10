@@ -34,7 +34,16 @@ jobs:
         run: |
           version=$(git log -1 --format=%s | sed -n 's/^release: claude-cost v\([0-9][0-9.]*\)$/\1/p')
           flag=""
-          if [ -n "$version" ] && gh release view "v$version" >/dev/null 2>&1; then flag="--github-release"; fi
+          if [ -n "$version" ]; then
+            # Only "release not found" means no Release; any other failure is retried, then fails the step.
+            for delay in 10 30 ""; do
+              if out=$(gh release view "v$version" 2>&1); then flag="--github-release"; break; fi
+              case $out in *"release not found"*) break ;; esac
+              [ -n "$delay" ] || { echo "gh release view failed: $out" >&2; exit 1; }
+              echo "gh release view failed; trying again in ${delay}s: $out" >&2
+              sleep "$delay"
+            done
+          fi
           stage=$(python3 scripts/release.py stage $flag)
           echo "stage: $stage ${version:+(v$version)}"
           echo "STAGE=$stage" >> "$GITHUB_ENV"
@@ -53,7 +62,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           scripts/git-standards/changelog.sh merge "$version"
           uv version "$version"
-          git add -A
+          git add pyproject.toml uv.lock CHANGELOG.md changelog.d
           git commit -m "release: claude-cost v$version"
           scripts/retry.sh git push origin HEAD:develop
           echo "STAGE=tag" >> "$GITHUB_ENV"
