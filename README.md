@@ -129,7 +129,6 @@ claude-cost counts only what local Claude Code transcripts record, so it can com
 | `cli.py` | argparse adapter (`main`), including the `spotlight` group and `update`, `uninstall`, `migrate` |
 | `releases.py` | the latest GitHub Release, version comparison, the daily update check and its cache |
 | `installer.py` | `Installer` and `Dashboard`: the `uv tool` install/uninstall/migrate and dashboard stop/start |
-| `release_check.py` | release workflow check: tag vs `pyproject.toml` version vs `CHANGELOG.md` entry |
 
 **Rules:** the web and CLI never query SQLite directly; they call `QueryService`. Config, clock, server and browser are injected (`env`, `now`, `run_server`, `open_browser`, `focus_tab`, `probe_server`, `releases`, `installer`, `dashboard`, `ask`) so tests never touch real state. Tests never use real `~/.claude` or user config: an autouse fixture in `tests/conftest.py` points `HOME`, `CLAUDE_COST_CONFIG_DIR` and `CLAUDE_COST_DATA_DIR` at temp dirs. `CLAUDE_COST_CONFIG_DIR` / `CLAUDE_COST_DATA_DIR` also work for real use.
 

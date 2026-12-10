@@ -84,6 +84,24 @@ def notes(args):
     print("\n".join(body).strip())
 
 
+RELEASE_SUBJECT = re.compile(r"^release: claude-cost v(\d+\.\d+\.\d+)$")
+
+
+def stage(args):
+    code, subject = git("log", "-1", "--format=%s")
+    match = RELEASE_SUBJECT.match(subject.strip()) if code == 0 else None
+    if not match:
+        print("full")
+        return
+    tag = f"refs/tags/v{match.group(1)}"
+    if git("rev-parse", "-q", "--verify", tag)[0] != 0:
+        print("tag")
+    elif args.github_release:
+        print("done")
+    else:
+        print("publish")
+
+
 def version_arg(text):
     if not SEMVER.fullmatch(text):
         raise argparse.ArgumentTypeError(f"invalid version: {text!r} (want X.Y.Z)")
@@ -112,6 +130,17 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("version", type=version_arg, help="version as X.Y.Z, without a leading v")
     p.set_defaults(run=notes)
+    p = sub.add_parser(
+        "stage", help="print where a Release run starts: full, tag, publish or done",
+        description="Print where a Release run starts, judged from the tip of HEAD. "
+                    "full: the tip is not a release commit. tag: it is an untagged release "
+                    "commit. publish: its tag exists but no GitHub Release does. done: the "
+                    "GitHub Release exists, which the caller states with --github-release.",
+        epilog="Example:\n  python scripts/release.py stage --github-release",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--github-release", action="store_true",
+                   help="the GitHub Release of the tip's version already exists")
+    p.set_defaults(run=stage)
     args = parser.parse_args()
     args.run(args)
 

@@ -161,3 +161,40 @@ def test_bad_usage_exits_2(repo):
     assert repo.run().returncode == 2
     assert repo.run("notes").returncode == 2
     assert repo.run("notes", "v1").returncode == 2
+
+
+def test_stage_full_when_tip_is_not_a_release_commit(repo):
+    released(repo, "0.7.0", "fix: a")
+    assert repo.run("stage").stdout == "full\n"
+
+
+def test_stage_full_when_a_commit_follows_the_release_commit(repo):
+    repo.commit("release: claude-cost v0.7.0")
+    repo.commit("fix: a")
+    assert repo.run("stage").stdout == "full\n"
+
+
+def test_stage_full_with_no_commits_at_all(repo):
+    assert repo.run("stage").stdout == "full\n"
+
+
+def test_stage_tag_when_release_commit_is_untagged(repo):
+    repo.commit("release: claude-cost v0.7.1")
+    assert repo.run("stage").stdout == "tag\n"
+
+
+def test_stage_publish_when_tagged_without_github_release(repo):
+    repo.commit("release: claude-cost v0.7.1")
+    repo.tag("v0.7.1")
+    assert repo.run("stage").stdout == "publish\n"
+
+
+def test_stage_done_when_the_github_release_exists(repo):
+    repo.commit("release: claude-cost v0.7.1")
+    repo.tag("v0.7.1")
+    assert repo.run("stage", "--github-release").stdout == "done\n"
+
+
+def test_stage_ignores_the_github_release_flag_before_the_tag(repo):
+    repo.commit("release: claude-cost v0.7.1")
+    assert repo.run("stage", "--github-release").stdout == "tag\n"

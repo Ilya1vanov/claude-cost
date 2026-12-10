@@ -231,7 +231,7 @@ _Avoid_: late auto-compact
 ## Releases
 
 **Release**:
-A published `vX.Y.Z` version of claude-cost: a tag on `main` with a wheel, plain-language notes taken from the changelog, and a GitHub Release page.
+A published `vX.Y.Z` version of claude-cost: a tag on `main` with a wheel, plain-language notes taken from the changelog, and a GitHub Release page, cut by the hand-started release workflow (ADR-0014).
 _Avoid_: build, package, version (alone)
 
 **Releases**:

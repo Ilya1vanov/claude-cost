@@ -3,9 +3,10 @@
 What changed in each release of claude-cost, in plain language. Newest first.
 
 <!--
-Entry format: a heading `## vX.Y.Z - YYYY-MM-DD` followed by a short paragraph or a few bullets
-about what you will notice as a user. Skip internal details. The release step adds the entry for
-the version it tags; the release check fails when the tag has no entry.
+Entry format: `## [X.Y.Z] - YYYY-MM-DD` with Keep a Changelog subsections (Added, Changed, Fixed, ...),
+in plain language about what you will notice as a user. Skip internal details. Do not edit by hand:
+write a fragment in `changelog.d/` with each change; the release workflow merges the fragments here.
+Older entries use `## vX.Y.Z`; they stay as they are.
 -->
 
 ## v0.7.0 - 2026-12-09
