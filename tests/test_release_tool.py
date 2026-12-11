@@ -1,4 +1,4 @@
-"""scripts/release.py: `bump` and `notes` (#190), run as a command against a throwaway git repo."""
+"""scripts/release.py: `notes` and `stage` (#190), run as a command against a throwaway git repo."""
 import subprocess
 import sys
 from pathlib import Path
@@ -29,11 +29,6 @@ def repo(tmp_path):
             return subprocess.run([sys.executable, str(TOOL), *args], cwd=tmp_path,
                                   capture_output=True, text=True)
 
-        def bump(self):
-            done = self.run("bump")
-            assert done.returncode == 0, done.stderr
-            return done.stdout
-
     return Repo()
 
 
@@ -42,70 +37,6 @@ def released(repo, version, *messages):
     repo.tag(f"v{version}")
     for message in messages:
         repo.commit(message)
-
-
-@pytest.mark.parametrize("message, expected", [
-    ("feat: add x", "0.8.0\n"),
-    ("feat(cli): add x", "0.8.0\n"),
-    ("fix: repair x", "0.7.1\n"),
-    ("perf: speed x", "0.7.1\n"),
-    ("docs: words", ""),
-    ("chore: tidy", ""),
-    ("refactor: move", ""),
-    ("not a conventional commit", ""),
-])
-def test_bump_table(repo, message, expected):
-    released(repo, "0.7.0", message)
-    assert repo.bump() == expected
-
-
-def test_highest_bump_wins(repo):
-    released(repo, "0.7.0", "fix: a", "feat: b", "fix: c", "docs: d")
-    assert repo.bump() == "0.8.0\n"
-
-
-def test_breaking_bumps_minor_on_0x(repo):
-    released(repo, "0.7.2", "fix: a", "feat!: b")
-    assert repo.bump() == "0.8.0\n"
-
-
-def test_breaking_footer_counts(repo):
-    released(repo, "0.7.2", "fix: a\n\nBREAKING CHANGE: gone")
-    assert repo.bump() == "0.8.0\n"
-
-
-def test_breaking_bumps_major_on_1x(repo):
-    released(repo, "1.2.3", "feat!: b")
-    assert repo.bump() == "2.0.0\n"
-
-
-def test_feat_on_1x_bumps_minor_resetting_patch(repo):
-    released(repo, "1.2.3", "feat: b")
-    assert repo.bump() == "1.3.0\n"
-
-
-def test_only_commits_since_the_last_tag_count(repo):
-    repo.commit("feat: old")
-    released(repo, "0.7.0")
-    repo.commit("docs: new")
-    assert repo.bump() == ""
-
-
-def test_latest_of_several_tags_is_the_base(repo):
-    released(repo, "0.9.0")
-    released(repo, "0.10.0", "fix: a")
-    assert repo.bump() == "0.10.1\n"
-
-
-def test_no_tag_counts_all_commits(repo):
-    repo.commit("chore: start")
-    repo.commit("feat: first")
-    assert repo.bump() == "0.1.0\n"
-
-
-def test_no_tag_and_nothing_releasable_prints_nothing(repo):
-    repo.commit("chore: start")
-    assert repo.bump() == ""
 
 
 CHANGELOG = """# Changelog
@@ -209,9 +140,8 @@ def no_repo(tmp_path):
     return run
 
 
-@pytest.mark.parametrize("args", [("stage",), ("bump",)])
-def test_a_failing_git_command_fails_instead_of_reading_as_empty(no_repo, args):
-    done = no_repo(*args)
+def test_a_failing_git_command_fails_instead_of_reading_as_empty(no_repo):
+    done = no_repo("stage")
     assert done.returncode == 1 and done.stdout == ""
     assert len(done.stderr.strip().splitlines()) == 1
 

@@ -1,6 +1,6 @@
 # Releases are cut by a hand-started CI workflow
 
-A Release is one CI workflow, started by hand with `gh workflow run release.yml`. It takes no inputs, runs the Check on the tip of `develop`, works out the version from the commits since the last Release, merges the Changelog fragments, commits `release: claude-cost vX.Y.Z` on `develop`, tags it, fast-forwards `main`, builds the wheel and creates the GitHub Release. Only the workflow, through a deploy key, can move `main` or create `v*` tags. ADR-0007 stands: the Release is still a `vX.Y.Z` tag on `main` with a wheel.
+A Release is one CI workflow, started by hand with `gh workflow run release.yml`. It takes no inputs, runs the Check on the tip of `develop`, works out the version from the commits since the last Release with `next-version-command`, merges the Changelog fragments, commits `release: claude-cost vX.Y.Z` on `develop`, tags it, fast-forwards `main`, builds the wheel and creates the GitHub Release. Only the workflow, through a deploy key, can move `main` or create `v*` tags. ADR-0007 stands: the Release is still a `vX.Y.Z` tag on `main` with a wheel.
 
 Before, the agent worked out the version, wrote the Changelog entry, tagged and moved `main` on its own machine, and CI only checked the tag. That split disagreed with the Git standard plugin's release skill, and nothing on the server stopped `main` or a tag being pushed by hand.
 

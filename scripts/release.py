@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release tool: works out the next version and reads Release notes. Not part of the wheel.
+"""Release tool: reads Release notes and tells where a Release run starts. Not part of the wheel.
 
 Run from the repository root.
 """
@@ -9,8 +9,6 @@ import subprocess
 import sys
 
 SEMVER = re.compile(r"\d+\.\d+\.\d+")
-SUBJECT = re.compile(r"^(\w+)(?:\([^)]*\))?(!)?:", re.ASCII)
-BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
 
 
 def fail(message):
@@ -21,49 +19,6 @@ def fail(message):
 def git(*args):
     done = subprocess.run(["git", *args], capture_output=True, text=True)
     return done.returncode, done.stdout
-
-
-def last_version():
-    """The newest `vX.Y.Z` tag reachable from HEAD as a tuple, or None."""
-    code, out = git("tag", "--merged", "HEAD", "--list", "v[0-9]*")
-    if code:
-        fail("cannot list the git tags; run from inside a git repository with commits")
-    versions = [tuple(map(int, t[1:].split("."))) for t in out.split() if SEMVER.fullmatch(t[1:])]
-    return max(versions, default=None)
-
-
-def commit_messages(since):
-    code, out = git("log", "--format=%B%x00", *([f"v{'.'.join(map(str, since))}..HEAD"] if since else []))
-    if code:
-        fail("cannot read the git log; run from inside a git repository with commits")
-    return [m.strip() for m in out.split("\0") if m.strip()]
-
-
-def level(message):
-    """0 major, 1 minor, 2 patch, None when the commit is not releasable."""
-    match = SUBJECT.match(message)
-    if not match:
-        return None
-    if match.group(2) or BREAKING_FOOTER.search(message):
-        return 0
-    return {"feat": 1, "fix": 2, "perf": 2}.get(match.group(1))
-
-
-def bump(_args):
-    base = last_version()
-    levels = [lv for lv in map(level, commit_messages(base)) if lv is not None]
-    if not levels:
-        return
-    major, minor, patch = base or (0, 0, 0)
-    top = min(levels)
-    if top == 0 and major == 0:
-        top = 1  # ADR-0007: on 0.x a breaking change bumps the minor
-    if top == 0:
-        print(f"{major + 1}.0.0")
-    elif top == 1:
-        print(f"{major}.{minor + 1}.0")
-    else:
-        print(f"{major}.{minor}.{patch + 1}")
 
 
 def notes(args):
@@ -125,14 +80,6 @@ def main():
         description="Release tool. Run from the repository root. Results go to stdout, "
                     "errors to stderr; exit 0 ok, 1 failure, 2 bad usage.")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    sub.add_parser(
-        "bump", help="print the next version from the commits since the last v* tag",
-        description="Print the next version X.Y.Z from the Conventional Commits since the last "
-                    "v* tag (all commits when there is none). Prints nothing when nothing is "
-                    "releasable. feat bumps the minor; fix and perf the patch; a breaking change "
-                    "the major, or the minor while on 0.x (ADR-0007); the highest bump wins.",
-        epilog="Example:\n  python scripts/release.py bump",
-        formatter_class=argparse.RawDescriptionHelpFormatter).set_defaults(run=bump)
     p = sub.add_parser(
         "notes", help="print the CHANGELOG.md section of a version",
         description="Print the body of the '## [X.Y.Z]' section of CHANGELOG.md. "

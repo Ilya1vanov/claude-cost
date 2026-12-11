@@ -49,10 +49,10 @@ jobs:
           echo "STAGE=$stage" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      - name: Bump, merge the Changelog, commit and push develop
+      - name: Work out the version, merge the Changelog, commit and push develop
         if: env.STAGE == 'full'
         run: |
-          version=$(python3 scripts/release.py bump)
+          version=$(scripts/git-standards/next-version.sh)
           if [ -z "$version" ]; then
             echo "Nothing to release: no feat, fix or perf commit since the last Release." | tee -a "$GITHUB_STEP_SUMMARY"
             echo "STAGE=none" >> "$GITHUB_ENV"
