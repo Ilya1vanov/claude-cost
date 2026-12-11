@@ -12,4 +12,4 @@ Colleagues, technical and not, install claude-cost with a copy-paste install scr
 
 - The repo must be public for the wheel URLs and the latest-version check to work.
 - The dashboard and CLI check the GitHub API for a newer Release at most once a day, unless the user opts out: the one network call claude-cost makes.
-- Releases stay on `0.x` until 1.0 is announced; a breaking change bumps the minor version.
+- Releases stay on `0.x` until 1.0 is announced. The version comes from the Git standard's `next-version.sh` (ADR-0014), where a `!` commit bumps the major, so a breaking change cuts 1.0.0. Mark a commit `!` only when 1.0 is meant.
