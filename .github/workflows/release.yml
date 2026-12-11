@@ -44,36 +44,40 @@ jobs:
               sleep "$delay"
             done
           fi
-          stage=$(python3 scripts/release.py stage $flag)
-          echo "stage: $stage ${version:+(v$version)}"
+          # Prints "full" or "STAGE VERSION SHA"; an untagged release commit may sit below the tip.
+          read -r stage version commit <<< "$(python3 scripts/release.py stage $flag)"
+          echo "stage: $stage ${version:+(v$version at $commit)}"
           echo "STAGE=$stage" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "RELEASE_COMMIT=$commit" >> "$GITHUB_ENV"
 
       - name: Work out the version, merge the Changelog, commit and push develop
         if: env.STAGE == 'full'
         run: |
           version=$(scripts/git-standards/next-version.sh)
-          if [ -z "$version" ]; then
-            echo "Nothing to release: no feat, fix or perf commit since the last Release." | tee -a "$GITHUB_STEP_SUMMARY"
+          # Every releasable commit may carry "Changelog: none": a version, but no fragment to merge.
+          if [ -z "$version" ] || ! compgen -G "changelog.d/*.md" > /dev/null; then
+            echo "Nothing to release: no feat, fix or perf commit with a Changelog fragment since the last Release." | tee -a "$GITHUB_STEP_SUMMARY"
             echo "STAGE=none" >> "$GITHUB_ENV"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          scripts/git-standards/changelog.sh merge "$version"
+          python3 scripts/release.py merge "$version"
           uv version "$version"
           git add pyproject.toml uv.lock CHANGELOG.md changelog.d
           git commit -m "release: claude-cost v$version"
           scripts/retry.sh git push origin HEAD:develop
           echo "STAGE=tag" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "RELEASE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Tag and fast-forward main
         if: env.STAGE == 'tag'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          scripts/retry.sh scripts/git-standards/release.sh --version "$VERSION" --commit "$(git rev-parse HEAD)"
+          scripts/retry.sh scripts/git-standards/release.sh --version "$VERSION" --commit "$RELEASE_COMMIT"
           echo "STAGE=publish" >> "$GITHUB_ENV"
 
       - name: Build wheel and publish the GitHub Release
