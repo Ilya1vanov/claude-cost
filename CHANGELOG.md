@@ -9,6 +9,14 @@ write a fragment in `changelog.d/` with each change; the release workflow merges
 Older entries use `## vX.Y.Z`; they stay as they are.
 -->
 
+## [0.8.0] - 2026-12-11
+
+### Fixed
+- A problem that used to end a `claude-cost` command with a long error trace now prints one line and exits with a status code: a negative or out-of-range `--since`, a missing or broken `$EDITOR` for `config edit`, and an unreadable or unwritable config, store or database.
+- Pressing Ctrl-C now exits quietly with status 130, and closing a pipe early (for example `claude-cost today | head`) exits with status 141 and no error trace.
+- A Spotlight's total in `claude-cost spotlight list` no longer shows a plus sign, so an empty one reads `$0.00` and not `+$0.00`.
+- `spotlight include`, `exclude`, `remove` and `restore` with several arguments now change all of them or none: if one argument fails, the earlier ones are no longer left changed.
+
 ## v0.7.0 - 2026-12-09
 
 A CLI that scripts and agents can drive.
