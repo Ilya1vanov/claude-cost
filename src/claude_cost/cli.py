@@ -326,23 +326,21 @@ def _count(n: int | None) -> str:
     return "—" if n is None else str(n)
 
 
-def _startup_kinds(value: str) -> tuple[str, ...]:
-    kinds = tuple(dict.fromkeys(k.strip() for k in value.split(",")))
-    bad = [k for k in kinds if k not in STARTUP_KINDS]
-    if bad:
-        raise argparse.ArgumentTypeError(
-            f"unknown kind {bad[0]!r}; choose from {', '.join(STARTUP_KINDS)}. "
-            "Example: claude-cost startup --kind tool,system")
-    return kinds
+def _kinds_parser(allowed: tuple[str, ...], example: str = ""):
+    """An argparse type for a comma-separated `--kind` list drawn from `allowed`."""
+    def parse(value: str) -> tuple[str, ...]:
+        kinds = tuple(dict.fromkeys(k.strip() for k in value.split(",")))
+        bad = [k for k in kinds if k not in allowed]
+        if bad:
+            raise argparse.ArgumentTypeError(
+                f"unknown kind {bad[0]!r}; choose from {', '.join(allowed)}"
+                + (f". Example: {example}" if example else ""))
+        return kinds
+    return parse
 
 
-def _kinds(value: str) -> tuple[str, ...]:
-    kinds = tuple(dict.fromkeys(k.strip() for k in value.split(",")))
-    bad = [k for k in kinds if k not in EXTENSION_KINDS]
-    if bad:
-        raise argparse.ArgumentTypeError(
-            f"unknown kind {bad[0]!r}; choose from {', '.join(EXTENSION_KINDS)}")
-    return kinds
+_startup_kinds = _kinds_parser(STARTUP_KINDS, "claude-cost startup --kind tool,system")
+_kinds = _kinds_parser(EXTENSION_KINDS)
 
 
 def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False) -> int:
@@ -973,6 +971,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_cmd.add_argument("--top", type=_positive_int, metavar="N", help=f"only the N costliest {noun}")
         p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
+    p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS",
+                       help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
     p_startup = add_cmd(
         sub, "startup", "what each session and Subagent starts with: system prompt, tools, MCP servers (one row each, with its "
         "tools in --json), skills, agents, instruction files and reminders, with tokens per start and "
@@ -994,8 +994,6 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     startup_rows.add_argument("--all", action="store_true", help="every item, however many")
     p_startup.add_argument("--json", action="store_true", help=json_help)
     add_root(p_startup)
-    p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS",
-                       help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
     add_cmd(sub, "prices", "list the price table in effect and unpriced models",
             "claude-cost prices", "claude-cost prices --json").add_argument("--json", action="store_true",
                                                                            help=json_help)

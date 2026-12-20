@@ -26,12 +26,12 @@ def detect(ctx: FindingContext) -> Detection:
     lo = float("-inf") if ctx.period_start is None else ctx.period_start
     hi = float("inf") if ctx.period_end is None else ctx.period_end
     usage = usage_ledger.collect(ctx.conn, lo, hi)
-    rows = {r.message_id: r for r in ctx.rows}
+    by_message = {r.message_id: r for r in ctx.rows}
 
     def surcharge(message_id: str, tokens: float, cost: float) -> float:
         """What the Request would also save without the unused items, when that takes it from above
         its model's Prompt tier threshold to at or below it: the tier's extra on the rest of its cost."""
-        r = rows.get(message_id)
+        r = by_message.get(message_id)
         p = None if r is None else pricing.find_price(r.model, r.day, ctx.price_table)
         if p is None or p.tier_threshold is None or not r.context - tokens <= p.tier_threshold < r.context:
             return 0.0
@@ -40,7 +40,7 @@ def detect(ctx: FindingContext) -> Detection:
     charges = startup.charge_items(
         ctx.conn, lo, hi, lambda project, kind, name: not usage.used_in(project, kind, name), surcharge)
     covered = [Covered(m, c.cost + c.surcharge) for m, c in charges.requests.items()
-               if m in rows and (c.cost or c.surcharge)]
+               if m in by_message and (c.cost or c.surcharge)]
     items = {k: i for k, i in charges.items.items() if i.cost or i.surcharge}
     if not items:
         return Detection(covered)
@@ -50,19 +50,19 @@ def detect(ctx: FindingContext) -> Detection:
         by_item[(kind, name)].append((names.get(project, project), i))
     total = lambda pp: sum(i.cost + i.surcharge for _, i in pp)
     ranked = sorted(by_item.items(), key=lambda kv: (-total(kv[1]), kv[0]))
-    rows_out = []
+    table_rows = []
     for (kind, name), per_project in ranked[:TOP]:
         n = len(per_project)
         cells = tuple(f"{p}: {format_avoidable(i.cost + i.surcharge, estimated=True)}, {len(i.sessions)} session"
                       f"{'' if len(i.sessions) == 1 else 's'}"
                       for p, i in sorted(per_project, key=lambda x: (-(x[1].cost + x[1].surcharge), x[0])))
-        rows_out.append((name, kind, CollapsibleCell(f"{n} project{'' if n == 1 else 's'}", cells),
+        table_rows.append((name, kind, CollapsibleCell(f"{n} project{'' if n == 1 else 's'}", cells),
                          str(usage.of(kind, name)[1]), format_avoidable(total(per_project), estimated=True)))
     if rest := ranked[TOP:]:
-        rows_out.append((_count(len(rest), "more startup item"), "", "", "",
+        table_rows.append((_count(len(rest), "more startup item"), "", "", "",
                          format_avoidable(sum(total(pp) for _, pp in rest), estimated=True)))
     projects = {project for project, _, _ in items}
-    table = DetailTable(("Startup item", "Kind", "Unused in", "Used elsewhere", "Avoidable"), tuple(rows_out))
+    table = DetailTable(("Startup item", "Kind", "Unused in", "Used elsewhere", "Avoidable"), tuple(table_rows))
     return Detection(covered, f"{_count(len(by_item), 'unused startup item')} in "
                               f"{_count(len(projects), 'project')}", table)
 
