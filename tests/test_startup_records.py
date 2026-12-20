@@ -43,10 +43,10 @@ def test_a_deferred_built_in_tool_counts_only_its_name_from_the_record():
                      Item("mcp", "fig", "deferred:go", "rest", len("mcp__fig__go"), False)]
 
 
-def test_a_definition_loaded_through_tool_search_is_left_out():
+def test_a_tool_loaded_through_tool_search_still_counts_its_name():
     items = read({"type": "deferred_tools_delta", "addedNames": ["WebFetch"],
                   "surfacedNames": ["WebFetch"], "surfacedDefinitions": []})
-    assert items == []
+    assert items == [Item("tool", "WebFetch", "deferred", "rest", len("WebFetch"), False)]
 
 
 def test_records_that_are_not_startup_text_load_nothing():

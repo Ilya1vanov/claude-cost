@@ -48,11 +48,11 @@ def test_a_built_in_tool_is_measured_by_its_whole_definition_once(root, service_
     assert row.tokens == round(chars / 2.8)
 
 
-def test_a_deferred_tool_counts_its_name_only_and_a_surfaced_one_is_left_out(root, service_for):
+def test_a_deferred_tool_counts_its_name_only_even_when_tool_search_later_surfaced_it(root, service_for):
     _start(root, extra=[deferred_tools_line(T.format(0), ("WebFetch", "Loaded"), surfaced=("Loaded",))])
     rows = _rows(service_for(root))
     assert rows[("tool", "WebFetch")].tokens == round(len("WebFetch") / 2.8)
-    assert ("tool", "Loaded") not in rows
+    assert rows[("tool", "Loaded")].tokens == round(len("Loaded") / 2.8)
 
 
 def test_the_tool_snapshot_written_after_the_first_reply_applies_from_the_start(root, service_for):
@@ -308,10 +308,10 @@ def test_a_server_is_one_item_however_its_name_is_written(root, service_for):
     assert mcp == [("mcp", "claude_ai_gmail")]
 
 
-def test_definitions_loaded_through_tool_search_are_left_out(root, service_for):
+def test_a_tool_surfaced_through_tool_search_still_counts_its_name(root, service_for):
     _start(root, extra=[deferred_tools_line(T.format(0), ("mcp__gh__a", "mcp__gh__b"), surfaced=("mcp__gh__b",))])
     row = _rows(service_for(root))[("mcp", "gh")]
-    assert [t.name for t in row.tools] == ["a"]
+    assert [t.name for t in row.tools] == ["a", "b"]
 
 
 def test_a_tool_both_defined_and_listed_as_deferred_counts_once(root, service_for):

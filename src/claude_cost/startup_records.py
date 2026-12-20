@@ -62,10 +62,11 @@ def _snapshot(att: dict) -> list[Item]:
 
 
 def _deferred(att: dict) -> list[Item]:
-    surfaced = set(att.get("surfacedNames") or [])  # loaded through tool search: a cost of use
+    # a name loaded through tool search (`surfacedNames`) still counts: only its definition, which
+    # arrives later and is a cost of use, is left out
     items = []
     for n in att.get("addedNames") or []:
-        if not isinstance(n, str) or n in surfaced:
+        if not isinstance(n, str):
             continue
         if n.startswith("mcp__"):
             server, short = _mcp_name(n)
