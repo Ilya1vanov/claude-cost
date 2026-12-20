@@ -329,7 +329,7 @@ class StartupItemDimension(Dimension):
         groups = {f"{kind}:{name}": [cost, n] for (kind, name), (cost, n) in priced.items.items()}
         left = [i.cost - priced.charged.get(i.message_id, 0.0) for i in items]
         other = [v for v in left if v > 1e-12]
-        groups[NOT_STARTUP] = [sum(left), len(other)]
+        groups[NOT_STARTUP] = [sum(other), len(other)]
         return groups
 
 
