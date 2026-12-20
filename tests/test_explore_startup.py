@@ -1,6 +1,7 @@
 """Seams: Explore's Startup item group-by through the query service and the CSV (#201, #209)."""
 import csv
 import io
+import re
 from datetime import date
 
 import pytest
@@ -111,3 +112,12 @@ def test_every_row_adds_up_to_the_total_under_each_cost_component_filter(root, s
     for component in ("input", "output", "cache write (5m)", "cache read"):
         res, _ = _rows(svc, component=(component,))
         assert sum(r.cost for r in res.rows) == pytest.approx(res.total_cost), component
+
+
+def test_the_share_of_a_startup_item_is_marked_as_an_estimate(root, configure):
+    _seed(root)
+    html = _client(configure(root)).get("/explore?group=startup_item").get_data(as_text=True)
+    shares = {name: cells for name, cells in re.findall(
+        r"<tr><td>.*?(system prompt|\(not startup context\))</td>(.*?)</tr>", html, re.S)}
+    assert re.search(r"<td class=\"num\">~\d+\.\d</td>", shares["system prompt"])
+    assert "~" not in shares["(not startup context)"].split("</td>")[2]

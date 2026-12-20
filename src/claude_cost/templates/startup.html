@@ -28,7 +28,7 @@
       <div class="kpis">
         <div class="kpi"><div class="label">Median per start</div><div class="value">{{ tokens|tilde_tokens }}</div><div class="meta">tokens per start</div></div>
         <div class="kpi"><div class="label">Startup context cost</div><div class="value">~${{ "%.2f"|format(cost) }}</div><div class="meta">in this period</div></div>
-        <div class="kpi"><div class="label">Share of spend</div><div class="value">{{ share(cost) }}</div><div class="meta">{{ share(cost) }} of spend</div></div>
+        <div class="kpi"><div class="label">Share of spend</div><div class="value">~{{ share(cost) }}</div><div class="meta">~{{ share(cost) }} of spend</div></div>
       </div>
     </section>
     {% endfor %}

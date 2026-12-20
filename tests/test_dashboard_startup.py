@@ -58,8 +58,10 @@ def test_cards_show_median_tokens_cost_and_share_for_main_sessions_and_subagents
     main = re.search(r'<section class="card" id="startup-main">.*?</section>', html, re.S).group(0)
     sub = re.search(r'<section class="card" id="startup-subagent">.*?</section>', html, re.S).group(0)
     assert "~5.0k" in sub and "tokens per start" in sub  # 14_000 characters at 2.8 per token
-    assert re.search(r"~\$\d+\.\d\d", main) and re.search(r"\d+\.\d% of spend", main)
-    assert re.search(r"~\$\d+\.\d\d", sub) and re.search(r"\d+\.\d% of spend", sub)
+    for card in (main, sub):  # the share is cost over spend: an estimate too
+        assert re.search(r"~\$\d+\.\d\d", card)
+        assert re.search(r'Share of spend</div><div class="value">~\d+\.\d%</div>', card)
+        assert re.search(r"~\d+\.\d% of spend", card)
     assert "~5.0k" not in main
 
 
