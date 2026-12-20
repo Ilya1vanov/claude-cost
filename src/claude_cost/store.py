@@ -406,9 +406,21 @@ def _to_v9(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'mcp_result_chars'")
 
 
+def _to_v10(conn: sqlite3.Connection) -> None:
+    """Startup items (#201, #203): one row per part of an item a Stream loads, with its character
+    count and its place in the prompt (`zone`: the front is tools and the system prompt, the rest
+    the reminders after it). `ts_epoch` 0 applies from the start of the Stream. The next ingest
+    re-reads every transcript while its `startup_items` marker is absent."""
+    conn.execute("CREATE TABLE IF NOT EXISTS startup_items (stem TEXT NOT NULL, agent_id TEXT NOT NULL, "
+                 "kind TEXT NOT NULL, name TEXT NOT NULL, part TEXT NOT NULL, zone TEXT NOT NULL, "
+                 "ts_epoch REAL NOT NULL, chars INTEGER NOT NULL, "
+                 "PRIMARY KEY (stem, agent_id, kind, name, part))")
+    conn.execute("DELETE FROM meta WHERE key = 'startup_items'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10]
 LATEST_VERSION = len(MIGRATIONS)
 
 

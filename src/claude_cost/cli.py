@@ -28,6 +28,8 @@ from . import root_ops
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
+from .startup import KINDS as STARTUP_KINDS
+from .startup import DEFAULT_TOP as STARTUP_TOP
 from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodComparison, QueryService,
                     resolve_periods)
 from .root_ops import RootManager
@@ -268,6 +270,58 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
         print(f"{r.kind:<5}  {r.name:<{width}}  {est(r) + '$%.2f' % r.cost:>10}  {r.requests:>8}  "
               f"{r.share:>6.1%}  {r.invocations:>11}  {avg(r):>14}", file=out)
     return 0
+
+
+def _fmt_tokens(n: int) -> str:
+    return f"~{n / 1000:.1f}k" if n >= 1000 else f"~{n}"
+
+
+def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int | None, show_all: bool,
+                as_json: bool, kinds: tuple[str, ...] | None, selected: Sequence[DataRootInfo]) -> int:
+    """Startup items with their estimated tokens per start and Startup context cost. Only data goes
+    to stdout; the cut-list and empty-Period notes go to stderr."""
+    svc = _service(config, now, err, selected)
+    _print_roots_line(config, selected, err)
+    current, _, _ = resolve_periods(period, svc.today(now))
+    report = svc.startup(current, kinds)
+    rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
+    day = lambda epoch: svc.local_time(epoch).date().isoformat()
+    if not report.rows:
+        print(f"claude-cost: no startup items in {current.start} to {current.end}", file=err)
+    elif len(rows) < len(report.rows):
+        print(f"claude-cost: showing {len(rows)} of {len(report.rows)} startup items; "
+              "use --top N for more or --all for every one", file=err)
+    if as_json:
+        print(json.dumps({
+            "period": {"start": current.start.isoformat(), "end": current.end.isoformat()},
+            "totals": {"est_cost": report.total_cost, "est_main_cost": report.main_cost,
+                       "est_subagent_cost": report.subagent_cost},
+            "items_total": len(report.rows),
+            "items": [{"kind": r.kind, "name": r.name, "est_tokens": r.tokens, "est_tokens_min": r.tokens_min,
+                       "est_tokens_max": r.tokens_max, "est_cost": r.cost, "est_main_cost": r.main_cost,
+                       "est_subagent_cost": r.subagent_cost, "last_loaded": day(r.last_loaded)}
+                      for r in rows]}, indent=2), file=out)
+        return 0
+    if not rows:
+        return 0
+    money = lambda x: f"~${x:.2f}"
+    width = max([len("name")] + [len(r.name) for r in rows])
+    print(f"{'kind':<6}  {'name':<{width}}  {'tokens':>7}  {'cost':>8}  {'main':>8}  {'subagent':>8}  "
+          "last loaded", file=out)
+    for r in rows:
+        print(f"{r.kind:<6}  {r.name:<{width}}  {_fmt_tokens(r.tokens):>7}  {money(r.cost):>8}  "
+              f"{money(r.main_cost):>8}  {money(r.subagent_cost):>8}  {day(r.last_loaded)}", file=out)
+    return 0
+
+
+def _startup_kinds(value: str) -> tuple[str, ...]:
+    kinds = tuple(dict.fromkeys(k.strip() for k in value.split(",")))
+    bad = [k for k in kinds if k not in STARTUP_KINDS]
+    if bad:
+        raise argparse.ArgumentTypeError(
+            f"unknown kind {bad[0]!r}; choose from {', '.join(STARTUP_KINDS)}. "
+            "Example: claude-cost startup --kind tool,system")
+    return kinds
 
 
 def _kinds(value: str) -> tuple[str, ...]:
@@ -907,6 +961,24 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_cmd.add_argument("--top", type=_positive_int, metavar="N", help=f"only the N costliest {noun}")
         p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
+    p_startup = add_cmd(
+        sub, "startup", "what each session and Subagent starts with: system prompt and built-in tools, "
+        "with tokens per start and Startup context cost. Token counts are estimates, so every figure "
+        "that depends on one is shown with a leading ~ (JSON: fields named est_*). Costliest first, "
+        f"{STARTUP_TOP} rows by default. For what using an Extension cost see `extensions`; "
+        "for waste to remove see `drains`",
+        "claude-cost startup", "claude-cost startup --kind tool --top 10",
+        "claude-cost startup --period month --all --json")
+    p_startup.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
+                           help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
+    p_startup.add_argument("--kind", type=_startup_kinds, metavar="KINDS",
+                           help="comma-separated kinds: " + ",".join(STARTUP_KINDS) + " (default all)")
+    startup_rows = p_startup.add_mutually_exclusive_group()
+    startup_rows.add_argument("--top", type=_positive_int, metavar="N",
+                              help=f"only the N costliest items (default {STARTUP_TOP})")
+    startup_rows.add_argument("--all", action="store_true", help="every item, however many")
+    p_startup.add_argument("--json", action="store_true", help=json_help)
+    add_root(p_startup)
     p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS",
                        help="comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)")
     add_cmd(sub, "prices", "list the price table in effect and unpriced models",
@@ -1084,6 +1156,10 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 return 2
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected,
                                                                     args.json)
+    if args.command == "startup":
+        selected = select_roots(config.roots, args.root, config_mod.home(env))
+        return cmd_startup(config, now_fn(), out, err, args.period, args.top, args.all, args.json,
+                           args.kind, selected)
     if args.command == "extensions":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind, selected)

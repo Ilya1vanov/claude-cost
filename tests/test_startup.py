@@ -1,0 +1,203 @@
+"""Seam: the query service's Startup ledger and `claude-cost startup` (#201, #203): the system
+prompt and built-in tools, with tokens per start and Startup context cost for a Period."""
+from datetime import date
+
+import pytest
+
+from claude_cost.query import Period
+from helpers import deferred_tools_line, prompt_snapshot_line, req
+
+T = "2026-10-29T10:0{}:00Z"
+WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
+# opus-5-5 prices per token: input 4e-6, 5m write 5e-6, read 2e-7. 28_000 characters are
+# 10_000 tokens at the newer startup rate (2.8 per token).
+SYSTEM = ("x" * 28_000,)
+WRITE, READ = 5e-6, 2e-7
+
+
+def _rows(svc, kinds=None, period=WEEK):
+    return {(r.kind, r.name): r for r in svc.startup(period, kinds).rows}
+
+
+def _start(root, session="s1", reqs=None, system=SYSTEM, tools=None, extra=(), agent=None):
+    reqs = reqs or [req("m1", T.format(1), write_5m=12_000), req("m2", T.format(2), cache_read=12_000, input=50)]
+    lines = [prompt_snapshot_line(T.format(0), system=system)]
+    if tools is not None:
+        lines.append(prompt_snapshot_line(T.format(1), system=system, tools=tools, uuid="full"))
+    lines += extra
+    if agent:
+        root.write_subagent_transcript("p", session, agent, reqs, meta={"agentType": "Explore"}, extra_lines=lines)
+    else:
+        root.write_transcript("p", session, reqs, extra_lines=lines)
+
+
+def test_the_system_prompt_is_one_row_written_once_then_read(root, service_for):
+    _start(root)
+    row = _rows(service_for(root))[("system", "system prompt")]
+    assert row.tokens == 10_000
+    assert row.cost == pytest.approx(10_000 * WRITE + 10_000 * READ)
+    assert (row.main_cost, row.subagent_cost) == (pytest.approx(row.cost), 0)
+
+
+def test_a_built_in_tool_is_measured_by_its_whole_definition_once(root, service_for):
+    tool = {"name": "Bash", "description": "d" * 5_000}
+    _start(root, tools=[tool])
+    row = _rows(service_for(root))[("tool", "Bash")]
+    # {"name":"Bash","description":"d...","input_schema":{"type":"object"}}
+    chars = len('{"name":"Bash","description":"","input_schema":{"type":"object"}}') + 5_000
+    assert row.tokens == round(chars / 2.8)
+
+
+def test_a_deferred_tool_counts_its_name_only_and_a_surfaced_one_is_left_out(root, service_for):
+    _start(root, extra=[deferred_tools_line(T.format(0), ("WebFetch", "Loaded"), surfaced=("Loaded",))])
+    rows = _rows(service_for(root))
+    assert rows[("tool", "WebFetch")].tokens == round(len("WebFetch") / 2.8)
+    assert ("tool", "Loaded") not in rows
+
+
+def test_the_tool_snapshot_written_after_the_first_reply_applies_from_the_start(root, service_for):
+    _start(root, tools=[{"name": "Bash", "description": "d"}])
+    row = _rows(service_for(root))[("tool", "Bash")]
+    # carried by m1 (written) as well as m2 (read), though the snapshot is stamped after m1
+    assert row.cost > 0
+    first = 12_000 * WRITE  # m1's whole write pays for the front of the prompt
+    assert row.cost >= row.tokens * READ and row.cost < first
+
+
+def test_a_cold_write_charges_the_write_again(root, service_for):
+    reqs = [req("m1", T.format(1), write_5m=12_000), req("m2", "2026-10-29T12:00:00Z", write_5m=12_000)]
+    _start(root, reqs=reqs)
+    assert _rows(service_for(root))[("system", "system prompt")].cost == pytest.approx(2 * 10_000 * WRITE)
+
+
+def test_text_sent_uncached_is_charged_the_input_price(root, service_for):
+    _start(root, reqs=[req("m1", T.format(1), input=12_000)])
+    assert _rows(service_for(root))[("system", "system prompt")].cost == pytest.approx(10_000 * 4e-6)
+
+
+def test_a_compaction_reads_the_front_and_writes_the_rest(root, service_for):
+    tools = [{"name": "Bash", "description": "d" * 2_800}]
+    reqs = [req("m1", T.format(1), write_5m=30_000), req("m2", T.format(2), cache_read=30_000),
+            req("m3", T.format(3), cache_read=11_000, write_5m=5_000)]  # after a compaction
+    _start(root, reqs=reqs, tools=tools, extra=[deferred_tools_line(T.format(0), ("WebFetch",))])
+    rows = _rows(service_for(root))
+    system, fetch = rows[("system", "system prompt")], rows[("tool", "WebFetch")]
+    # the system prompt is in the front part, read on m3; the reminder-zone name is written on m3
+    assert system.cost == pytest.approx(10_000 * WRITE + 2 * 10_000 * READ, rel=0.05)
+    assert fetch.cost > 3 * fetch.tokens * READ
+
+
+def test_prices_follow_what_each_request_paid_fast_mode_included(root, service_for):
+    _start(root, reqs=[req("m1", T.format(1), write_5m=12_000, speed="fast")])
+    assert _rows(service_for(root))[("system", "system prompt")].cost == pytest.approx(2 * 10_000 * WRITE)
+
+
+def test_a_stream_is_charged_only_for_its_requests_in_the_period(root, service_for):
+    reqs = [req("m1", "2026-10-01T10:00:00Z", write_5m=12_000), req("m2", T.format(2), cache_read=12_000)]
+    _start(root, reqs=reqs)
+    assert _rows(service_for(root))[("system", "system prompt")].cost == pytest.approx(10_000 * READ)
+
+
+def test_estimates_above_the_context_are_scaled_down_to_fit(root, service_for):
+    _start(root, reqs=[req("m1", T.format(1), write_5m=5_000)])  # 10_000 estimated, 5_000 in context
+    assert _rows(service_for(root))[("system", "system prompt")].cost == pytest.approx(5_000 * WRITE)
+
+
+def test_main_and_subagent_costs_are_split_and_tokens_are_a_median_per_start(root, service_for):
+    for i, chars in enumerate((28_000, 56_000, 84_000)):
+        _start(root, session=f"s{i}", system=("x" * chars,),
+               reqs=[req(f"m{i}", T.format(1), write_5m=100_000)])
+    _start(root, session="s0", agent="a1", reqs=[req("sub", T.format(2), write_5m=100_000)])
+    row = _rows(service_for(root))[("system", "system prompt")]
+    assert (row.tokens, row.tokens_min, row.tokens_max) == (15_000, 10_000, 30_000)  # four starts: 10k, 20k, 30k and the Subagent's 10k
+    assert row.main_cost > 0 and row.subagent_cost > 0
+    assert row.cost == pytest.approx(row.main_cost + row.subagent_cost)
+
+
+def test_a_fork_is_charged_only_for_its_own_requests(root, service_for):
+    root.write_transcript("p", "parent", [req("m1", T.format(1), write_5m=12_000)],
+                          extra_lines=[prompt_snapshot_line(T.format(0), system=SYSTEM)])
+    root.write_transcript("p", "fork", [req("m1", T.format(1), write_5m=12_000, forked_from="parent"),
+                                        req("f1", T.format(3), cache_read=12_000)],
+                          extra_lines=[prompt_snapshot_line(T.format(0), system=SYSTEM)])
+    assert _rows(service_for(root))[("system", "system prompt")].cost == pytest.approx(
+        10_000 * WRITE + 10_000 * READ)
+
+
+def test_an_advisor_call_carries_no_items(root, service_for):
+    from helpers import Advisor
+    _start(root, reqs=[req("m1", T.format(1), write_5m=12_000, advisor=Advisor(input=50_000))])
+    assert _rows(service_for(root))[("system", "system prompt")].cost == pytest.approx(10_000 * WRITE)
+
+
+def test_a_second_full_snapshot_later_in_the_stream_is_ignored(root, service_for):
+    tools = [{"name": "Bash", "description": "d"}]
+    later = prompt_snapshot_line(T.format(5), system=SYSTEM, tools=[{"name": "Other", "description": "d"}], uuid="late")
+    _start(root, tools=tools, extra=[later])
+    rows = _rows(service_for(root))
+    assert ("tool", "Bash") in rows and ("tool", "Other") not in rows
+
+
+def test_kinds_narrow_the_rows_and_the_costliest_come_first(root, service_for):
+    _start(root, tools=[{"name": "Bash", "description": "d"}])
+    svc = service_for(root)
+    assert [r.kind for r in svc.startup(WEEK, ("tool",)).rows] == ["tool"]
+    rows = svc.startup(WEEK).rows
+    assert [r.name for r in rows] == ["system prompt", "Bash"]
+
+
+def test_a_stream_without_a_record_has_no_rows(root, service_for):
+    root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)])
+    assert service_for(root).startup(WEEK).rows == []
+
+
+def test_a_selection_and_a_removed_root_leave_out_the_other_roots_items(tmp_path, service_for):
+    from claude_cost import store
+    from claude_cost.root_ops import delete_root_data
+    from helpers import DataRoot
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    _start(a)
+    _start(b, session="s2", system=("y" * 28_000,), reqs=[req("n1", T.format(1), write_5m=12_000)])
+    assert _rows(service_for(a, b))[("system", "system prompt")].cost == pytest.approx(
+        10_000 * WRITE * 2 + 10_000 * READ)
+    assert _rows(service_for(a, b, selection=[a.path]))[("system", "system prompt")].cost == pytest.approx(
+        10_000 * WRITE + 10_000 * READ)
+    conn = store.connect(tmp_path / "store.sqlite")
+    delete_root_data(conn, b.path)
+    assert conn.execute("SELECT DISTINCT stem FROM startup_items").fetchall()[0][0] == "s1"
+    assert conn.execute("SELECT COUNT(DISTINCT stem) FROM startup_items").fetchone()[0] == 1
+
+
+def test_a_tool_snapshot_read_in_a_later_batch_still_rules_the_stream(root, tmp_path):
+    from claude_cost import ingest, store
+    root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)],
+                          extra_lines=[prompt_snapshot_line(T.format(0), system=SYSTEM)])
+    conn = store.connect(tmp_path / "inc.sqlite")
+    ingest.ingest(conn, [root.path])
+    snap = lambda n, name: prompt_snapshot_line(T.format(n), system=SYSTEM, tools=[{"name": name, "description": "d"}], uuid=name)
+    root.append_to_transcript("p", "s1", [], raw=snap(1, "Bash") + "\n")
+    ingest.ingest(conn, [root.path])
+    root.append_to_transcript("p", "s1", [], raw=snap(5, "Other") + "\n")
+    ingest.ingest(conn, [root.path])
+    names = {r[0] for r in conn.execute("SELECT name FROM startup_items WHERE kind = 'tool'")}
+    assert names == {"Bash"}
+
+
+def test_a_store_in_the_previous_shape_migrates_and_reingests_startup_items(root, tmp_path):
+    import sqlite3
+    from claude_cost import ingest, store
+    from claude_cost.query import QueryService
+    _start(root)
+    db = tmp_path / "old.sqlite"
+    conn = store.connect(db)
+    ingest.ingest(conn, [root.path])
+    conn.close()
+    raw = sqlite3.connect(db)  # the version-9 shape: no startup items
+    raw.executescript("DROP TABLE startup_items; DELETE FROM meta WHERE key = 'startup_items';"
+                      "PRAGMA user_version = 9;")
+    raw.commit()
+    raw.close()
+    conn = store.connect(db)  # migrates
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 10
+    ingest.ingest(conn, [root.path])  # rebuilds by itself, once
+    assert _rows(QueryService(conn, "UTC"))[("system", "system prompt")].tokens == 10_000

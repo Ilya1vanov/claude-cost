@@ -158,6 +158,10 @@ All terms in this spec are defined in `GLOSSARY.md`.
 102. As an Explore user grouping by Extension, I want Invocations and Avg / invocation columns (also in the CSV) and "(none)" for requests no selected kind claims.
 103. As a user, I want `claude-cost skills [--period] [--top N] [--json]` to print the same rows as the Top skills card, so that I can check skill spend without a browser.
 
+### Startup context
+
+104. As a user, I want `claude-cost startup [--period] [--kind KINDS] [--top N | --all] [--root ROOT]... [--json]` to list the Startup items of my sessions and Subagents, so far the system prompt and each built-in tool (a deferred tool counts only its name, a definition loaded through tool search is left out), costliest first with estimated tokens per start (median over starts), Startup context cost, its main and Subagent parts and the day it was last loaded; estimated figures show a leading `~` and JSON fields are named `est_*` (see ADR-0015 and ADR-0016 and #201).
+
 ## Implementation Decisions
 
 - **Language and stack:** Python managed with `uv`; SQLite as the local store; a small web framework with server-rendered pages and one charting library; no Node build step. Install via `uv tool install` from the repo.

@@ -59,6 +59,7 @@ claude-cost today --root <name|path>  # only these Data roots (repeatable); also
                                       # extensions, skills and spotlight list/show/suggestions/search; with 2+ roots, a `Data roots:` line
                                       # on stderr names the roots counted (stdout is unchanged)
 claude-cost extensions [--kind skill,agent,mcp] [--period last7|week|month] [--top N] [--json]  # spend by skill, agent and MCP server (MCP cost is an estimate, shown with a leading `~`): cost, share, invocations, average per invocation
+claude-cost startup [--kind system,tool,...] [--period last7|week|month] [--top N | --all] [--json]  # what sessions and Subagents start with (so far the system prompt and built-in tools): estimated tokens per start and Startup context cost, costliest first; estimates carry a leading `~` (JSON: `est_` fields)
 claude-cost skills [same flags except --kind]  # deprecated alias for `extensions --kind skill`, removed in the next major release
 claude-cost serve      # dashboard on http://127.0.0.1:8765/; reuses an open Chrome tab (macOS), else opens one
 claude-cost serve --browser=none  # same, without opening a browser (or BROWSER=none)

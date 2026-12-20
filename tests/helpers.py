@@ -330,3 +330,24 @@ class DesktopStore:
         f = self.path / f"local_{desktop_id}.json"
         f.write_text(json.dumps(rec))
         return f
+
+
+def prompt_snapshot_line(ts: str, system: tuple[str, ...] = (), tools: list[dict] | None = None,
+                         uuid: str = "ps") -> str:
+    """A `prompt_snapshot` attachment; with `tools` it is the full snapshot (a tool is
+    {"name", "description"} or {"name", "description", "server"}: its schema repeats both)."""
+    att: dict = {"type": "prompt_snapshot", "systemPrompt": list(system), "reminderFold": False}
+    if tools is not None:
+        att["tools"] = [{**t, "schema": {"name": t["name"], "description": t["description"],
+                                         "input_schema": {"type": "object"}}} for t in tools]
+    return json.dumps({"type": "attachment", "uuid": f"{uuid}-{ts}", "timestamp": ts, "attachment": att})
+
+
+def deferred_tools_line(ts: str, names: tuple[str, ...], surfaced: tuple[str, ...] = (),
+                        uuid: str = "dt") -> str:
+    """A `deferred_tools_delta` attachment; `surfaced` names were loaded through tool search."""
+    att = {"type": "deferred_tools_delta", "addedNames": list(names), "addedLines": list(names),
+           "removedNames": []}
+    if surfaced:
+        att["surfacedNames"] = list(surfaced)
+    return json.dumps({"type": "attachment", "uuid": f"{uuid}-{ts}", "timestamp": ts, "attachment": att})

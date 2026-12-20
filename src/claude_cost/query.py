@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from . import cache
 from . import compact as compact_mod
 from . import explore
+from . import startup as startup_ledger
 from . import findings as findings_mod
 from . import pricing, session_graph, spotlights, store
 from . import timeline_rows as timeline_rows_mod
@@ -361,7 +362,7 @@ class SessionTimeline:
 
 # stem-keyed tables a root selection narrows to the selected roots' transcripts, like `requests`
 STEM_TABLES = ("turns", "tool_uses", "listings", "listing_removals", "compactions", "subagent_compactions",
-               "skill_commands")
+               "skill_commands", "startup_items")
 CONCURRENCY_SLOT_SECONDS = 5 * 60  # the clock-aligned slot Concurrency is counted in
 PERIOD_MODES = ("last7", "week", "month")
 DEFAULT_PERIOD_MODE = PERIOD_MODES[0]
@@ -1207,6 +1208,11 @@ class QueryService:
             first.setdefault((r["stem"], r["agent_id"]), (r["agent_type"], r["ts_epoch"], r["message_id"]))
         return [explore.SkillInvocation(f"agent:{agent}", mid, ts)
                 for agent, ts, mid in first.values() if lo <= ts < hi]
+
+    def startup(self, p: Period, kinds: tuple[str, ...] | None = None) -> startup_ledger.Report:
+        """The Startup items of the Period's Streams, costliest first, with their estimated tokens
+        per start and Startup context cost (`kinds` narrows them; `None` means all)."""
+        return startup_ledger.report(self._conn, *self._bounds(p), kinds)
 
     def top_extensions(self, p: Period, kinds: tuple[str, ...] = EXTENSION_KINDS,
                        limit: int | None = None) -> tuple[ExtensionSpend, ...]:

@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import cache, compact, ownership, pricing, sources, spotlight_migration
+from . import cache, compact, ownership, pricing, sources, spotlight_migration, startup_records
 from .localtime import price_day
 from .spotlights import PROMPT_LIMIT
 from .sql import COMPONENTS, CONTEXT_SQL, NOT_ADVISOR_SQL
@@ -36,7 +36,7 @@ def _parse_ts(value: str) -> datetime:
 # every transcript once (Explore attributes, Turns, Subagent compactions keyed by stem and agent)
 REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_calls",
                    "web_searches", "skill_attribution", "skill_invocations", "skill_confirmation",
-                   "skill_body_link", "mcp_results", "mcp_result_chars")
+                   "skill_body_link", "mcp_results", "mcp_result_chars", "startup_items")
 
 RETENTION_DAYS = 60
 
@@ -87,6 +87,16 @@ def _result_text(content: object) -> str:
     return ""
 
 
+def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[tuple]) -> None:
+    """The first of a Stream's items wins. A full tool snapshot read in an earlier batch (or by
+    an earlier read of the same file) rules the Stream: a later one adds no tools."""
+    if conn.execute("SELECT 1 FROM startup_items WHERE stem = ? AND agent_id = ? AND part = 'definition'",
+                    (stem, agent)).fetchone():
+        items = [(i, ts) for i, ts in items if i.part != "definition"]
+    conn.executemany("INSERT OR IGNORE INTO startup_items VALUES (?,?,?,?,?,?,?,?)",
+                     [(stem, agent, i.kind, i.name, i.part, i.zone, ts, i.chars) for i, ts in items])
+
+
 def _tool_results(rec: dict, ts: float, is_mcp: Callable[[str], bool]) -> list[tuple]:
     """(tool_use_id, ts, characters) of each tool_result block of a user record answering an MCP call
     (`is_mcp(tool_use_id)`). Characters, not tokens: the rate follows the model of the Request that
@@ -135,6 +145,8 @@ class Parsed:
     turns: list[tuple] = field(default_factory=list)  # (uuid, ts): prompts the user typed
     listings: list[tuple] = field(default_factory=list)  # (kind, name, ts, tokens)
     removals: list[tuple] = field(default_factory=list)  # (kind, name, ts)
+    startup: list[tuple] = field(default_factory=list)  # (startup_records.Item, ts); ts 0 = from the Stream's start
+    tools_seen: bool = False  # the Stream's full tool snapshot was read: a later one is ignored
     uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
     results: list[tuple] = field(default_factory=list)  # (tool_use_id, ts, characters) of MCP tool_results
     commands: list[tuple] = field(default_factory=list)  # (uuid, ts, name): typed slash commands
@@ -388,6 +400,12 @@ def _parse_lines(lines: list[bytes], stem: str,
                     ts = _parse_ts(rec["timestamp"]).timestamp()
                     parsed.listings.extend(_attachment_listings(att, ts))
                     parsed.removals.extend(_attachment_removals(att, ts))
+                    items = startup_records.read(att)
+                    if att.get("type") == "prompt_snapshot" and "tools" in att:
+                        if parsed.tools_seen:  # the first full snapshot rules the whole Stream
+                            items = [i for i in items if i.part != "definition"]
+                        parsed.tools_seen = True
+                    parsed.startup.extend((i, 0.0 if i.at_start else ts) for i in items)
                 except (KeyError, TypeError, ValueError):
                     pass
             continue
@@ -1009,6 +1027,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 conn.executemany("INSERT OR IGNORE INTO listings VALUES (?,?,?,?,?,?,?)",
                                  [(stem, agent, project, k, n, ts, tok)
                                   for k, n, ts, tok in parsed.listings])
+                _store_startup(conn, stem, agent, parsed.startup)
                 conn.executemany("INSERT OR IGNORE INTO listing_removals VALUES (?,?,?,?,?)",
                                  [(stem, agent, k, n, ts) for k, n, ts in parsed.removals])
                 conn.executemany("INSERT OR IGNORE INTO tool_uses VALUES (?,?,?,?,?,?,?)",
