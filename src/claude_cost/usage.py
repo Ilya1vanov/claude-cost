@@ -11,7 +11,7 @@ import sqlite3
 from collections import defaultdict
 from functools import lru_cache
 
-from . import explore
+from .sql import AGENT_TYPES_SQL
 
 KINDS = ("tool", "mcp", "skill", "agent")  # the Startup item kinds whose use can be seen
 
@@ -50,9 +50,14 @@ class Usage:
         return len(sessions), uses
 
 
+def session_links(conn: sqlite3.Connection) -> dict[str, str]:
+    """Transcript stem -> logical Session id, for the stems a Desktop-store link renames."""
+    return {r[0]: r[1] for r in conn.execute("SELECT stem, logical_session_id FROM session_links")}
+
+
 def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
     """The uses started in [lo, hi) and the Sessions with a use or a skill-attributed Request."""
-    links = {r[0]: r[1] for r in conn.execute("SELECT stem, logical_session_id FROM session_links")}
+    links = session_links(conn)
     session = lambda stem: links.get(stem, stem)
     usage = Usage()
     for r in conn.execute("SELECT kind, name, stem, project, COUNT(*) AS n FROM tool_uses "
@@ -73,7 +78,7 @@ def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
     started = conn.execute(  # a Subagent starts at its first Request
         "SELECT t.stem, t.agent_type, MIN(r.ts_epoch) AS first_ts, MIN(r.project) AS project "
         "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
-        f"JOIN ({explore.AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
+        f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
         "WHERE r.is_advisor = 0 GROUP BY t.stem, t.agent_id, t.agent_type")
     for r in started:
         if lo <= r["first_ts"] < hi:

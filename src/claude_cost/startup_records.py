@@ -11,7 +11,7 @@ from dataclasses import dataclass
 class Item:
     kind: str      # system | tool | mcp | skill | agent | instructions | reminders (prompt: only for Unaccounted tokens)
     name: str
-    part: str      # what the characters are: text | definition | deferred | instructions | removed;
+    part: str      # what the characters are: text | definition | deferred | instructions | removed | <reminder type>;
     #                an MCP server's tool parts are "definition:<tool>" / "deferred:<tool>"
     zone: str      # place in the prompt: "front" (tools, system prompt) or "rest" (the reminders after it)
     chars: int
@@ -114,11 +114,11 @@ def _skills(att: dict) -> list[Item]:
     lines = [l for l in str(att.get("content") or "").split("\n") if l.startswith("- ")]
     if len(lines) != len(names):  # take the name from the line itself
         names = [l[2:].split(":", 1)[0] for l in lines]
-    return [Item("skill", n, "listing", "rest", len(l), False) for n, l in zip(names, lines)]
+    return [Item("skill", n, "text", "rest", len(l), False) for n, l in zip(names, lines)]
 
 
 def _agents(att: dict) -> list[Item]:
-    return [Item("agent", t, "listing", "rest", len(l), False)
+    return [Item("agent", t, "text", "rest", len(l), False)
             for t, l in zip(att.get("addedTypes") or [], att.get("addedLines") or [])
             if isinstance(t, str) and isinstance(l, str)]
 

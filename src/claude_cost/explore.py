@@ -26,7 +26,7 @@ from typing import Callable
 from .findings import all_findings
 from . import startup
 from .spotlights import match_score
-from .sql import COMPONENTS, SESSION_ID_SQL, SESSION_JOIN
+from .sql import AGENT_TYPES_SQL, COMPONENTS, SESSION_ID_SQL, SESSION_JOIN
 
 NONE = "(none)"
 EXTENSION_KINDS = ("skill", "agent", "mcp")  # the Extension kinds, in toggle order
@@ -266,14 +266,6 @@ class SessionNameDimension(Dimension):
         return any(t.lower() in name.lower() or t.lower() in sid.lower() for t in selected)
 
 
-AGENT_TYPES_SQL = (  # Subagents of an agent type: named, plugin or built in; not fork or unknown
-    "SELECT f.file_stem AS stem, sf.agent_id AS agent_id, MAX(sf.agent_type) AS agent_type "
-    "FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path "
-    "GROUP BY f.file_stem, sf.agent_id "
-    "HAVING MAX(sf.agent_type) IS NOT NULL AND MAX(sf.agent_type) != 'fork' "
-    "AND MAX(sf.is_fork) = 0")
-
-
 def split_extension(value: str) -> tuple[str, str]:
     """An Extension value `kind:name` as (kind, name); `(none)` has no kind."""
     kind, sep, name = value.partition(":")
@@ -335,8 +327,9 @@ class StartupItemDimension(Dimension):
     def bulk(self, conn, items):
         priced = startup.price_slice(conn, {i.message_id: i.components for i in items})
         groups = {f"{kind}:{name}": [cost, n] for (kind, name), (cost, n) in priced.items.items()}
-        other = [i for i in items if i.cost - priced.charged.get(i.message_id, 0.0) > 1e-12]
-        groups[NOT_STARTUP] = [sum(i.cost - priced.charged.get(i.message_id, 0.0) for i in other), len(other)]
+        left = [i.cost - priced.charged.get(i.message_id, 0.0) for i in items]
+        other = [v for v in left if v > 1e-12]
+        groups[NOT_STARTUP] = [sum(left), len(other)]
         return groups
 
 
@@ -596,19 +589,20 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
     bulk = dim.bulk(conn, items)
     if bulk is not None:
         groups = {v: g for v, g in bulk.items() if g[1]}
-    for item in items if bulk is None else ():
-        selected = spec.filters.get(spec.group, ())
-        for value, keys in dim.parts(item, data[spec.group]):
-            if dim.narrows and selected and not dim.matches(value, selected):
-                continue
-            g = groups.setdefault(value, [0.0, 0])
-            g[0] += dim.cost_of(item, keys)
-            g[1] += 1
-            if split:
-                root = (data["data_root"].get(item.message_id) or [NONE])[0]
-                r = roots.setdefault(value, {}).setdefault(root, [0.0, 0])
-                r[0] += dim.cost_of(item, keys)
-                r[1] += 1
+    else:
+        for item in items:
+            selected = spec.filters.get(spec.group, ())
+            for value, keys in dim.parts(item, data[spec.group]):
+                if dim.narrows and selected and not dim.matches(value, selected):
+                    continue
+                g = groups.setdefault(value, [0.0, 0])
+                g[0] += dim.cost_of(item, keys)
+                g[1] += 1
+                if split:
+                    root = (data["data_root"].get(item.message_id) or [NONE])[0]
+                    r = roots.setdefault(value, {}).setdefault(root, [0.0, 0])
+                    r[0] += dim.cost_of(item, keys)
+                    r[1] += 1
     total = sum(i.cost for i in items)
     runs = None
     if invocations is not None:

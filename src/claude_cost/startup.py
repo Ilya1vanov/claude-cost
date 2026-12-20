@@ -223,12 +223,18 @@ class _Spans:
         return part["chars"] * (self.before[part["zone"]][j1] - self.before[part["zone"]][j0])
 
 
-def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report:
-    """The Startup items of the Streams that made a Request in [lo, hi), costliest first."""
+def _stream_items(conn: sqlite3.Connection) -> dict[tuple[str, str], list]:
+    """The stored Startup item parts of each Stream, by (stem, agent id)."""
     items: dict[tuple[str, str], list] = {}
     for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items"):
         items.setdefault((row["stem"], row["agent_id"]), []).append(row)
-    links = {r[0]: r[1] for r in conn.execute("SELECT stem, logical_session_id FROM session_links")}
+    return items
+
+
+def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report:
+    """The Startup items of the Streams that made a Request in [lo, hi), costliest first."""
+    items = _stream_items(conn)
+    links = usage_ledger.session_links(conn)
     first = {(r["stem"], r["agent"]): r for r in conn.execute(_FIRST_SQL)}
     aggs: dict[tuple[str, str], _Agg] = {}
     requests: dict[tuple[str, str], list] = {}
@@ -289,7 +295,8 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
     for (kind, name), a in aggs.items():
         if kinds is not None and kind not in kinds:
             continue
-        part = lambda sub, entry: PartRow(sub, round(statistics.median(entry[0])), entry[1])
+        def part(sub, entry):
+            return PartRow(sub, round(statistics.median(entry[0])), entry[1])
         tools = tuple(part(sub, e) for sub, e in sorted(a.parts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
                       if sub is not None)
         instructions = part("instructions", a.parts[None]) if None in a.parts else None
@@ -316,9 +323,7 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
     """Each item's cost over the Requests in `slice_` (message id -> the Request's cost per Cost
     component column, as filters left it). A price is the narrowed cost over the Request's own
     tokens, so a filter on a Cost component or Cache event narrows an item's cost the same way."""
-    rows: dict[tuple[str, str], list] = {}
-    for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items"):
-        rows.setdefault((row["stem"], row["agent_id"]), []).append(row)
+    rows = _stream_items(conn)
     requests: dict[tuple[str, str], list] = {}
     for r in conn.execute(_ALL_REQUESTS_SQL):
         if r["message_id"] in slice_:
@@ -339,11 +344,7 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
             acc[1].append((j0, j1))
         for item, (cost, ranges) in carried.items():
             # Requests that carried any part: the ranges' union, counted span by span
-            n = 0
-            for j in sorted({j for j0, j1 in ranges for j in range(j0, j1)}) if len(ranges) > 1 else ():
-                n += spans.count[j]
-            if len(ranges) == 1:
-                n = spans.upto[ranges[0][1]] - spans.upto[ranges[0][0]]
+            n = sum(spans.count[j] for j in {j for j0, j1 in ranges for j in range(j0, j1)})
             total = priced_items.setdefault(item, [0.0, 0])
             total[0] += cost
             total[1] += n
@@ -353,7 +354,6 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
 # --- what given items cost on each Request (the Unused startup item Drain, #207) -------------------
 
 _CHARGE_SQL = _REQUESTS_SQL.replace("SELECT r.message_id,", "SELECT r.message_id, r.project,")
-DRAIN_KINDS = ("tool", "mcp", "skill", "agent")  # the Startup items a use can be seen for
 
 
 @dataclass(frozen=True)
@@ -381,10 +381,8 @@ def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surchar
     [lo, hi). Priced exactly as `report` does. `surcharge(message_id, tokens, cost)` gives the extra
     dollars a Request would also save without them; it counts once per Request and is split across
     the items it carried by token share."""
-    items: dict[tuple[str, str], list] = {}
-    for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items"):
-        items.setdefault((row["stem"], row["agent_id"]), []).append(row)
-    links = {r[0]: r[1] for r in conn.execute("SELECT stem, logical_session_id FROM session_links")}
+    items = _stream_items(conn)
+    links = usage_ledger.session_links(conn)
     requests: dict[tuple[str, str], list] = {}
     for r in conn.execute(_CHARGE_SQL, (lo, hi)):
         requests.setdefault((r["stem"], r["agent"]), []).append(r)
@@ -393,7 +391,7 @@ def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surchar
     for key, reqs in requests.items():
         parts, _ = _live_parts(items[key])
         project = reqs[0]["project"]
-        mine = [p for p in parts if p["kind"] in DRAIN_KINDS and wanted(project, p["kind"], p["name"])]
+        mine = [p for p in parts if p["kind"] in usage_ledger.KINDS and wanted(project, p["kind"], p["name"])]
         if not mine:
             continue
         marks = sorted({p["ts_epoch"] for p in parts} | {p["end"] for p in parts if p["end"] != float("inf")})
