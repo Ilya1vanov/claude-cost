@@ -48,6 +48,7 @@ def test_a_definition_loaded_through_tool_search_is_left_out():
     assert items == []
 
 
-def test_other_records_load_nothing_yet():
-    assert read({"type": "date"}) == []
-    assert read({"type": "skill_listing", "names": ["a"], "content": "- a: b"}) == []
+def test_records_that_are_not_startup_text_load_nothing():
+    assert read({"type": "date"}) == []  # no text in it
+    assert read({"type": "hook_success", "content": "x"}) == []
+    assert read({"type": "mcp_instructions_delta", "addedNames": ["s"]}) == []  # a later ticket

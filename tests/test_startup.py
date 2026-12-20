@@ -201,3 +201,78 @@ def test_a_store_in_the_previous_shape_migrates_and_reingests_startup_items(root
     assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 10
     ingest.ingest(conn, [root.path])  # rebuilds by itself, once
     assert _rows(QueryService(conn, "UTC"))[("system", "system prompt")].tokens == 10_000
+
+
+# ---- skills, agents, instruction files and reminders (#204) ----
+from helpers import agent_listing_line, instructions_line, reminder_line, skill_listing_line
+
+
+def test_each_skill_in_the_listing_is_a_row_sized_by_its_line(root, service_for):
+    _start(root, extra=[skill_listing_line(T.format(0), {"review": "r" * 2_790, "plugin:ship": "s" * 100})])
+    rows = _rows(service_for(root))
+    assert rows[("skill", "review")].tokens == round(len("- review: " + "r" * 2_790) / 2.8)
+    assert ("skill", "plugin:ship") in rows
+    assert ("skill", "model") not in rows  # a built-in command is not in the listing
+
+
+def test_each_agent_in_the_listing_is_a_row(root, service_for):
+    _start(root, extra=[agent_listing_line(T.format(0), {"Explore": "e" * 100, "Plan": "p" * 200})])
+    rows = _rows(service_for(root))
+    assert rows[("agent", "Explore")].tokens == round(len("- Explore: " + "e" * 100) / 2.8)
+    assert ("agent", "Plan") in rows
+
+
+def test_instruction_files_with_the_same_name_stay_apart(root, service_for):
+    _start(root, extra=[instructions_line(T.format(0), {"/a/CLAUDE.md": "x" * 280, "/b/CLAUDE.md": "y" * 560})])
+    rows = _rows(service_for(root))
+    assert rows[("instructions", "/a/CLAUDE.md")].tokens == 100
+    assert rows[("instructions", "/b/CLAUDE.md")].tokens == 200
+
+
+def test_other_attachments_are_one_reminders_row(root, service_for):
+    _start(root, extra=[reminder_line(T.format(0), "session_context", "a" * 280),
+                        reminder_line(T.format(0), "date", "b" * 280, uuid="d")])
+    rows = _rows(service_for(root))
+    assert rows[("reminders", "reminders")].tokens == 200
+    assert ("reminders", "session_context") not in rows
+
+
+def test_the_users_prompt_and_unrelated_records_are_not_reminders(root, service_for):
+    from helpers import prompt_line
+    _start(root, extra=[prompt_line("u1", T.format(0), "p" * 5_000),
+                        reminder_line(T.format(0), "hook_success", "h" * 5_000)])
+    assert ("reminders", "reminders") not in _rows(service_for(root))
+
+
+def test_an_item_loaded_again_after_a_compaction_is_the_same_row_and_is_written_again(root, service_for):
+    reqs = [req("m1", T.format(1), write_5m=30_000), req("m2", T.format(2), cache_read=30_000),
+            req("m3", T.format(3), cache_read=11_000, write_5m=5_000)]
+    once = [skill_listing_line(T.format(0), {"review": "r" * 2_790})]
+    again = once + [skill_listing_line(T.format(3), {"review": "r" * 2_790}, uuid="again")]
+    _start(root, session="a", reqs=reqs, extra=once)
+    _start(root, session="b", reqs=reqs, extra=again)
+    rows = _rows(service_for(root))
+    assert rows[("skill", "review")].tokens == round(len("- review: " + "r" * 2_790) / 2.8)
+    # the reload sits after the front and is written on m3 in both sessions: the same cost
+    single = _rows(service_for(root))[("skill", "review")].cost
+    assert single > 3 * rows[("skill", "review")].tokens * READ
+
+
+def test_a_subagent_is_charged_only_for_what_it_loaded(root, service_for):
+    _start(root, session="s", extra=[agent_listing_line(T.format(0), {"Explore": "e" * 280})])
+    _start(root, session="s", agent="a1", reqs=[req("sub", T.format(2), write_5m=100_000)])
+    row = _rows(service_for(root))[("agent", "Explore")]
+    assert row.subagent_cost == 0 and row.main_cost > 0
+
+
+def test_a_start_without_the_record_is_left_out_of_the_median(root, service_for):
+    _start(root, session="a", extra=[instructions_line(T.format(0), {"/a/CLAUDE.md": "x" * 280})])
+    _start(root, session="b")  # an old transcript with no instructions record
+    row = _rows(service_for(root))[("instructions", "/a/CLAUDE.md")]
+    assert (row.tokens, row.tokens_min, row.tokens_max) == (100, 100, 100)
+
+
+def test_kind_narrows_to_the_new_kinds(root, service_for):
+    _start(root, extra=[agent_listing_line(T.format(0), {"Explore": "e"}),
+                        skill_listing_line(T.format(0), {"review": "r"})])
+    assert {k for k, _ in _rows(service_for(root), ("agent", "skill"))} == {"agent", "skill"}

@@ -962,7 +962,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
     p_startup = add_cmd(
-        sub, "startup", "what each session and Subagent starts with: system prompt and built-in tools, "
+        sub, "startup", "what each session and Subagent starts with: system prompt, tools, skills, agents, instruction files and reminders, "
         "with tokens per start and Startup context cost. Token counts are estimates, so every figure "
         "that depends on one is shown with a leading ~ (JSON: fields named est_*). Costliest first, "
         f"{STARTUP_TOP} rows by default. For what using an Extension cost see `extensions`; "

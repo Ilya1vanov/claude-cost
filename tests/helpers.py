@@ -351,3 +351,26 @@ def deferred_tools_line(ts: str, names: tuple[str, ...], surfaced: tuple[str, ..
     if surfaced:
         att["surfacedNames"] = list(surfaced)
     return json.dumps({"type": "attachment", "uuid": f"{uuid}-{ts}", "timestamp": ts, "attachment": att})
+
+
+def _attachment_line(ts: str, att: dict, uuid: str) -> str:
+    return json.dumps({"type": "attachment", "uuid": f"{uuid}-{ts}", "timestamp": ts, "attachment": att})
+
+
+def agent_listing_line(ts: str, agents: dict[str, str], uuid: str = "al") -> str:
+    """An `agent_listing_delta` attachment; `agents` maps agent type -> description."""
+    return _attachment_line(ts, {"type": "agent_listing_delta", "addedTypes": list(agents),
+                                 "addedLines": [f"- {n}: {d}" for n, d in agents.items()],
+                                 "removedTypes": [], "isInitial": True,
+                                 "builtInTypes": list(agents)}, uuid)
+
+
+def instructions_line(ts: str, files: dict[str, str], uuid: str = "in", kind: str = "Project") -> str:
+    """An `instructions` attachment; `files` maps path -> content."""
+    return _attachment_line(ts, {"type": "instructions", "files": [
+        {"path": p, "type": kind, "content": c} for p, c in files.items()]}, uuid)
+
+
+def reminder_line(ts: str, kind: str, text: str, uuid: str = "rm") -> str:
+    """A reminder-like attachment of another type, e.g. `session_context`, holding `text`."""
+    return _attachment_line(ts, {"type": kind, "text": text}, uuid)

@@ -5,4 +5,4 @@
 
 ### Added
 
-- `claude-cost startup` lists what each session and Subagent starts with, so far the system prompt and each built-in tool, with estimated tokens per start and what having them loaded cost in a Period. It shows 30 rows by default (`--top N`, `--all`), narrows with `--kind`, and has `--json`. Figures that depend on a token estimate show a leading `~`.
+- `claude-cost startup` lists what each session and Subagent starts with, so far the system prompt, each built-in tool, each skill and agent in the listings, each instruction or memory file, and the remaining reminders as one row, with estimated tokens per start and what having them loaded cost in a Period. It shows 30 rows by default (`--top N`, `--all`), narrows with `--kind`, and has `--json`. Figures that depend on a token estimate show a leading `~`.
