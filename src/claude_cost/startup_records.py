@@ -90,7 +90,7 @@ def _mcp_instructions(att: dict) -> list[Item]:
 REMINDER_TYPES = frozenset({
     "session_context", "date", "environment", "model", "credential_org", "auto_mode", "auto_mode_rules",
     "command_permissions", "advisor_tool", "output_style_instructions", "output_style",
-    "remote_session_change"})
+    "remote_session_change", "total_tokens_reminder", "plan_mode", "session_cron_carry"})
 
 
 def _text_chars(value) -> int:

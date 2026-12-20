@@ -417,3 +417,9 @@ def test_a_server_removed_twice_stops_counting_both_times(root, service_for):
                                    mcp_listing_line(T.format(8), {}, removed=("Gone",), uuid="rm2")])
     row = _rows(service_for(root))[("mcp", "gone")]
     assert row.cost == pytest.approx(row.tokens * WRITE + row.tokens * WRITE)  # m1 and m4 wrote it; m5 is after
+
+
+@pytest.mark.parametrize("kind", ["total_tokens_reminder", "plan_mode", "session_cron_carry"])
+def test_start_time_reminders_claude_code_adds_in_modes_count_as_reminders(root, service_for, kind):
+    _start(root, extra=[reminder_line(T.format(0), kind, "a" * 280)])
+    assert _rows(service_for(root))[("reminders", "reminders")].tokens == 100
