@@ -106,14 +106,14 @@ def assistant_lines(r: Req, session_id: str) -> list[dict]:
             rec["attributionSkill"] = r.attribution_skill
         if i == 0:
             rec["message"]["content"] += [
-                {"type": "tool_use", "id": f"t{n}", "name": t, "input": {}}
+                {"type": "tool_use", "id": f"t{r.message_id}-{n}", "name": t, "input": {}}
                 for n, t in enumerate(r.tools)]
         if i == r.lines - 1:
             rec["message"]["content"] += [
                 {"type": "tool_use", "id": f"s{r.message_id}-{n}", "name": "Skill", "input": {"skill": s}}
                 for n, s in enumerate(r.skills)]
             rec["message"]["content"] += [
-                {"type": "tool_use", "id": f"c{n}", "name": name, "input": inp}
+                {"type": "tool_use", "id": f"c{r.message_id}-{n}", "name": name, "input": inp}
                 for n, (name, inp) in enumerate(r.tool_calls)]
         if r.forked_from:
             rec["forkedFrom"] = {"sessionId": r.forked_from, "messageUuid": f"{r.message_id}-u{i}"}

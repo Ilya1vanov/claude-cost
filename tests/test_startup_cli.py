@@ -31,8 +31,9 @@ def test_one_line_per_item_costliest_first_with_estimates_marked(started):
     code, out, err = run(["startup"], started)
     lines = out.splitlines()
     assert code == 0
-    assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "subagent", "last", "loaded"]
-    assert lines[1].split() == ["system", "system", "prompt", "~10.0k", "~$0.05", "~$0.05", "~$0.00", "2026-10-29"]
+    assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "subagent", "loaded", "used", "uses",
+                                "last", "loaded"]
+    assert lines[1].split() == ["system", "system", "prompt", "~10.0k", "~$0.05", "~$0.05", "~$0.00", "1", "—", "—", "2026-10-29"]
     assert lines[2].split()[:3] == ["tool", "WebFetch", "~3"]
     assert lines[3].split() == ["unaccounted", "tokens", "~2.0k", "per", "start"]  # after the rows
     assert len(lines) == 4

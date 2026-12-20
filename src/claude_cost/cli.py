@@ -301,7 +301,8 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
             "items_total": len(report.rows),
             "items": [{"kind": r.kind, "name": r.name, "est_tokens": r.tokens, "est_tokens_min": r.tokens_min,
                        "est_tokens_max": r.tokens_max, "est_cost": r.cost, "est_main_cost": r.main_cost,
-                       "est_subagent_cost": r.subagent_cost, "last_loaded": day(r.last_loaded),
+                       "est_subagent_cost": r.subagent_cost, "loaded": r.loaded, "used": r.used,
+                       "uses": r.uses, "last_loaded": day(r.last_loaded),
                        **({"instructions": part(r.instructions) if r.instructions else None,
                            "tools": [part(t) for t in r.tools]} if r.kind == "mcp" else {})}
                       for r in rows]}, indent=2), file=out)
@@ -311,12 +312,18 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
     money = lambda x: f"~${x:.2f}"
     width = max([len("name")] + [len(r.name) for r in rows])
     print(f"{'kind':<6}  {'name':<{width}}  {'tokens':>7}  {'cost':>8}  {'main':>8}  {'subagent':>8}  "
-          "last loaded", file=out)
+          f"{'loaded':>6}  {'used':>4}  {'uses':>5}  last loaded", file=out)
     for r in rows:
         print(f"{r.kind:<6}  {r.name:<{width}}  {_fmt_tokens(r.tokens):>7}  {money(r.cost):>8}  "
-              f"{money(r.main_cost):>8}  {money(r.subagent_cost):>8}  {day(r.last_loaded)}", file=out)
+              f"{money(r.main_cost):>8}  {money(r.subagent_cost):>8}  "
+              f"{r.loaded:>6}  {_count(r.used):>4}  {_count(r.uses):>5}  {day(r.last_loaded)}", file=out)
     print(f"unaccounted tokens {_fmt_tokens(report.unaccounted_median)} per start", file=out)
     return 0
+
+
+def _count(n: int | None) -> str:
+    """A usage figure; a dash where use cannot be seen (never 0, which would read as unused)."""
+    return "—" if n is None else str(n)
 
 
 def _startup_kinds(value: str) -> tuple[str, ...]:
@@ -969,7 +976,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup = add_cmd(
         sub, "startup", "what each session and Subagent starts with: system prompt, tools, MCP servers (one row each, with its "
         "tools in --json), skills, agents, instruction files and reminders, with tokens per start and "
-        "Startup context cost, then the Unaccounted tokens no item explains. Token counts are estimates, so every figure "
+        "Startup context cost, then the Unaccounted tokens no item explains. "
+        "Per item: sessions that loaded it, sessions that used it and its uses in the Period (a dash, null in JSON, "
+        "for the system prompt, reminders and instruction files, whose use cannot be seen). Token counts are estimates, so every figure "
         "that depends on one is shown with a leading ~ (JSON: fields named est_*). Costliest first, "
         f"{STARTUP_TOP} rows by default. For what using an Extension cost see `extensions`; "
         "for waste to remove see `drains`",

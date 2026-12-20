@@ -37,7 +37,7 @@ def _parse_ts(value: str) -> datetime:
 # every transcript once (Explore attributes, Turns, Subagent compactions keyed by stem and agent)
 REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_calls",
                    "web_searches", "skill_attribution", "skill_invocations", "skill_confirmation",
-                   "skill_body_link", "mcp_results", "mcp_result_chars", "startup_items")
+                   "skill_body_link", "mcp_results", "mcp_result_chars", "startup_items", "tool_calls")
 
 RETENTION_DAYS = 60
 
@@ -117,6 +117,8 @@ def _tool_uses(rec: dict, ts: float) -> list[tuple]:
                 out.append((str(blk["id"]), "skill", skill, ts))
         elif isinstance(name, str) and name.startswith("mcp__") and name.count("__") >= 2:
             out.append((str(blk["id"]), "mcp", server_key(name[5:].split("__")[0]), ts))
+        elif isinstance(name, str) and name and not name.startswith("mcp__"):  # a built-in tool: one use per distinct call id
+            out.append((str(blk["id"]), "tool", name, ts))
     return out
 
 _SURFACES = {"cli": "CLI", "claude-desktop": "Desktop", "sdk-cli": "SDK"}

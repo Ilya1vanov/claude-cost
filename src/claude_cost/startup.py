@@ -13,6 +13,7 @@ import sqlite3
 import statistics
 from dataclasses import dataclass, field
 
+from . import usage as usage_ledger
 from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL
 from .tokens import chars_per_token, estimate_tokens
 
@@ -67,6 +68,9 @@ class ItemRow:
     last_loaded: float     # epoch of the last Request that carried it
     tools: tuple[PartRow, ...] = ()           # an MCP server's tools (definition or deferred name)
     instructions: PartRow | None = None       # an MCP server's instructions
+    loaded: int = 0                           # Sessions that loaded it in the Period
+    used: int | None = None                   # Sessions that used it; None where use cannot be seen
+    uses: int | None = None                   # its uses in the Period; None where use cannot be seen
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,7 @@ class _Agg:
     main: float = 0.0
     sub: float = 0.0
     last: float = 0.0
+    sessions: set[str] = field(default_factory=set)
 
 
 def _split(req, front: float, rest: float) -> tuple[float, float]:
@@ -155,6 +160,7 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
     items: dict[tuple[str, str], list] = {}
     for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items"):
         items.setdefault((row["stem"], row["agent_id"]), []).append(row)
+    links = {r[0]: r[1] for r in conn.execute("SELECT stem, logical_session_id FROM session_links")}
     first = {(r["stem"], r["agent"]): r for r in conn.execute(_FIRST_SQL)}
     aggs: dict[tuple[str, str], _Agg] = {}
     requests: dict[tuple[str, str], list] = {}
@@ -215,6 +221,7 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
             else:
                 agg.main += cost
             agg.last = max(agg.last, seen)
+            agg.sessions.add(links.get(key[0], key[0]))
         head = first.get(key)
         if head and lo <= head["ts_epoch"] < hi and not head["advisor"]:
             at = head["ts_epoch"]
@@ -222,6 +229,7 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
             explained = estimate_tokens(chars, head["model"], "startup") + estimate_tokens(
                 prompt_chars, head["model"], "startup")
             unaccounted.append(max(0, head["context"] - explained))
+    usage = usage_ledger.collect(conn, lo, hi)
     rows = []
     for (kind, name), a in aggs.items():
         if kinds is not None and kind not in kinds:
@@ -230,6 +238,8 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
         tools = tuple(part(sub, e) for sub, e in sorted(a.parts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
                       if sub is not None)
         instructions = part("instructions", a.parts[None]) if None in a.parts else None
+        used, uses = usage.of(kind, name) if kind in usage_ledger.KINDS else (None, None)
         rows.append(ItemRow(kind, name, round(statistics.median(a.tokens)), min(a.tokens), max(a.tokens),
-                            a.main + a.sub, a.main, a.sub, a.last, tools, instructions))
+                            a.main + a.sub, a.main, a.sub, a.last, tools, instructions,
+                            len(a.sessions), used, uses))
     return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)), tuple(unaccounted))

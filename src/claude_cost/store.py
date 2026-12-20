@@ -418,9 +418,16 @@ def _to_v10(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'startup_items'")
 
 
+def _to_v11(conn: sqlite3.Connection) -> None:
+    """Built-in tool calls (#201, #206): `tool_uses` also holds one row of kind `tool` per distinct
+    tool call id of a built-in tool, so a Startup item's uses count calls, not Requests. No table
+    changes; the next ingest re-reads every transcript while its `tool_calls` marker is absent."""
+    conn.execute("DELETE FROM meta WHERE key = 'tool_calls'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11]
 LATEST_VERSION = len(MIGRATIONS)
 
 
