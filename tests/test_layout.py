@@ -14,6 +14,7 @@ PAGES = (
     "/compare?mode=week&p=2026-10-19&p=2026-10-26&baseline=2026-10-19",
     "/sessions",
     "/explore",
+    "/startup",
     "/findings",
     "/findings/fable-usage",
     "/compact",

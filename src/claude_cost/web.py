@@ -295,6 +295,51 @@ def create_app(service_factory: Callable[..., QueryService],
             chart_data=[{"day": d.day.isoformat(), "cost": round(d.cost, 4)} for d in days],
         )
 
+    startup_sorts = {  # sort key -> the figure it orders by; a missing use count sorts below 0
+        "kind": lambda r: r.kind, "name": lambda r: r.name, "tokens": lambda r: r.tokens,
+        "cost": lambda r: r.cost, "main": lambda r: r.main_cost, "subagent": lambda r: r.subagent_cost,
+        "loaded": lambda r: r.loaded, "used": lambda r: -1 if r.used is None else r.used,
+        "uses": lambda r: -1 if r.uses is None else r.uses, "last": lambda r: r.last_loaded}
+
+    @app.get("/startup")
+    def startup_page():
+        service = page_service()
+        mode = request.args.get("period", DEFAULT_PERIOD_MODE)
+        if mode not in (*PERIOD_MODES, CUSTOM_MODE):
+            abort(400, f"period must be one of {', '.join((*PERIOD_MODES, CUSTOM_MODE))}")
+        custom = None
+        if mode == CUSTOM_MODE:
+            try:
+                custom = Period(date.fromisoformat(request.args["start"]),
+                                date.fromisoformat(request.args["end"]))
+            except (KeyError, ValueError):
+                abort(400, "a custom period needs start and end dates like 2026-10-01")
+        try:
+            current, _, _ = resolve_periods(mode, service.today(now()), True, custom)
+        except ValueError as e:
+            abort(400, str(e))
+        sort = request.args.get("sort", "-cost")
+        if sort.lstrip("-") not in startup_sorts:
+            abort(400, f"sort must be one of {', '.join(startup_sorts)}, optionally with a leading -")
+        report = service.startup(current)
+        # ties keep the CLI's order (kind, name) in both directions: the sort is stable
+        rows = sorted(sorted(report.rows, key=lambda r: (r.kind, r.name)),
+                      key=startup_sorts[sort.lstrip("-")], reverse=sort.startswith("-"))
+        spend = sum(d.cost for d in service.daily_spend(current.start, current.end))
+        period_args = {"period": mode, **({"start": current.start.isoformat(), "end": current.end.isoformat()}
+                                          if custom else {})}
+
+        def sort_link(key: str) -> str:
+            new = f"-{key}" if sort == key else key if sort == f"-{key}" else (
+                key if key in ("kind", "name") else f"-{key}")
+            return url_for("startup_page", **period_args, sort=new)
+        return render_template(
+            "startup.html", report=report, rows=rows, current=current, sort=sort, sort_link=sort_link,
+            share=lambda cost: f"{cost / spend * 100:.1f}%" if spend else "0.0%",
+            day=lambda epoch: service.local_time(epoch).date().isoformat(),
+            rail=[(PERIOD_LABELS[m], url_for("startup_page", period=m), m == mode) for m in PERIOD_MODES],
+            mode=mode)
+
     @app.get("/compact")
     def compact():
         return render_template("compact.html", a=service_factory().compact_thresholds())
@@ -530,6 +575,11 @@ def create_app(service_factory: Callable[..., QueryService],
             return compute(spec.resolved(service.today(now())))
         except ValueError as e:  # an unknown sort key
             abort(400, str(e))
+
+    @app.template_filter()
+    def tilde_tokens(n: int) -> str:
+        """An estimated token count, like the CLI's: ~950, ~12.3k."""
+        return f"~{n / 1000:.1f}k" if n >= 1000 else f"~{n}"
 
     @app.template_global()
     def sort_url(endpoint: str, spec: ExploreSpec, current: str, key: str) -> str:

@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Startup context · claude-cost{% endblock %}
+{% block content %}
+  <div class="page-head">
+    <div>
+      <h1>Startup context {{ ui.info("startup estimate") }}</h1>
+      <p class="sub">{{ current.start }} to {{ current.end }}</p>
+    </div>
+    <div class="form-row">
+      <nav class="period-links" aria-label="Period choices">
+        {% for label, href, active in rail %}<a href="{{ href }}" {{ 'aria-current="true"'|safe if active }}>{{ label }}</a> {% endfor %}
+      </nav>
+      <form method="get" action="{{ url_for('startup_page') }}" class="form-row">{{ root_inputs() }}
+        <input type="hidden" name="period" value="custom">
+        <label>From <input type="date" name="start" value="{{ current.start }}"></label>
+        <label>To <input type="date" name="end" value="{{ current.end }}"></label>
+        <button type="submit">Show</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="grid grid-2">
+    {% for id, label, tokens, cost in [("startup-main", "Main sessions", report.main_tokens_median, report.main_cost),
+                                       ("startup-subagent", "Subagents", report.subagent_tokens_median, report.subagent_cost)] %}
+    <section class="card" id="{{ id }}">
+      <div class="card-head"><h2>{{ label }}</h2></div>
+      <div class="kpis">
+        <div class="kpi"><div class="label">Median per start</div><div class="value">{{ tokens|tilde_tokens }}</div><div class="meta">tokens per start</div></div>
+        <div class="kpi"><div class="label">Startup context cost</div><div class="value">~${{ "%.2f"|format(cost) }}</div><div class="meta">in this period</div></div>
+        <div class="kpi"><div class="label">Share of spend</div><div class="value">{{ share(cost) }}</div><div class="meta">{{ share(cost) }} of spend</div></div>
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+
+  <section class="card">
+    <div class="table-wrap"><table id="startup-items">
+      <tr>
+        {% for key, label, cls in [("kind", "Kind", ""), ("name", "Item", ""), ("tokens", "Tokens per start", "num"),
+                                   ("cost", "Cost", "num"), ("main", "Main sessions", "num"), ("subagent", "Subagents", "num"),
+                                   ("loaded", "Loaded", "num"), ("used", "Used", "num"), ("uses", "Uses", "num"),
+                                   ("last", "Last loaded", "")] %}
+        <th{% if cls %} class="{{ cls }}"{% endif %}{% if sort.lstrip("-") == key %} aria-sort="{{ 'descending' if sort.startswith('-') else 'ascending' }}"{% endif %}><a class="sort" href="{{ sort_link(key) }}">{{ label }}{% if sort.lstrip("-") == key %} {{ "▼" if sort.startswith("-") else "▲" }}{% endif %}</a></th>
+        {% endfor %}
+      </tr>
+      {% macro tokens_cell(n, lo, hi) %}<td class="num tokens"><span class="info-text info" data-tip="minimum {{ lo|tilde_tokens }}, maximum {{ hi|tilde_tokens }}" tabindex="0" aria-describedby="info-tip">{{ n|tilde_tokens }}</span></td>{% endmacro %}
+      {% macro count(n) %}<td class="num">{% if n is none %}—{% else %}{{ n }}{% endif %}</td>{% endmacro %}
+      {% for r in rows %}
+      {% set tools_id = "tools-" ~ r.kind ~ "-" ~ r.name %}
+      <tr class="item" data-kind="{{ r.kind }}" data-name="{{ r.name }}">
+        <td><span class="badge {{ r.kind }}">{{ r.kind }}</span></td>
+        <td class="name-cell" title="{{ r.name }}">{% if r.tools %}<button type="button" class="ghost small expand" aria-expanded="false" aria-controls="{% for t in r.tools %}{{ tools_id }}-{{ loop.index }}{{ ' ' if not loop.last }}{% endfor %}" aria-label="Show tools of {{ r.name }}">+</button> {% endif %}{{ r.name }}</td>
+        {{ tokens_cell(r.tokens, r.tokens_min, r.tokens_max) }}
+        <td class="num cost">~${{ "%.2f"|format(r.cost) }}</td>
+        <td class="num">~${{ "%.2f"|format(r.main_cost) }}</td>
+        <td class="num">~${{ "%.2f"|format(r.subagent_cost) }}</td>
+        <td class="num">{{ r.loaded }}</td>
+        {{ count(r.used) }}
+        {{ count(r.uses) }}
+        <td>{{ day(r.last_loaded) }}</td>
+      </tr>
+      {% for t in r.tools %}
+      <tr class="tool" id="{{ tools_id }}-{{ loop.index }}" data-server="{{ r.name }}" hidden>
+        <td></td><td class="name-cell tool-name" title="{{ t.name }}">{{ t.name }}</td>
+        <td class="num">{{ t.tokens|tilde_tokens }}</td><td class="num">~${{ "%.2f"|format(t.cost) }}</td>
+        <td></td><td></td><td></td><td></td><td></td><td></td>
+      </tr>
+      {% endfor %}
+      {% else %}<tr><td colspan="10" class="empty">No startup items in this period</td></tr>{% endfor %}
+      {% if rows %}
+      <tr id="unaccounted"><td></td><td>Unaccounted tokens</td><td class="num">{{ report.unaccounted_median|tilde_tokens }}</td>
+        <td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+      {% endif %}
+    </table></div>
+  </section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='startup.js') }}"></script>{% endblock %}

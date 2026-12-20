@@ -91,7 +91,7 @@ def test_header_checks_the_selected_roots_and_labels_the_button(client):
 def test_links_keep_the_selection(client):
     html = page(client, "/?root=beta")
     nav = html[html.index('<nav id="site-nav">'):html.index("</nav>")]
-    assert nav.count("root=beta") == 7
+    assert nav.count("root=beta") == 8
     assert "root=" not in page(client, "/").split("</nav>")[0]  # no selection in the URL: links stay clean
 
 

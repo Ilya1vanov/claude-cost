@@ -77,10 +77,20 @@ class ItemRow:
 class Report:
     rows: list[ItemRow]
     unaccounted: tuple[int, ...] = ()  # per start: first Request's context no item or prompt explains
+    main_starts: tuple[int, ...] = ()      # per main-session start: estimated tokens of all its items
+    subagent_starts: tuple[int, ...] = ()  # per Subagent start: the same
 
     @property
     def unaccounted_median(self) -> int:
         return round(statistics.median(self.unaccounted)) if self.unaccounted else 0
+
+    @property
+    def main_tokens_median(self) -> int:
+        return round(statistics.median(self.main_starts)) if self.main_starts else 0
+
+    @property
+    def subagent_tokens_median(self) -> int:
+        return round(statistics.median(self.subagent_starts)) if self.subagent_starts else 0
 
     @property
     def total_cost(self) -> float:
@@ -213,6 +223,7 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
     for r in conn.execute(_REQUESTS_SQL, (lo, hi)):
         requests.setdefault((r["stem"], r["agent"]), []).append(r)
     unaccounted = []
+    starts: tuple[list[int], list[int]] = ([], [])  # per Stream: all its items' tokens, main then Subagent
     for key, reqs in requests.items():
         parts, prompt_chars = _live_parts(items[key])
         spans = _Spans(parts, reqs)
@@ -233,11 +244,13 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
             sub[0] += p["chars"]
             sub[1] += cost
         model = first[key]["model"] if key in first else reqs[0]["model"]
+        stream_tokens = 0
         for item, (cost, seen) in per_item.items():
             agg = aggs.setdefault(item, _Agg())
             subs = per_part[item]
             tokens = {sub: estimate_tokens(chars, model, "startup") for sub, (chars, _) in subs.items()}
             agg.tokens.append(sum(tokens.values()))  # parts rounded one by one: the server is their sum
+            stream_tokens += agg.tokens[-1]
             if item[0] == "mcp":
                 for sub, (_, sub_cost) in subs.items():
                     entry = agg.parts.setdefault(sub, [[], 0.0])
@@ -249,6 +262,8 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
                 agg.main += cost
             agg.last = max(agg.last, seen)
             agg.sessions.add(links.get(key[0], key[0]))
+        if per_item:
+            starts[bool(key[1])].append(stream_tokens)
         head = first.get(key)
         if head and lo <= head["ts_epoch"] < hi and not head["advisor"]:
             at = head["ts_epoch"]
@@ -269,7 +284,8 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
         rows.append(ItemRow(kind, name, round(statistics.median(a.tokens)), min(a.tokens), max(a.tokens),
                             a.main + a.sub, a.main, a.sub, a.last, tools, instructions,
                             len(a.sessions), used, uses))
-    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)), tuple(unaccounted))
+    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)), tuple(unaccounted),
+                  tuple(starts[0]), tuple(starts[1]))
 
 
 _COSTS = ("cost_input", "cost_cache_write_5m", "cost_cache_write_1h", "cost_cache_read")
