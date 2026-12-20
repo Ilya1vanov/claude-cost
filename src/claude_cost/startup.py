@@ -341,7 +341,7 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
 
 # --- what given items cost on each Request (the Unused startup item Drain, #207) -------------------
 
-_CHARGE_SQL = _REQUESTS_SQL.replace("SELECT r.session_id AS stem,", "SELECT r.message_id, r.project, r.session_id AS stem,")
+_CHARGE_SQL = _REQUESTS_SQL.replace("SELECT r.message_id,", "SELECT r.message_id, r.project,")
 DRAIN_KINDS = ("tool", "mcp", "skill", "agent")  # the Startup items a use can be seen for
 
 
