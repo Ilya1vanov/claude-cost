@@ -349,8 +349,6 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
             total[1] += n
     return SlicePricing({k: (c, n) for k, (c, n) in priced_items.items()}, charged)
 
-    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)), tuple(unaccounted))
-
 
 # --- what given items cost on each Request (the Unused startup item Drain, #207) -------------------
 
