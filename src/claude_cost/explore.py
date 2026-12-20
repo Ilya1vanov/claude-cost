@@ -24,6 +24,7 @@ from datetime import date, datetime, timedelta
 from typing import Callable
 
 from .findings import all_findings
+from . import startup
 from .spotlights import match_score
 from .sql import COMPONENTS, SESSION_ID_SQL, SESSION_JOIN
 
@@ -112,6 +113,11 @@ class Dimension:
         """`load`, for dimensions that also need the findings (`findings()` -> list[Finding])
         or the Session labels (logical Session id -> label)."""
         return self.load(conn)
+
+    def bulk(self, conn: sqlite3.Connection, items: list[Item]) -> dict[str, list] | None:
+        """The groups of a dimension that prices the whole slice at once, as value -> [cost,
+        requests]; None for one that gives each Request its values (`parts`)."""
+        return None
 
     def select(self, data: dict[str, list[str]], spec: "ExploreSpec") -> dict[str, list[str]]:
         """The loaded values as `spec` selects them (the Extension kind toggles); all by default."""
@@ -317,6 +323,29 @@ class ExtensionDimension(Dimension):
         return out
 
 
+NOT_STARTUP = "(not startup context)"
+
+
+class StartupItemDimension(Dimension):
+    """What each Startup item cost in the slice, as `kind:name`; the rest of the spend is
+    "(not startup context)", so the rows add up to the total. A group-by only: it prices the
+    slice's Requests together, with their costs as the other filters left them."""
+    key, label, filterable = "startup_item", "Startup item", False
+
+    def bulk(self, conn, items):
+        priced = startup.price_slice(conn, {i.message_id: i.components for i in items})
+        groups = {f"{kind}:{name}": [cost, n] for (kind, name), (cost, n) in priced.items.items()}
+        other = [i for i in items if i.cost - priced.charged.get(i.message_id, 0.0) > 1e-12]
+        groups[NOT_STARTUP] = [sum(i.cost - priced.charged.get(i.message_id, 0.0) for i in other), len(other)]
+        return groups
+
+
+def split_startup_item(value: str) -> tuple[str, str]:
+    """A Startup item value `kind:name` as (kind, name); the rest of the spend has no kind."""
+    kind, sep, name = value.partition(":")
+    return (kind, name) if sep and kind in startup.KINDS else ("", value)
+
+
 def _scalar(key: str, label: str, sql: str, **attrs) -> Dimension:
     return type(f"{key}_dimension", (Dimension,), {"key": key, "label": label, "sql": sql, **attrs})()
 
@@ -359,6 +388,7 @@ for _d in (
     FindingDimension("opportunity", "Opportunity", "opportunity"),
     _scalar("tool", "Tool", "SELECT message_id, tool FROM request_tools", overlapping=True),
     ExtensionDimension(),
+    StartupItemDimension(),
 ):
     register(_d)
 
@@ -563,7 +593,10 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
                          findings=findings, labels=labels, all_items=all_items)
     groups: dict[str, list] = {}
     roots: dict[str, dict[str, list]] = {}
-    for item in items:
+    bulk = dim.bulk(conn, items)
+    if bulk is not None:
+        groups = {v: g for v, g in bulk.items() if g[1]}
+    for item in items if bulk is None else ():
         selected = spec.filters.get(spec.group, ())
         for value, keys in dim.parts(item, data[spec.group]):
             if dim.narrows and selected and not dim.matches(value, selected):
@@ -715,11 +748,11 @@ def to_csv(result: ExploreResult) -> str:
     """The Explore table as CSV: same rows, same rounding (cost in $, share in %)."""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    extension = result.group == "extension"
-    w.writerow((["Kind", "Extension"] if extension else [result.label]) + ["Cost", "Requests", "Share %"]
+    split = {"extension": split_extension, "startup_item": split_startup_item}.get(result.group)
+    w.writerow((["Kind", result.label] if split else [result.label]) + ["Cost", "Requests", "Share %"]
                + (["Invocations", "Avg / invocation"] if result.invocation_columns else []))
     for r in result.rows:
-        w.writerow(list(split_extension(r.value) if extension else [r.value])
+        w.writerow(list(split(r.value) if split else [r.value])
                    + [fmt_cost(r.cost), r.requests, fmt_share(r.share)]
                    + ([r.invocations, "" if r.avg_cost is None else fmt_cost(r.avg_cost)]
                       if result.invocation_columns else []))

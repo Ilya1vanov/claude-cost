@@ -22,7 +22,7 @@ DEFAULT_TOP = 30  # rows `claude-cost startup` shows unless told otherwise
 ZONES = ("front", "rest")
 
 _REQUESTS_SQL = f"""
-SELECT r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.ts_epoch, r.model,
+SELECT r.message_id, r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.ts_epoch, r.model,
        r.input_tokens, r.cache_read_tokens, r.cache_write_5m_tokens, r.cache_write_1h_tokens,
        r.cost_input, r.cost_cache_write_5m, r.cost_cache_write_1h, r.cost_cache_read,
        {CONTEXT_SQL} AS context
@@ -155,6 +155,52 @@ def _sub(part: str) -> str | None:
     return part.partition(":")[2] or None
 
 
+class _Spans:
+    """One Stream's Requests priced span by span: a span lasts from one moment the item set changes
+    to the next. `before[z][j]` is the cost per character of zone z over the spans before j,
+    `last[j]` the time of the span's last Request (0 when it had none), `count[j]` its Requests
+    and `charged[i]` what Request i paid for the items, all together. `priced(request)` is the
+    mapping whose token and cost columns price a Request (the Request itself by default)."""
+
+    def __init__(self, parts, reqs, priced=lambda r: r):
+        self.marks = marks = sorted({p["ts_epoch"] for p in parts}
+                                    | {p["end"] for p in parts if p["end"] != float("inf")})
+        cum = {z: [sum(p["chars"] for p in parts if p["zone"] == z and p["ts_epoch"] <= m < p["end"])
+                   for m in marks] for z in ZONES}
+        rate = {z: [0.0] * len(marks) for z in ZONES}
+        self.last = [0.0] * len(marks)
+        self.count = [0] * len(marks)
+        self.charged = [0.0] * len(reqs)
+        for i, r in enumerate(reqs):
+            k = bisect.bisect_right(marks, r["ts_epoch"])
+            if k == 0:
+                continue
+            cpt = chars_per_token(r["model"], "startup")
+            front, rest = cum["front"][k - 1], cum["rest"][k - 1]
+            cost = _split(priced(r), front / cpt, rest / cpt)
+            for z, c, chars in zip(ZONES, cost, (front, rest)):
+                if chars:
+                    rate[z][k - 1] += c / chars
+            self.charged[i] = sum(cost)
+            self.last[k - 1] = r["ts_epoch"]
+            self.count[k - 1] += 1
+        self.upto = [0]  # upto[j]: Requests in the spans before j
+        for n in self.count:
+            self.upto.append(self.upto[-1] + n)
+        self.before = {z: [0.0] for z in ZONES}
+        for z in ZONES:
+            for v in rate[z]:
+                self.before[z].append(self.before[z][-1] + v)
+
+    def span(self, part) -> tuple[int, int]:
+        """The spans [j0, j1) a part was loaded in."""
+        j0 = self.marks.index(part["ts_epoch"])
+        return j0, self.marks.index(part["end"]) if part["end"] != float("inf") else len(self.marks)
+
+    def cost(self, part, j0: int, j1: int) -> float:
+        return part["chars"] * (self.before[part["zone"]][j1] - self.before[part["zone"]][j0])
+
+
 def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report:
     """The Startup items of the Streams that made a Request in [lo, hi), costliest first."""
     items: dict[tuple[str, str], list] = {}
@@ -169,35 +215,16 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
     unaccounted = []
     for key, reqs in requests.items():
         parts, prompt_chars = _live_parts(items[key])
-        marks = sorted({p["ts_epoch"] for p in parts} | {p["end"] for p in parts if p["end"] != float("inf")})
-        cum = {z: [sum(p["chars"] for p in parts if p["zone"] == z and p["ts_epoch"] <= m < p["end"])
-                   for m in marks] for z in ZONES}
-        rate = {z: [0.0] * len(marks) for z in ZONES}  # summed cost per character of each span
-        last = [0.0] * len(marks)
-        for r in reqs:
-            k = bisect.bisect_right(marks, r["ts_epoch"])
-            if k == 0:
-                continue
-            cpt = chars_per_token(r["model"], "startup")
-            front, rest = cum["front"][k - 1], cum["rest"][k - 1]
-            cost = _split(r, front / cpt, rest / cpt)
-            for z, c, chars in zip(ZONES, cost, (front, rest)):
-                if chars:
-                    rate[z][k - 1] += c / chars
-            last[k - 1] = r["ts_epoch"]
-        before = {z: [0.0] for z in ZONES}  # before[z][j]: cost per character over the spans before j
-        for z in ZONES:
-            for v in rate[z]:
-                before[z].append(before[z][-1] + v)
+        spans = _Spans(parts, reqs)
+        last = spans.last
         per_item: dict[tuple[str, str], list[float]] = {}  # (kind, name) -> [cost, last]
         per_part: dict[tuple[str, str], dict[str | None, list[float]]] = {}  # -> sub -> [chars, cost]
         for p in parts:
-            j0 = marks.index(p["ts_epoch"])
-            j1 = marks.index(p["end"]) if p["end"] != float("inf") else len(marks)
+            j0, j1 = spans.span(p)
             seen = max(last[j0:j1], default=0.0)
             if not seen:
                 continue  # no Request of the Period carried this part
-            cost = p["chars"] * (before[p["zone"]][j1] - before[p["zone"]][j0])
+            cost = spans.cost(p, j0, j1)
             acc = per_item.setdefault((p["kind"], p["name"]), [0.0, 0.0])
             acc[0] += cost
             acc[1] = max(acc[1], seen)
@@ -243,3 +270,52 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
                             a.main + a.sub, a.main, a.sub, a.last, tools, instructions,
                             len(a.sessions), used, uses))
     return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)), tuple(unaccounted))
+
+
+_COSTS = ("cost_input", "cost_cache_write_5m", "cost_cache_write_1h", "cost_cache_read")
+_ALL_REQUESTS_SQL = _REQUESTS_SQL.replace("r.ts_epoch >= ? AND r.ts_epoch < ? AND", "")
+
+
+@dataclass(frozen=True)
+class SlicePricing:
+    """What the Startup items cost over a slice of Requests (Explore)."""
+    items: dict[tuple[str, str], tuple[float, int]]  # (kind, name) -> (cost, Requests that carried it)
+    charged: dict[str, float]                        # message id -> what the items cost on that Request
+
+
+def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -> SlicePricing:
+    """Each item's cost over the Requests in `slice_` (message id -> the Request's cost per Cost
+    component column, as filters left it). A price is the narrowed cost over the Request's own
+    tokens, so a filter on a Cost component or Cache event narrows an item's cost the same way."""
+    rows: dict[tuple[str, str], list] = {}
+    for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items"):
+        rows.setdefault((row["stem"], row["agent_id"]), []).append(row)
+    requests: dict[tuple[str, str], list] = {}
+    for r in conn.execute(_ALL_REQUESTS_SQL):
+        if r["message_id"] in slice_:
+            requests.setdefault((r["stem"], r["agent"]), []).append(r)
+    priced_items: dict[tuple[str, str], list] = {}
+    charged: dict[str, float] = {}
+    for key, reqs in requests.items():
+        parts, _ = _live_parts(rows[key])
+        spans = _Spans(parts, reqs, lambda r: {**dict(r), **{c: slice_[r["message_id"]].get(c, 0.0) for c in _COSTS}})
+        charged.update((r["message_id"], c) for r, c in zip(reqs, spans.charged))
+        carried: dict[tuple[str, str], list] = {}  # item -> [cost, spans of its parts]
+        for p in parts:
+            j0, j1 = spans.span(p)
+            if spans.upto[j1] == spans.upto[j0]:
+                continue  # no Request of the slice carried this part
+            acc = carried.setdefault((p["kind"], p["name"]), [0.0, []])
+            acc[0] += spans.cost(p, j0, j1)
+            acc[1].append((j0, j1))
+        for item, (cost, ranges) in carried.items():
+            # Requests that carried any part: the ranges' union, counted span by span
+            n = 0
+            for j in sorted({j for j0, j1 in ranges for j in range(j0, j1)}) if len(ranges) > 1 else ():
+                n += spans.count[j]
+            if len(ranges) == 1:
+                n = spans.upto[ranges[0][1]] - spans.upto[ranges[0][0]]
+            total = priced_items.setdefault(item, [0.0, 0])
+            total[0] += cost
+            total[1] += n
+    return SlicePricing({k: (c, n) for k, (c, n) in priced_items.items()}, charged)
