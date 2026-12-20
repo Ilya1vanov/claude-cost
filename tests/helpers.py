@@ -340,7 +340,7 @@ def prompt_snapshot_line(ts: str, system: tuple[str, ...] = (), tools: list[dict
     if tools is not None:
         att["tools"] = [{**t, "schema": {"name": t["name"], "description": t["description"],
                                          "input_schema": {"type": "object"}}} for t in tools]
-    return json.dumps({"type": "attachment", "uuid": f"{uuid}-{ts}", "timestamp": ts, "attachment": att})
+    return _attachment_line(ts, att, uuid)
 
 
 def deferred_tools_line(ts: str, names: tuple[str, ...], surfaced: tuple[str, ...] = (),
@@ -350,7 +350,7 @@ def deferred_tools_line(ts: str, names: tuple[str, ...], surfaced: tuple[str, ..
            "removedNames": []}
     if surfaced:
         att["surfacedNames"] = list(surfaced)
-    return json.dumps({"type": "attachment", "uuid": f"{uuid}-{ts}", "timestamp": ts, "attachment": att})
+    return _attachment_line(ts, att, uuid)
 
 
 def _attachment_line(ts: str, att: dict, uuid: str) -> str:
