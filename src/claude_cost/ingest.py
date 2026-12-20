@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import cache, compact, ownership, pricing, sources, spotlight_migration, startup_records
+from .startup_records import server_key
 from .localtime import price_day
 from .spotlights import PROMPT_LIMIT
 from .sql import COMPONENTS, CONTEXT_SQL, NOT_ADVISOR_SQL
@@ -45,11 +46,6 @@ CHARS_PER_TOKEN = 3.6  # Listing size estimate: characters / 3.6
 
 def listing_tokens(text: str) -> int:
     return max(1, round(len(text) / CHARS_PER_TOKEN))
-
-
-def server_key(name: str) -> str:
-    """Normalise an MCP server (display name or the `mcp__<server>__` segment) for matching."""
-    return "".join(c if c.isalnum() else "_" for c in name).lower()
 
 
 def _attachment_listings(att: dict, ts: float) -> list[tuple]:
@@ -90,9 +86,9 @@ def _result_text(content: object) -> str:
 def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[tuple]) -> None:
     """The first of a Stream's items wins. A full tool snapshot read in an earlier batch (or by
     an earlier read of the same file) rules the Stream: a later one adds no tools."""
-    if conn.execute("SELECT 1 FROM startup_items WHERE stem = ? AND agent_id = ? AND part = 'definition'",
+    if conn.execute("SELECT 1 FROM startup_items WHERE stem = ? AND agent_id = ? AND part LIKE 'definition%'",
                     (stem, agent)).fetchone():
-        items = [(i, ts) for i, ts in items if i.part != "definition"]
+        items = [(i, ts) for i, ts in items if not i.part.startswith("definition")]
     conn.executemany("INSERT OR IGNORE INTO startup_items VALUES (?,?,?,?,?,?,?,?)",
                      [(stem, agent, i.kind, i.name, i.part, i.zone, ts, i.chars) for i, ts in items])
 
@@ -159,9 +155,10 @@ class Parsed:
     cwd: str | None = None
     branch: str | None = None
     prompt: str | None = None
+    prompt_chars: int = 0  # the whole first prompt's length, for Unaccounted tokens
 
 
-def _prompt_text(rec: dict) -> str | None:
+def _prompt_text(rec: dict, limit: int | None = PROMPT_LIMIT) -> str | None:
     """The real user prompt of a `user` record (not meta, not an injected `<...>` wrapper)."""
     if rec.get("type") != "user" or rec.get("isMeta"):
         return None
@@ -170,7 +167,7 @@ def _prompt_text(rec: dict) -> str | None:
         content = next((b.get("text") for b in content
                         if isinstance(b, dict) and b.get("type") == "text"), None)
     if isinstance(content, str) and content.strip() and not content.lstrip().startswith("<"):
-        return content[:PROMPT_LIMIT]
+        return content[:limit]
     return None
 
 
@@ -246,7 +243,9 @@ def _scan_meta(rec: dict, parsed: Parsed) -> None:
         if getattr(parsed, attr) is None and isinstance(rec.get(key), str) and rec[key]:
             setattr(parsed, attr, rec[key])
     if parsed.prompt is None:
-        parsed.prompt = _prompt_text(rec)
+        full = _prompt_text(rec, None)
+        if full is not None:
+            parsed.prompt, parsed.prompt_chars = full[:PROMPT_LIMIT], len(full)
 
 
 def _str_or_empty(value: object) -> str:
@@ -403,7 +402,7 @@ def _parse_lines(lines: list[bytes], stem: str,
                     items = startup_records.read(att)
                     if att.get("type") == "prompt_snapshot" and "tools" in att:
                         if parsed.tools_seen:  # the first full snapshot rules the whole Stream
-                            items = [i for i in items if i.part != "definition"]
+                            items = [i for i in items if not i.part.startswith("definition")]
                         parsed.tools_seen = True
                     parsed.startup.extend((i, 0.0 if i.at_start else ts) for i in items)
                 except (KeyError, TypeError, ValueError):
@@ -1027,7 +1026,9 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 conn.executemany("INSERT OR IGNORE INTO listings VALUES (?,?,?,?,?,?,?)",
                                  [(stem, agent, project, k, n, ts, tok)
                                   for k, n, ts, tok in parsed.listings])
-                _store_startup(conn, stem, agent, parsed.startup)
+                _store_startup(conn, stem, agent, parsed.startup + (
+                    [(startup_records.Item("prompt", "first prompt", "text", "rest", parsed.prompt_chars, False), 0.0)]
+                    if parsed.prompt_chars else []))
                 conn.executemany("INSERT OR IGNORE INTO listing_removals VALUES (?,?,?,?,?)",
                                  [(stem, agent, k, n, ts) for k, n, ts in parsed.removals])
                 conn.executemany("INSERT OR IGNORE INTO tool_uses VALUES (?,?,?,?,?,?,?)",

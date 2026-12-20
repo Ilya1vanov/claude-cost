@@ -276,3 +276,95 @@ def test_kind_narrows_to_the_new_kinds(root, service_for):
     _start(root, extra=[agent_listing_line(T.format(0), {"Explore": "e"}),
                         skill_listing_line(T.format(0), {"review": "r"})])
     assert {k for k, _ in _rows(service_for(root), ("agent", "skill"))} == {"agent", "skill"}
+
+
+# ---- MCP servers and Unaccounted tokens (#205) ----
+from helpers import Advisor, mcp_listing_line  # noqa: E402
+
+
+def _tool(server, name, description="d", display=None):
+    return {"name": f"mcp__{server}__{name}", "description": description, "server": display or server}
+
+
+def test_an_mcp_server_is_one_row_of_its_instructions_definitions_and_deferred_names(root, service_for):
+    _start(root, tools=[_tool("github_tools", "list", "x" * 500), {"name": "Bash", "description": "d"}],
+           extra=[mcp_listing_line(T.format(0), {"GitHub Tools": "i" * 2_790}),
+                  deferred_tools_line(T.format(0), ("mcp__github_tools__search",))])
+    rows = _rows(service_for(root))
+    row = rows[("mcp", "github_tools")]
+    assert not [k for k in rows if k[1].startswith("mcp__")]  # no tool is a row of its own
+    assert [t.name for t in row.tools] == ["list", "search"]
+    assert row.instructions.tokens == round(len("## GitHub Tools\n" + "i" * 2_790) / 2.8)
+    assert row.tools[1].tokens == round(len("mcp__github_tools__search") / 2.8)
+    assert row.tokens == row.instructions.tokens + sum(t.tokens for t in row.tools)
+    assert row.cost == pytest.approx(row.instructions.cost + sum(t.cost for t in row.tools))
+    assert row.cost > 0 and row.tools[0].cost > row.tools[1].cost
+
+
+def test_a_server_is_one_item_however_its_name_is_written(root, service_for):
+    _start(root, tools=[_tool("claude_ai_Gmail", "send", display="claude.ai Gmail")],
+           extra=[mcp_listing_line(T.format(0), {"claude.ai Gmail": "i" * 100})])
+    mcp = [k for k in _rows(service_for(root)) if k[0] == "mcp"]
+    assert mcp == [("mcp", "claude_ai_gmail")]
+
+
+def test_definitions_loaded_through_tool_search_are_left_out(root, service_for):
+    _start(root, extra=[deferred_tools_line(T.format(0), ("mcp__gh__a", "mcp__gh__b"), surfaced=("mcp__gh__b",))])
+    row = _rows(service_for(root))[("mcp", "gh")]
+    assert [t.name for t in row.tools] == ["a"]
+
+
+def test_a_tool_both_defined_and_listed_as_deferred_counts_once(root, service_for):
+    tools = [_tool("gh", "a"), {"name": "Bash", "description": "d"}]
+    _start(root, tools=tools, extra=[deferred_tools_line(T.format(0), ("mcp__gh__a", "Bash"))])
+    rows = _rows(service_for(root))
+    assert [t.name for t in rows[("mcp", "gh")].tools] == ["a"]
+    assert rows[("mcp", "gh")].tools[0].tokens == round(
+        len('{"name":"mcp__gh__a","description":"d","input_schema":{"type":"object"}}') / 2.8)
+    assert rows[("tool", "Bash")].tokens == round(
+        len('{"name":"Bash","description":"d","input_schema":{"type":"object"}}') / 2.8)
+
+
+def test_a_server_that_connects_late_counts_from_the_request_that_first_carries_it(root, service_for):
+    reqs = [req("m1", T.format(1), write_5m=12_000), req("m2", T.format(3), cache_read=10_000, write_5m=3_000),
+            req("m3", T.format(4), cache_read=13_000)]
+    _start(root, reqs=reqs, extra=[mcp_listing_line(T.format(2), {"Late": "i" * 2_792})])
+    row = _rows(service_for(root))[("mcp", "late")]
+    tokens = row.tokens
+    assert row.cost == pytest.approx(tokens * WRITE + tokens * READ)  # written on m2, read on m3; m1 never carried it
+
+
+def test_a_removed_server_stops_counting_from_its_removal(root, service_for):
+    reqs = [req("m1", T.format(1), write_5m=12_000), req("m2", T.format(3), cache_read=12_000),
+            req("m3", T.format(5), cache_read=12_000)]
+    _start(root, reqs=reqs, extra=[mcp_listing_line(T.format(0), {"Gone": "i" * 2_792}),
+                                   mcp_listing_line(T.format(4), {}, removed=("Gone",), uuid="rm")])
+    row = _rows(service_for(root))[("mcp", "gone")]
+    assert row.cost == pytest.approx(row.tokens * WRITE + row.tokens * READ)  # m3 came after the removal
+
+
+def test_kind_mcp_narrows_to_servers(root, service_for):
+    _start(root, tools=[_tool("gh", "a")])
+    assert {k[0] for k in _rows(service_for(root), kinds=("mcp",))} == {"mcp"}
+
+
+def test_unaccounted_tokens_are_the_first_requests_context_minus_items_and_the_prompt(root, service_for):
+    # context 12_000: system 10_000 tokens, prompt 280 chars = 100 tokens
+    _start(root, extra=[])
+    root.write_transcript("p", "s2", [req("n1", T.format(1), write_5m=12_000)], prompt="p" * 280,
+                          extra_lines=[prompt_snapshot_line(T.format(0), system=SYSTEM)])
+    report = service_for(root).startup(WEEK)
+    assert sorted(report.unaccounted) == [1_900, 2_000]  # one value per start, never spread over items
+    assert report.unaccounted_median == 1_950
+
+
+def test_unaccounted_tokens_are_never_below_zero(root, service_for):
+    _start(root, reqs=[req("m1", T.format(1), write_5m=5_000)])
+    assert service_for(root).startup(WEEK).unaccounted_median == 0
+
+
+def test_a_first_request_that_calls_the_advisor_does_not_inflate_unaccounted_tokens(root, service_for):
+    # its stored context is the sum of two executor passes (#127): not the real first context
+    _start(root, reqs=[req("m1", T.format(1), write_5m=24_000, advisor=Advisor(input=50_000)),
+                       req("m2", T.format(2), cache_read=12_000)])
+    assert service_for(root).startup(WEEK).unaccounted == ()

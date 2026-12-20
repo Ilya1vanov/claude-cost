@@ -286,6 +286,7 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
     report = svc.startup(current, kinds)
     rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
     day = lambda epoch: svc.local_time(epoch).date().isoformat()
+    part = lambda p: {"name": p.name, "est_tokens": p.tokens, "est_cost": p.cost}
     if not report.rows:
         print(f"claude-cost: no startup items in {current.start} to {current.end}", file=err)
     elif len(rows) < len(report.rows):
@@ -296,10 +297,13 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
             "period": {"start": current.start.isoformat(), "end": current.end.isoformat()},
             "totals": {"est_cost": report.total_cost, "est_main_cost": report.main_cost,
                        "est_subagent_cost": report.subagent_cost},
+            "est_unaccounted_tokens": report.unaccounted_median,
             "items_total": len(report.rows),
             "items": [{"kind": r.kind, "name": r.name, "est_tokens": r.tokens, "est_tokens_min": r.tokens_min,
                        "est_tokens_max": r.tokens_max, "est_cost": r.cost, "est_main_cost": r.main_cost,
-                       "est_subagent_cost": r.subagent_cost, "last_loaded": day(r.last_loaded)}
+                       "est_subagent_cost": r.subagent_cost, "last_loaded": day(r.last_loaded),
+                       **({"instructions": part(r.instructions) if r.instructions else None,
+                           "tools": [part(t) for t in r.tools]} if r.kind == "mcp" else {})}
                       for r in rows]}, indent=2), file=out)
         return 0
     if not rows:
@@ -311,6 +315,7 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
     for r in rows:
         print(f"{r.kind:<6}  {r.name:<{width}}  {_fmt_tokens(r.tokens):>7}  {money(r.cost):>8}  "
               f"{money(r.main_cost):>8}  {money(r.subagent_cost):>8}  {day(r.last_loaded)}", file=out)
+    print(f"unaccounted tokens {_fmt_tokens(report.unaccounted_median)} per start", file=out)
     return 0
 
 
@@ -962,8 +967,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
     p_startup = add_cmd(
-        sub, "startup", "what each session and Subagent starts with: system prompt, tools, skills, agents, instruction files and reminders, "
-        "with tokens per start and Startup context cost. Token counts are estimates, so every figure "
+        sub, "startup", "what each session and Subagent starts with: system prompt, tools, MCP servers (one row each, with its "
+        "tools in --json), skills, agents, instruction files and reminders, with tokens per start and "
+        "Startup context cost, then the Unaccounted tokens no item explains. Token counts are estimates, so every figure "
         "that depends on one is shown with a leading ~ (JSON: fields named est_*). Costliest first, "
         f"{STARTUP_TOP} rows by default. For what using an Extension cost see `extensions`; "
         "for waste to remove see `drains`",

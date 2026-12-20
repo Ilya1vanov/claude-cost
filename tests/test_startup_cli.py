@@ -7,7 +7,7 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import deferred_tools_line, prompt_snapshot_line, req
+from helpers import deferred_tools_line, mcp_listing_line, prompt_snapshot_line, req
 
 T = "2026-10-29T10:0{}:00Z"
 
@@ -34,7 +34,8 @@ def test_one_line_per_item_costliest_first_with_estimates_marked(started):
     assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "subagent", "last", "loaded"]
     assert lines[1].split() == ["system", "system", "prompt", "~10.0k", "~$0.05", "~$0.05", "~$0.00", "2026-10-29"]
     assert lines[2].split()[:3] == ["tool", "WebFetch", "~3"]
-    assert len(lines) == 3
+    assert lines[3].split() == ["unaccounted", "tokens", "~2.0k", "per", "start"]  # after the rows
+    assert len(lines) == 4
     assert "~" not in err
 
 
@@ -45,8 +46,9 @@ def test_json_is_one_object_with_estimated_fields_named_as_such(started):
     assert data["period"] == {"start": "2026-10-24", "end": "2026-10-30"}
     assert data["items_total"] == 2
     assert set(data["totals"]) == {"est_cost", "est_main_cost", "est_subagent_cost"}
+    assert data["est_unaccounted_tokens"] == 1_997  # context 12_000 less 10_000 and the 3 tokens of "WebFetch"
     item = data["items"][0]
-    assert item["kind"] == "system" and item["name"] == "system prompt"
+    assert item["kind"] == "system" and item["name"] == "system prompt" and "tools" not in item
     assert item["est_tokens"] == 10_000 and item["est_tokens_min"] == item["est_tokens_max"] == 10_000
     assert item["est_cost"] == pytest.approx(0.052) and item["last_loaded"] == "2026-10-29"
 
@@ -57,7 +59,7 @@ def test_kind_narrows_and_a_cut_list_says_so_on_stderr(root, configure):
                           extra_lines=[deferred_tools_line(T.format(0), names)])
     env = configure(root)
     code, out, err = run(["startup", "--kind", "tool"], env)
-    assert code == 0 and len(out.splitlines()) == 31  # header and 30 rows
+    assert code == 0 and len(out.splitlines()) == 32  # header, 30 rows and Unaccounted tokens
     assert "30 of 35" in err and "--top" in err and "--all" in err
     code, out, err = run(["startup", "--all", "--json"], env)
     assert json.loads(out)["items_total"] == 35 and len(json.loads(out)["items"]) == 35 and err == ""
@@ -87,3 +89,17 @@ def test_an_empty_period_exits_0_with_a_note_on_stderr_only(root, configure):
     assert "no startup items" in err
     code, out, err = run(["startup", "--json"], configure(root))
     assert code == 0 and json.loads(out)["items"] == [] and "no startup items" in err
+
+
+def test_an_mcp_server_lists_its_tools_and_the_figures_add_up(root, configure):
+    root.write_transcript(
+        "p", "s1", [req("m1", T.format(1), write_5m=12_000)],
+        extra_lines=[prompt_snapshot_line(T.format(1), tools=[{"name": "mcp__gh__a", "description": "d" * 300,
+                                                                "server": "gh"}], uuid="full"),
+                     mcp_listing_line(T.format(0), {"gh": "i" * 100})])
+    code, out, _ = run(["startup", "--json", "--kind", "mcp"], configure(root))
+    item = json.loads(out)["items"][0]
+    assert code == 0 and (item["kind"], item["name"]) == ("mcp", "gh")
+    assert [t["name"] for t in item["tools"]] == ["a"]
+    assert item["est_tokens"] == item["instructions"]["est_tokens"] + sum(t["est_tokens"] for t in item["tools"])
+    assert item["est_cost"] == pytest.approx(item["instructions"]["est_cost"] + sum(t["est_cost"] for t in item["tools"]))

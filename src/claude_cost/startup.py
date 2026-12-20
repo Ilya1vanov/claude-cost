@@ -31,13 +31,27 @@ WHERE r.ts_epoch >= ? AND r.ts_epoch < ? AND {NOT_ADVISOR_SQL}
               AND i.agent_id = COALESCE(s.agent_id, ''))
 ORDER BY r.session_id, COALESCE(s.agent_id, ''), r.ts_epoch"""
 
-# the model of each Stream's first Request, whatever the Period: tokens per start use it
-_FIRST_MODEL_SQL = f"""
-SELECT stem, agent, model FROM (
-  SELECT r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.model,
+# each Stream's first Request, whatever the Period: tokens per start use its model, and Unaccounted
+# tokens its context. One that called the advisor reports the sum of two executor passes (#127),
+# not its real context: it is flagged and left out of Unaccounted tokens.
+_FIRST_SQL = f"""
+SELECT stem, agent, model, ts_epoch, context, advisor FROM (
+  SELECT r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.model, r.ts_epoch,
+         {CONTEXT_SQL} AS context,
+         EXISTS (SELECT 1 FROM requests a WHERE a.is_advisor = 1
+                 AND a.message_id >= r.message_id || '#advisor-'
+                 AND a.message_id < r.message_id || '#advisor.') AS advisor,
          ROW_NUMBER() OVER (PARTITION BY r.session_id, COALESCE(s.agent_id, '') ORDER BY r.ts_epoch) AS n
   FROM requests r LEFT JOIN request_surface s ON s.message_id = r.message_id
   WHERE {NOT_ADVISOR_SQL}) WHERE n = 1"""
+
+
+@dataclass(frozen=True)
+class PartRow:
+    """One tool (or the instructions) of an MCP server."""
+    name: str
+    tokens: int            # estimated, median per start that loaded it
+    cost: float
 
 
 @dataclass
@@ -51,11 +65,18 @@ class ItemRow:
     main_cost: float
     subagent_cost: float
     last_loaded: float     # epoch of the last Request that carried it
+    tools: tuple[PartRow, ...] = ()           # an MCP server's tools (definition or deferred name)
+    instructions: PartRow | None = None       # an MCP server's instructions
 
 
 @dataclass(frozen=True)
 class Report:
     rows: list[ItemRow]
+    unaccounted: tuple[int, ...] = ()  # per start: first Request's context no item or prompt explains
+
+    @property
+    def unaccounted_median(self) -> int:
+        return round(statistics.median(self.unaccounted)) if self.unaccounted else 0
 
     @property
     def total_cost(self) -> float:
@@ -72,6 +93,7 @@ class Report:
 
 @dataclass
 class _Agg:
+    parts: dict[str, list] = field(default_factory=dict)  # MCP part -> [tokens per start, cost]
     tokens: list[int] = field(default_factory=list)
     main: float = 0.0
     sub: float = 0.0
@@ -99,21 +121,51 @@ def _split(req, front: float, rest: float) -> tuple[float, float]:
     return costs[0], costs[1]
 
 
+def _live_parts(rows) -> tuple[list[dict], int]:
+    """A Stream's parts that carry text, each with the time it stops counting (`end`, infinity
+    while it is loaded), and the length of its first prompt. A tool defined in full is never also
+    counted as a deferred name; the first prompt is no Startup item."""
+    removed: dict[tuple[str, str], float] = {}
+    defined = {(r["kind"], r["name"], r["part"].partition(":")[2]) for r in rows if r["part"].startswith("definition")}
+    prompt = 0
+    for r in rows:
+        if r["kind"] == "prompt":
+            prompt = r["chars"]
+        elif r["part"] == "removed":
+            key = (r["kind"], r["name"])
+            removed[key] = min(removed.get(key, r["ts_epoch"]), r["ts_epoch"])
+    parts = []
+    for r in rows:
+        if r["kind"] == "prompt" or r["part"] == "removed":
+            continue
+        if r["part"].startswith("deferred") and (r["kind"], r["name"], r["part"].partition(":")[2]) in defined:
+            continue
+        end = removed.get((r["kind"], r["name"]), float("inf"))
+        parts.append({**dict(r), "end": end if end > r["ts_epoch"] else float("inf")})
+    return parts, prompt
+
+
+def _sub(part: str) -> str | None:
+    """The tool of an MCP part, or None for the server's instructions."""
+    return part.partition(":")[2] or None
+
+
 def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report:
     """The Startup items of the Streams that made a Request in [lo, hi), costliest first."""
     items: dict[tuple[str, str], list] = {}
-    for row in conn.execute("SELECT stem, agent_id, kind, name, zone, ts_epoch, chars FROM startup_items"):
+    for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items"):
         items.setdefault((row["stem"], row["agent_id"]), []).append(row)
-    first_model = {(r["stem"], r["agent"]): r["model"] for r in conn.execute(_FIRST_MODEL_SQL)}
+    first = {(r["stem"], r["agent"]): r for r in conn.execute(_FIRST_SQL)}
     aggs: dict[tuple[str, str], _Agg] = {}
     requests: dict[tuple[str, str], list] = {}
     for r in conn.execute(_REQUESTS_SQL, (lo, hi)):
         requests.setdefault((r["stem"], r["agent"]), []).append(r)
+    unaccounted = []
     for key, reqs in requests.items():
-        parts = items[key]
-        marks = sorted({p["ts_epoch"] for p in parts})
-        cum = {z: [sum(p["chars"] for p in parts if p["zone"] == z and p["ts_epoch"] <= m) for m in marks]
-               for z in ZONES}
+        parts, prompt_chars = _live_parts(items[key])
+        marks = sorted({p["ts_epoch"] for p in parts} | {p["end"] for p in parts if p["end"] != float("inf")})
+        cum = {z: [sum(p["chars"] for p in parts if p["zone"] == z and p["ts_epoch"] <= m < p["end"])
+                   for m in marks] for z in ZONES}
         rate = {z: [0.0] * len(marks) for z in ZONES}  # summed cost per character of each span
         last = [0.0] * len(marks)
         for r in reqs:
@@ -127,27 +179,57 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
                 if chars:
                     rate[z][k - 1] += c / chars
             last[k - 1] = r["ts_epoch"]
-        suffix_rate = {z: [sum(rate[z][j:]) for j in range(len(marks))] for z in ZONES}
-        suffix_last = [max(last[j:]) for j in range(len(marks))]
-        per_item: dict[tuple[str, str], list[float]] = {}  # (kind, name) -> [chars, cost, last]
+        before = {z: [0.0] for z in ZONES}  # before[z][j]: cost per character over the spans before j
+        for z in ZONES:
+            for v in rate[z]:
+                before[z].append(before[z][-1] + v)
+        per_item: dict[tuple[str, str], list[float]] = {}  # (kind, name) -> [cost, last]
+        per_part: dict[tuple[str, str], dict[str | None, list[float]]] = {}  # -> sub -> [chars, cost]
         for p in parts:
-            j = marks.index(p["ts_epoch"])
-            if not suffix_last[j]:
+            j0 = marks.index(p["ts_epoch"])
+            j1 = marks.index(p["end"]) if p["end"] != float("inf") else len(marks)
+            seen = max(last[j0:j1], default=0.0)
+            if not seen:
                 continue  # no Request of the Period carried this part
-            acc = per_item.setdefault((p["kind"], p["name"]), [0, 0.0, 0.0])
-            acc[0] += p["chars"]
-            acc[1] += p["chars"] * suffix_rate[p["zone"]][j]
-            acc[2] = max(acc[2], suffix_last[j])
-        model = first_model.get(key) or reqs[0]["model"]
-        for item, (chars, cost, seen) in per_item.items():
+            cost = p["chars"] * (before[p["zone"]][j1] - before[p["zone"]][j0])
+            acc = per_item.setdefault((p["kind"], p["name"]), [0.0, 0.0])
+            acc[0] += cost
+            acc[1] = max(acc[1], seen)
+            sub = per_part.setdefault((p["kind"], p["name"]), {}).setdefault(
+                _sub(p["part"]) if p["kind"] == "mcp" else None, [0, 0.0])
+            sub[0] += p["chars"]
+            sub[1] += cost
+        model = first[key]["model"] if key in first else reqs[0]["model"]
+        for item, (cost, seen) in per_item.items():
             agg = aggs.setdefault(item, _Agg())
-            agg.tokens.append(estimate_tokens(chars, model, "startup"))
+            subs = per_part[item]
+            tokens = {sub: estimate_tokens(chars, model, "startup") for sub, (chars, _) in subs.items()}
+            agg.tokens.append(sum(tokens.values()))  # parts rounded one by one: the server is their sum
+            if item[0] == "mcp":
+                for sub, (_, sub_cost) in subs.items():
+                    entry = agg.parts.setdefault(sub, [[], 0.0])
+                    entry[0].append(tokens[sub])
+                    entry[1] += sub_cost
             if key[1]:
                 agg.sub += cost
             else:
                 agg.main += cost
             agg.last = max(agg.last, seen)
-    rows = [ItemRow(kind, name, round(statistics.median(a.tokens)), min(a.tokens), max(a.tokens),
-                    a.main + a.sub, a.main, a.sub, a.last)
-            for (kind, name), a in aggs.items() if kinds is None or kind in kinds]
-    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)))
+        head = first.get(key)
+        if head and lo <= head["ts_epoch"] < hi and not head["advisor"]:
+            at = head["ts_epoch"]
+            chars = sum(p["chars"] for p in parts if p["ts_epoch"] <= at < p["end"])
+            explained = estimate_tokens(chars, head["model"], "startup") + estimate_tokens(
+                prompt_chars, head["model"], "startup")
+            unaccounted.append(max(0, head["context"] - explained))
+    rows = []
+    for (kind, name), a in aggs.items():
+        if kinds is not None and kind not in kinds:
+            continue
+        part = lambda sub, entry: PartRow(sub, round(statistics.median(entry[0])), entry[1])
+        tools = tuple(part(sub, e) for sub, e in sorted(a.parts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
+                      if sub is not None)
+        instructions = part("instructions", a.parts[None]) if None in a.parts else None
+        rows.append(ItemRow(kind, name, round(statistics.median(a.tokens)), min(a.tokens), max(a.tokens),
+                            a.main + a.sub, a.main, a.sub, a.last, tools, instructions))
+    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)), tuple(unaccounted))

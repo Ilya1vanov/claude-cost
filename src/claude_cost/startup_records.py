@@ -9,12 +9,25 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Item:
-    kind: str      # system | tool | skill | agent | instructions | reminders (mcp to come)
+    kind: str      # system | tool | mcp | skill | agent | instructions | reminders (prompt: only for Unaccounted tokens)
     name: str
-    part: str      # what the characters are: text | definition | deferred
+    part: str      # what the characters are: text | definition | deferred | instructions | removed;
+    #                an MCP server's tool parts are "definition:<tool>" / "deferred:<tool>"
     zone: str      # place in the prompt: "front" (tools, system prompt) or "rest" (the reminders after it)
     chars: int
     at_start: bool  # applies from the start of the Stream, not from the record's own time
+
+
+def server_key(name: str) -> str:
+    """Normalise an MCP server (display name or the `mcp__<server>__` segment) for matching: the
+    same server is written differently in different records."""
+    return "".join(c if c.isalnum() else "_" for c in name).lower()
+
+
+def _mcp_name(name: str) -> tuple[str, str]:
+    """(server key, tool) of an `mcp__<server>__<tool>` name."""
+    _, server, tool = (name.split("__", 2) + ["", ""])[:3]
+    return server_key(server), tool
 
 
 def _compact(value) -> int:
@@ -29,8 +42,14 @@ def _snapshot(att: dict) -> list[Item]:
         items.append(Item("system", "system prompt", "text", "front", sum(map(len, blocks)), True))
     for tool in att.get("tools") or []:
         name = tool.get("name") if isinstance(tool, dict) else None
-        if not isinstance(name, str) or tool.get("server") or name.startswith("mcp__"):
-            continue  # an MCP server's tools are its own Startup item
+        if not isinstance(name, str):
+            continue
+        if tool.get("server") or name.startswith("mcp__"):  # a tool of an MCP server's Startup item
+            server, short = _mcp_name(name)
+            if server:
+                items.append(Item("mcp", server, f"definition:{short}", "front",
+                                  _compact(tool.get("schema") or {}), True))
+            continue
         # `schema` is the whole definition, name and description included: measure it alone
         items.append(Item("tool", name, "definition", "front", _compact(tool.get("schema") or {}), True))
     return items
@@ -38,9 +57,26 @@ def _snapshot(att: dict) -> list[Item]:
 
 def _deferred(att: dict) -> list[Item]:
     surfaced = set(att.get("surfacedNames") or [])  # loaded through tool search: a cost of use
-    return [Item("tool", n, "deferred", "rest", len(n), False)
-            for n in att.get("addedNames") or []
-            if isinstance(n, str) and not n.startswith("mcp__") and n not in surfaced]
+    items = []
+    for n in att.get("addedNames") or []:
+        if not isinstance(n, str) or n in surfaced:
+            continue
+        if n.startswith("mcp__"):
+            server, short = _mcp_name(n)
+            if server:
+                items.append(Item("mcp", server, f"deferred:{short}", "rest", len(n), False))
+        else:
+            items.append(Item("tool", n, "deferred", "rest", len(n), False))
+    return items
+
+
+def _mcp_instructions(att: dict) -> list[Item]:
+    items = [Item("mcp", server_key(n), "instructions", "rest", len(b), False)
+             for n, b in zip(att.get("addedNames") or [], att.get("addedBlocks") or [])
+             if isinstance(n, str) and isinstance(b, str)]
+    # a removal is a part without characters: the server stops counting from its time
+    return items + [Item("mcp", server_key(n), "removed", "rest", 0, False)
+                    for n in att.get("removedNames") or [] if isinstance(n, str)]
 
 
 # attachments Claude Code adds at the start that no other Startup item covers: one "reminders" row
@@ -92,6 +128,8 @@ def read(att: dict) -> list[Item]:
         return _snapshot(att)
     if kind == "deferred_tools_delta":
         return _deferred(att)
+    if kind == "mcp_instructions_delta":
+        return _mcp_instructions(att)
     if kind == "skill_listing":
         return _skills(att)
     if kind == "agent_listing_delta":
