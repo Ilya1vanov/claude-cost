@@ -58,7 +58,7 @@ claude-cost config [--json]   # every setting; `config get KEY [--json]` one set
 claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week, drains, compact,
                                       # extensions, skills and spotlight list/show/suggestions/search; with 2+ roots, a `Data roots:` line
                                       # on stderr names the roots counted (stdout is unchanged)
-claude-cost extensions [--kind skill,agent,mcp] [--period last7|week|month] [--top N] [--json]  # spend by skill, agent and MCP server (MCP cost is an estimate): cost, share, invocations, average per invocation
+claude-cost extensions [--kind skill,agent,mcp] [--period last7|week|month] [--top N] [--json]  # spend by skill, agent and MCP server (MCP cost is an estimate, shown with a leading `~`): cost, share, invocations, average per invocation
 claude-cost skills [same flags except --kind]  # deprecated alias for `extensions --kind skill`, removed in the next major release
 claude-cost serve      # dashboard on http://127.0.0.1:8765/; reuses an open Chrome tab (macOS), else opens one
 claude-cost serve --browser=none  # same, without opening a browser (or BROWSER=none)
@@ -101,7 +101,7 @@ claude-cost counts only what local Claude Code transcripts record, so it can com
 - **Cache-write duration.** When a transcript records cache writes without splitting them into 5-minute and 1-hour writes, the unsplit part is priced at the 5-minute rate.
 - **Web searches.** A search whose result carries no count is treated as one search, and a search that errored costs nothing. Tokens the search backend may use are not counted. The $0.01 fee assumes Anthropic API billing; Bedrock has no server-side search.
 - **Agents started as a main session.** A main session started as an agent (`claude --agent <name>`) is not counted as that agent: only Subagents are, so its spend is not in the agent's row.
-- **MCP result cost is an estimate.** Claude Code records no attribution for MCP servers, so a server's cost is its tool results' share of each later request's input cost (input, cache writes and cache reads, never output), from the result's size at about 3.6 characters per token, until a compact or clear. A result a Subagent summarises still counts at its full size in the Subagent's own stream. Images in a result are sized as about one token, so an image-heavy server's cost is understated.
+- **MCP result cost is an estimate.** Claude Code records no attribution for MCP servers, so a server's cost is its tool results' share of each later request's input cost (input, cache writes and cache reads, never output), from the result's size at about 2.5 characters per token on models from Claude 4.7 on (3.6 on older ones, by each request's own model), until a compact or clear. A result a Subagent summarises still counts at its full size in the Subagent's own stream. Images in a result are sized as about one token, so an image-heavy server's cost is understated.
 - **Skills in older transcripts.** Transcripts from older Claude Code versions don't record which skill a request ran under, so those requests have no Skill (Explore shows them as "(none)" under Extension with only Skills selected), while their Skill calls still count as uses for the Unused listing finding.
 
 ## Developer conventions

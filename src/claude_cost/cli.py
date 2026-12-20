@@ -251,7 +251,8 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
             dicts = [{"skill": d.pop("name"), **{k: v for k, v in d.items() if k != "kind"}} for d in dicts]
         print(json.dumps(dicts, indent=2), file=out)
         return 0
-    avg = lambda r: "—" if r.avg_per_invocation is None else f"${r.avg_per_invocation:.2f}"
+    est = lambda r: "~" if r.kind == "mcp" else ""  # MCP result cost is an Estimated figure
+    avg = lambda r: "—" if r.avg_per_invocation is None else f"{est(r)}${r.avg_per_invocation:.2f}"
     if legacy_skills:
         width = max([len("skill")] + [len(r.name) for r in rows])
         print(f"{'skill':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  {'invocations':>11}  "
@@ -264,7 +265,7 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
     print(f"{'kind':<5}  {'name':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  "
           f"{'invocations':>11}  {'avg/invocation':>14}", file=out)
     for r in rows:
-        print(f"{r.kind:<5}  {r.name:<{width}}  {'$%.2f' % r.cost:>10}  {r.requests:>8}  "
+        print(f"{r.kind:<5}  {r.name:<{width}}  {est(r) + '$%.2f' % r.cost:>10}  {r.requests:>8}  "
               f"{r.share:>6.1%}  {r.invocations:>11}  {avg(r):>14}", file=out)
     return 0
 

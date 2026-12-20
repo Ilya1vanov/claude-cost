@@ -393,9 +393,22 @@ def _to_v8(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'mcp_results'")
 
 
+def _to_v9(conn: sqlite3.Connection) -> None:
+    """MCP results keep character counts (ADR-0016, #202): `mcp_results.chars` replaces `tokens`,
+    so a Request's share is sized with the rate of its own model. The old rows and the shares
+    worked out from them are dropped; the next ingest re-reads every transcript while its
+    `mcp_result_chars` marker is absent."""
+    conn.execute("DROP TABLE mcp_results")
+    conn.execute("CREATE TABLE mcp_results (stem TEXT NOT NULL, agent_id TEXT NOT NULL, "
+                 "tool_use_id TEXT NOT NULL, ts_epoch REAL NOT NULL, chars INTEGER NOT NULL, "
+                 "PRIMARY KEY (stem, agent_id, tool_use_id))")
+    conn.execute("DELETE FROM request_mcp")
+    conn.execute("DELETE FROM meta WHERE key = 'mcp_result_chars'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9]
 LATEST_VERSION = len(MIGRATIONS)
 
 

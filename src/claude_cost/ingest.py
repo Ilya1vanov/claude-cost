@@ -25,6 +25,7 @@ from . import cache, compact, ownership, pricing, sources, spotlight_migration
 from .localtime import price_day
 from .spotlights import PROMPT_LIMIT
 from .sql import COMPONENTS, CONTEXT_SQL, NOT_ADVISOR_SQL
+from .tokens import estimate_tokens
 
 
 def _parse_ts(value: str) -> datetime:
@@ -35,7 +36,7 @@ def _parse_ts(value: str) -> datetime:
 # every transcript once (Explore attributes, Turns, Subagent compactions keyed by stem and agent)
 REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_calls",
                    "web_searches", "skill_attribution", "skill_invocations", "skill_confirmation",
-                   "skill_body_link", "mcp_results")
+                   "skill_body_link", "mcp_results", "mcp_result_chars")
 
 RETENTION_DAYS = 60
 
@@ -87,11 +88,11 @@ def _result_text(content: object) -> str:
 
 
 def _tool_results(rec: dict, ts: float, is_mcp: Callable[[str], bool]) -> list[tuple]:
-    """(tool_use_id, ts, tokens) of each tool_result block of a user record answering an MCP call
-    (`is_mcp(tool_use_id)`); tokens estimated from its text with the Listing rule (ADR-0012).
-    Only the text is sized: an image block counts as about one token."""
+    """(tool_use_id, ts, characters) of each tool_result block of a user record answering an MCP call
+    (`is_mcp(tool_use_id)`). Characters, not tokens: the rate follows the model of the Request that
+    carries the result (ADR-0016). Only the text is sized: an image block counts as nothing."""
     content = (rec.get("message") or {}).get("content")
-    return [(blk["tool_use_id"], ts, listing_tokens(_result_text(blk.get("content"))))
+    return [(blk["tool_use_id"], ts, len(_result_text(blk.get("content"))))
             for blk in (content if isinstance(content, list) else [])
             if isinstance(blk, dict) and blk.get("type") == "tool_result"
             and isinstance(blk.get("tool_use_id"), str) and is_mcp(blk["tool_use_id"])]
@@ -135,7 +136,7 @@ class Parsed:
     listings: list[tuple] = field(default_factory=list)  # (kind, name, ts, tokens)
     removals: list[tuple] = field(default_factory=list)  # (kind, name, ts)
     uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
-    results: list[tuple] = field(default_factory=list)  # (tool_use_id, ts, tokens) of MCP tool_results
+    results: list[tuple] = field(default_factory=list)  # (tool_use_id, ts, characters) of MCP tool_results
     commands: list[tuple] = field(default_factory=list)  # (uuid, ts, name): typed slash commands
     skill_bodies: set[str] = field(default_factory=set)  # parentUuids of isMeta records: a typed command's skill body
     search_calls: dict[str, str] = field(default_factory=dict)  # WebSearch tool_use_id -> message id
@@ -667,13 +668,13 @@ def _recompute_mcp(conn: sqlite3.Connection, streams: set[tuple[str, str]]) -> N
     they are scaled down to sum to 1, so shares never exceed the input-side cost."""
     for stem, agent in streams:
         reqs = conn.execute(
-            f"SELECT r.message_id, r.ts_epoch, {CONTEXT_SQL} AS ctx FROM requests r "
+            f"SELECT r.message_id, r.ts_epoch, {CONTEXT_SQL} AS ctx, r.model FROM requests r "
             "LEFT JOIN request_surface s ON s.message_id = r.message_id "
             f"WHERE r.session_id = ? AND COALESCE(s.agent_id, '') = ? AND {NOT_ADVISOR_SQL} "
             "ORDER BY r.ts_epoch", (stem, agent)).fetchall()
         conn.executemany("DELETE FROM request_mcp WHERE message_id = ?", [(r[0],) for r in reqs])
         results = conn.execute(
-            "SELECT m.ts_epoch, m.tokens, u.name FROM mcp_results m JOIN tool_uses u "
+            "SELECT m.ts_epoch, m.chars, u.name FROM mcp_results m JOIN tool_uses u "
             "ON u.tool_use_id = m.tool_use_id AND u.kind = 'mcp' "
             "WHERE m.stem = ? AND m.agent_id = ? ORDER BY m.ts_epoch", (stem, agent)).fetchall()
         if not results:
@@ -684,14 +685,14 @@ def _recompute_mcp(conn: sqlite3.Connection, streams: set[tuple[str, str]]) -> N
             (stem,) if not agent else (stem, agent)))
         times = [r[0] for r in results]
         rows = []
-        for mid, ts, ctx in reqs:
+        for mid, ts, ctx, model in reqs:
             if ctx <= 0:
                 continue
             cut = bisect.bisect_right(compacts, ts)
             start = bisect.bisect_right(times, compacts[cut - 1]) if cut else 0
-            tokens: dict[str, int] = {}
-            for _, tok, server in results[start:bisect.bisect_left(times, ts)]:
-                tokens[server] = tokens.get(server, 0) + tok
+            tokens: dict[str, float] = {}
+            for _, chars, server in results[start:bisect.bisect_left(times, ts)]:
+                tokens[server] = tokens.get(server, 0) + estimate_tokens(chars, model, "result")
             denom = max(ctx, sum(tokens.values()))
             rows.extend((mid, server, tok / denom) for server, tok in tokens.items())
         conn.executemany("INSERT INTO request_mcp VALUES (?,?,?)", rows)

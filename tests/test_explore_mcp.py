@@ -15,7 +15,7 @@ from test_adapters import _client
 T = "2026-10-29T10:0{}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
 CTX = 100_000  # input tokens of a request: $0.40 on the test model
-TEXT = "x" * 36_000  # a tenth of CTX
+TEXT = "x" * 25_000  # a tenth of CTX
 TENTH = 0.04
 M = 1_000_000  # output tokens: $20
 
