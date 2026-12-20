@@ -395,3 +395,25 @@ def test_a_fork_subagent_does_not_inflate_unaccounted_tokens(root, service_for):
                                    meta={"agentType": "fork", "isFork": True},
                                    extra_lines=[prompt_snapshot_line(T.format(0), system=SYSTEM)])
     assert len(service_for(root).startup(WEEK).unaccounted) == 1
+
+
+def test_a_removed_server_that_is_added_again_counts_again_from_its_return(root, service_for):
+    reqs = [req("m1", T.format(1), write_5m=12_000), req("m2", T.format(3), cache_read=12_000),
+            req("m3", T.format(5), cache_read=10_000), req("m4", T.format(7), cache_read=10_000, write_5m=1_000),
+            req("m5", T.format(8), cache_read=11_000)]
+    _start(root, reqs=reqs, extra=[mcp_listing_line(T.format(0), {"Gone": "i" * 2_792}),
+                                   mcp_listing_line(T.format(4), {}, removed=("Gone",), uuid="rm"),
+                                   mcp_listing_line(T.format(6), {"Gone": "i" * 2_792}, uuid="back")])
+    row = _rows(service_for(root))[("mcp", "gone")]
+    assert row.cost == pytest.approx(2 * (row.tokens * WRITE + row.tokens * READ))  # m3 fell in between
+
+
+def test_a_server_removed_twice_stops_counting_both_times(root, service_for):
+    reqs = [req("m1", T.format(1), write_5m=12_000), req("m3", T.format(5), cache_read=10_000),
+            req("m4", T.format(7), cache_read=10_000, write_5m=1_000), req("m5", T.format(9), cache_read=10_000)]
+    _start(root, reqs=reqs, extra=[mcp_listing_line(T.format(0), {"Gone": "i" * 2_792}),
+                                   mcp_listing_line(T.format(4), {}, removed=("Gone",), uuid="rm"),
+                                   mcp_listing_line(T.format(6), {"Gone": "i" * 2_792}, uuid="back"),
+                                   mcp_listing_line(T.format(8), {}, removed=("Gone",), uuid="rm2")])
+    row = _rows(service_for(root))[("mcp", "gone")]
+    assert row.cost == pytest.approx(row.tokens * WRITE + row.tokens * WRITE)  # m1 and m4 wrote it; m5 is after

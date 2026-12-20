@@ -18,6 +18,12 @@ class Item:
     at_start: bool  # applies from the start of the Stream, not from the record's own time
 
 
+def base_part(part: str) -> str:
+    """A stored part without its "#<time>" suffix, which tells a server's part after a removal from
+    the one before it (ingest `_store_startup`)."""
+    return part.partition("#")[0]
+
+
 def server_key(name: str) -> str:
     """Normalise an MCP server (display name or the `mcp__<server>__` segment) for matching: the
     same server is written differently in different records."""

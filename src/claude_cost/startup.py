@@ -14,6 +14,7 @@ import statistics
 from dataclasses import dataclass, field
 
 from . import usage as usage_ledger
+from .startup_records import base_part
 from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL
 from .tokens import chars_per_token, estimate_tokens
 
@@ -149,23 +150,25 @@ def _live_parts(rows) -> tuple[list[dict], int]:
     """A Stream's parts that carry text, each with the time it stops counting (`end`, infinity
     while it is loaded), and the length of its first prompt. A tool defined in full is never also
     counted as a deferred name; the first prompt is no Startup item."""
-    removed: dict[tuple[str, str], float] = {}
-    defined = {(r["kind"], r["name"], r["part"].partition(":")[2]) for r in rows if r["part"].startswith("definition")}
+    removed: dict[tuple[str, str], list[float]] = {}
+    defined = {(r["kind"], r["name"], base_part(r["part"]).partition(":")[2])
+               for r in rows if r["part"].startswith("definition")}
     prompt = 0
     for r in rows:
         if r["kind"] == "prompt":
             prompt = r["chars"]
-        elif r["part"] == "removed":
-            key = (r["kind"], r["name"])
-            removed[key] = min(removed.get(key, r["ts_epoch"]), r["ts_epoch"])
+        elif base_part(r["part"]) == "removed":
+            removed.setdefault((r["kind"], r["name"]), []).append(r["ts_epoch"])
     parts = []
     for r in rows:
-        if r["kind"] == "prompt" or r["part"] == "removed":
+        part = base_part(r["part"])
+        if r["kind"] == "prompt" or part == "removed":
             continue
-        if r["part"].startswith("deferred") and (r["kind"], r["name"], r["part"].partition(":")[2]) in defined:
+        if part.startswith("deferred") and (r["kind"], r["name"], part.partition(":")[2]) in defined:
             continue
-        end = removed.get((r["kind"], r["name"]), float("inf"))
-        parts.append({**dict(r), "end": end if end > r["ts_epoch"] else float("inf")})
+        # it stops counting at the first removal after it was loaded; a return is a part of its own
+        end = min((t for t in removed.get((r["kind"], r["name"]), ()) if t > r["ts_epoch"]), default=float("inf"))
+        parts.append({**dict(r), "part": part, "end": end})
     return parts, prompt
 
 
@@ -250,7 +253,8 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
             acc[1] = max(acc[1], seen)
             sub = per_part.setdefault((p["kind"], p["name"]), {}).setdefault(
                 _sub(p["part"]) if p["kind"] == "mcp" else None, [0, 0.0])
-            sub[0] += p["chars"]
+            # a server's part loaded again after a removal is one part of one size, paid for twice
+            sub[0] = max(sub[0], p["chars"]) if p["kind"] == "mcp" else sub[0] + p["chars"]
             sub[1] += cost
         model = first[key]["model"] if key in first else reqs[0]["model"]
         stream_tokens = 0
