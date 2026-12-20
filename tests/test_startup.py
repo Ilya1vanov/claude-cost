@@ -368,3 +368,30 @@ def test_a_first_request_that_calls_the_advisor_does_not_inflate_unaccounted_tok
     _start(root, reqs=[req("m1", T.format(1), write_5m=24_000, advisor=Advisor(input=50_000)),
                        req("m2", T.format(2), cache_read=12_000)])
     assert service_for(root).startup(WEEK).unaccounted == ()
+
+
+def _copied_history_start(root, session, **copied):
+    """A transcript that opens with a request copied from another session, then its own first one."""
+    root.write_transcript("p", session, [req("c1", T.format(0), write_5m=40_000, **copied),
+                                         req("n1", T.format(1), cache_read=40_000, write_5m=12_000)],
+                          extra_lines=[prompt_snapshot_line(T.format(0), system=SYSTEM)])
+
+
+def test_a_fork_does_not_inflate_unaccounted_tokens_with_its_copied_history(root, service_for):
+    _start(root)
+    _copied_history_start(root, "fork1", forked_from="s1")
+    assert len(service_for(root).startup(WEEK).unaccounted) == 1  # only s1's own start
+
+
+def test_a_resumed_session_does_not_inflate_unaccounted_tokens_with_its_copied_history(root, service_for):
+    _start(root)
+    _copied_history_start(root, "resumed", session_id="older")
+    assert len(service_for(root).startup(WEEK).unaccounted) == 1
+
+
+def test_a_fork_subagent_does_not_inflate_unaccounted_tokens(root, service_for):
+    _start(root, session="s9", agent="a1")
+    root.write_subagent_transcript("p", "s10", "a2", [req("f1", T.format(1), write_5m=40_000)],
+                                   meta={"agentType": "fork", "isFork": True},
+                                   extra_lines=[prompt_snapshot_line(T.format(0), system=SYSTEM)])
+    assert len(service_for(root).startup(WEEK).unaccounted) == 1

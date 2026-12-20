@@ -34,14 +34,23 @@ ORDER BY r.session_id, COALESCE(s.agent_id, ''), r.ts_epoch"""
 
 # each Stream's first Request, whatever the Period: tokens per start use its model, and Unaccounted
 # tokens its context. One that called the advisor reports the sum of two executor passes (#127),
-# not its real context: it is flagged and left out of Unaccounted tokens.
+# not its real context: it is flagged and left out of Unaccounted tokens. So is a Stream whose first
+# own Request carries copied history: a Fork or resumed session (its transcript holds copied
+# records) or a fork Subagent.
 _FIRST_SQL = f"""
-SELECT stem, agent, model, ts_epoch, context, advisor FROM (
+SELECT stem, agent, model, ts_epoch, context, advisor OR inherited AS skipped FROM (
   SELECT r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.model, r.ts_epoch,
          {CONTEXT_SQL} AS context,
          EXISTS (SELECT 1 FROM requests a WHERE a.is_advisor = 1
                  AND a.message_id >= r.message_id || '#advisor-'
                  AND a.message_id < r.message_id || '#advisor.') AS advisor,
+         CASE WHEN COALESCE(s.agent_id, '') = ''
+              THEN EXISTS (SELECT 1 FROM request_copies c JOIN ingest_files f ON f.path = c.path
+                           WHERE f.file_stem = r.session_id AND c.path NOT IN (SELECT path FROM subagent_files)
+                             AND (c.is_copy = 1 OR c.session_id <> f.file_stem))
+              ELSE EXISTS (SELECT 1 FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path
+                           WHERE f.file_stem = r.session_id AND sf.agent_id = s.agent_id AND sf.is_fork = 1)
+         END AS inherited,
          ROW_NUMBER() OVER (PARTITION BY r.session_id, COALESCE(s.agent_id, '') ORDER BY r.ts_epoch) AS n
   FROM requests r LEFT JOIN request_surface s ON s.message_id = r.message_id
   WHERE {NOT_ADVISOR_SQL}) WHERE n = 1"""
@@ -265,7 +274,7 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
         if per_item:
             starts[bool(key[1])].append(stream_tokens)
         head = first.get(key)
-        if head and lo <= head["ts_epoch"] < hi and not head["advisor"]:
+        if head and lo <= head["ts_epoch"] < hi and not head["skipped"]:
             at = head["ts_epoch"]
             chars = sum(p["chars"] for p in parts if p["ts_epoch"] <= at < p["end"])
             explained = estimate_tokens(chars, head["model"], "startup") + estimate_tokens(
