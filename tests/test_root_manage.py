@@ -312,7 +312,7 @@ def test_duplicate_root_names_are_refused_when_the_setting_is_written():
         config_mod.SETTINGS["data_roots"].coerce(entries)
 
 
-STEM_TABLES = ("turns", "tool_uses", "listings", "compactions", "session_meta", "session_links",
+STEM_TABLES = ("turns", "tool_uses", "startup_items", "compactions", "session_meta", "session_links",
                "skill_commands")
 
 

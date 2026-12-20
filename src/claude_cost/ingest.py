@@ -41,38 +41,6 @@ REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_
 
 RETENTION_DAYS = 60
 
-CHARS_PER_TOKEN = 3.6  # Listing size estimate: characters / 3.6
-
-
-def listing_tokens(text: str) -> int:
-    return max(1, round(len(text) / CHARS_PER_TOKEN))
-
-
-def _attachment_listings(att: dict, ts: float) -> list[tuple]:
-    kind = att.get("type")
-    out = []
-    if kind == "skill_listing":
-        names = [n for n in att.get("names") or [] if isinstance(n, str)]
-        lines = [ln for ln in str(att.get("content") or "").splitlines() if ln.startswith("- ")]
-        for n in names:
-            line = next((ln for ln in lines if ln.startswith(f"- {n}:") or ln == f"- {n}"), n)
-            out.append(("skill", n, ts, listing_tokens(line)))
-    elif kind == "mcp_instructions_delta":
-        names = att.get("addedNames") or []
-        blocks = att.get("addedBlocks") or []
-        for n, b in zip(names, blocks):
-            if isinstance(n, str) and isinstance(b, str):
-                out.append(("mcp", server_key(n), ts, listing_tokens(b)))
-    return out
-
-
-def _attachment_removals(att: dict, ts: float) -> list[tuple]:
-    if att.get("type") != "mcp_instructions_delta":
-        return []
-    return [("mcp", server_key(n), ts) for n in att.get("removedNames") or []
-            if isinstance(n, str)]
-
-
 def _result_text(content: object) -> str:
     """The text of a tool_result block's content: a string, or the text blocks of a list."""
     if isinstance(content, str):
@@ -141,8 +109,6 @@ class Parsed:
     links: set[str] = field(default_factory=set)  # other session ids of the same conversation
     compactions: list[tuple] = field(default_factory=list)  # (uuid, ts, trigger, pre, post)
     turns: list[tuple] = field(default_factory=list)  # (uuid, ts): prompts the user typed
-    listings: list[tuple] = field(default_factory=list)  # (kind, name, ts, tokens)
-    removals: list[tuple] = field(default_factory=list)  # (kind, name, ts)
     startup: list[tuple] = field(default_factory=list)  # (startup_records.Item, ts); ts 0 = from the Stream's start
     tools_seen: bool = False  # the Stream's full tool snapshot was read: a later one is ignored
     uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
@@ -399,8 +365,6 @@ def _parse_lines(lines: list[bytes], stem: str,
             if isinstance(att, dict):
                 try:
                     ts = _parse_ts(rec["timestamp"]).timestamp()
-                    parsed.listings.extend(_attachment_listings(att, ts))
-                    parsed.removals.extend(_attachment_removals(att, ts))
                     items = startup_records.read(att)
                     if att.get("type") == "prompt_snapshot" and "tools" in att:
                         if parsed.tools_seen:  # the first full snapshot rules the whole Stream
@@ -1025,14 +989,9 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                     conn.executemany("INSERT OR IGNORE INTO subagent_compactions VALUES (?,?,?,?)",
                                      [(u, stem, sub["agent_id"], ts) for u, ts, *_ in parsed.compactions])
                 agent = sub["agent_id"] if sub is not None else ""
-                conn.executemany("INSERT OR IGNORE INTO listings VALUES (?,?,?,?,?,?,?)",
-                                 [(stem, agent, project, k, n, ts, tok)
-                                  for k, n, ts, tok in parsed.listings])
                 _store_startup(conn, stem, agent, parsed.startup + (
                     [(startup_records.Item("prompt", "first prompt", "text", "rest", parsed.prompt_chars, False), 0.0)]
                     if parsed.prompt_chars else []))
-                conn.executemany("INSERT OR IGNORE INTO listing_removals VALUES (?,?,?,?,?)",
-                                 [(stem, agent, k, n, ts) for k, n, ts in parsed.removals])
                 conn.executemany("INSERT OR IGNORE INTO tool_uses VALUES (?,?,?,?,?,?,?)",
                                  [(uid, stem, agent, project, k, n, ts)
                                   for uid, k, n, ts in parsed.uses])

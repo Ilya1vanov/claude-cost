@@ -335,3 +335,99 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
             total[0] += cost
             total[1] += n
     return SlicePricing({k: (c, n) for k, (c, n) in priced_items.items()}, charged)
+
+    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)), tuple(unaccounted))
+
+
+# --- what given items cost on each Request (the Unused startup item Drain, #207) -------------------
+
+_CHARGE_SQL = _REQUESTS_SQL.replace("SELECT r.session_id AS stem,", "SELECT r.message_id, r.project, r.session_id AS stem,")
+DRAIN_KINDS = ("tool", "mcp", "skill", "agent")  # the Startup items a use can be seen for
+
+
+@dataclass(frozen=True)
+class RequestCharge:
+    tokens: float      # estimated tokens of the given items in this Request
+    cost: float        # their Startup context cost
+    surcharge: float   # what `surcharge` returned for them
+
+
+@dataclass
+class ItemCharge:
+    cost: float = 0.0
+    surcharge: float = 0.0   # the Request surcharges, split by token share
+    sessions: set = field(default_factory=set)
+
+
+@dataclass(frozen=True)
+class Charges:
+    requests: dict[str, RequestCharge]                # message id -> charge
+    items: dict[tuple[str, str, str], ItemCharge]     # (project, kind, name) -> charge
+
+
+def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surcharge=None) -> Charges:
+    """The tokens and cost of the items `wanted(project, kind, name)` accepts, on each Request of
+    [lo, hi). Priced exactly as `report` does. `surcharge(message_id, tokens, cost)` gives the extra
+    dollars a Request would also save without them; it counts once per Request and is split across
+    the items it carried by token share."""
+    items: dict[tuple[str, str], list] = {}
+    for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items"):
+        items.setdefault((row["stem"], row["agent_id"]), []).append(row)
+    links = {r[0]: r[1] for r in conn.execute("SELECT stem, logical_session_id FROM session_links")}
+    requests: dict[tuple[str, str], list] = {}
+    for r in conn.execute(_CHARGE_SQL, (lo, hi)):
+        requests.setdefault((r["stem"], r["agent"]), []).append(r)
+    by_request: dict[str, RequestCharge] = {}
+    by_item: dict[tuple[str, str, str], ItemCharge] = {}
+    for key, reqs in requests.items():
+        parts, _ = _live_parts(items[key])
+        project = reqs[0]["project"]
+        mine = [p for p in parts if p["kind"] in DRAIN_KINDS and wanted(project, p["kind"], p["name"])]
+        if not mine:
+            continue
+        marks = sorted({p["ts_epoch"] for p in parts} | {p["end"] for p in parts if p["end"] != float("inf")})
+        live = lambda ps, z: [sum(p["chars"] for p in ps if p["zone"] == z and p["ts_epoch"] <= m < p["end"])
+                              for m in marks]
+        cum = {z: live(parts, z) for z in ZONES}
+        own = {z: live(mine, z) for z in ZONES}
+        rate = {z: [0.0] * len(marks) for z in ZONES}  # cost per character of each zone, per span
+        extra = [0.0] * len(marks)                      # surcharge per character of the given items
+        for r in reqs:
+            k = bisect.bisect_right(marks, r["ts_epoch"])
+            if k == 0:
+                continue
+            k -= 1
+            front, rest = cum["front"][k], cum["rest"][k]
+            cpt = chars_per_token(r["model"], "startup")
+            costs = _split(r, front / cpt, rest / cpt)
+            mine_chars = (own["front"][k], own["rest"][k])
+            if not any(mine_chars):
+                continue
+            scale = min(1.0, r["context"] / ((front + rest) / cpt))
+            cost = sum(c * m / z for c, m, z in zip(costs, mine_chars, (front, rest)) if z)
+            tokens = sum(mine_chars) / cpt * scale
+            plus = surcharge(r["message_id"], tokens, cost) if surcharge else 0.0
+            by_request[r["message_id"]] = RequestCharge(tokens, cost, plus)
+            for z, c, chars in zip(ZONES, costs, (front, rest)):
+                if chars:
+                    rate[z][k] += c / chars
+            extra[k] += plus / sum(mine_chars)
+        before = {z: [0.0] for z in ZONES}
+        for z in ZONES:
+            for v in rate[z]:
+                before[z].append(before[z][-1] + v)
+        xbefore = [0.0]
+        for v in extra:
+            xbefore.append(xbefore[-1] + v)
+        for p in mine:
+            j0 = marks.index(p["ts_epoch"])
+            j1 = marks.index(p["end"]) if p["end"] != float("inf") else len(marks)
+            cost = p["chars"] * (before[p["zone"]][j1] - before[p["zone"]][j0])
+            plus = p["chars"] * (xbefore[j1] - xbefore[j0])
+            if not cost and not plus:
+                continue  # no Request of the Period carried this part
+            acc = by_item.setdefault((project, p["kind"], p["name"]), ItemCharge())
+            acc.cost += cost
+            acc.surcharge += plus
+            acc.sessions.add(links.get(key[0], key[0]))
+    return Charges(by_request, by_item)

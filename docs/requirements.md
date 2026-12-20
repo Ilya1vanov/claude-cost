@@ -2,7 +2,7 @@
 
 ## Problem Statement
 
-I use Claude Code heavily from both the CLI and the Desktop app, and I can't see where the money goes. Usage pages show totals, not causes. A one-off analysis showed that a few patterns dominate spend: cache writes (especially cold resumes, where a 100K+ context goes idle past the 1h cache TTL and is written again at the 1h write price), Fable usage, subagents that start with a wide context, skill and MCP listings that are loaded but never used, and sessions that keep growing far past the point where compacting would have paid off. That analysis was a pile of throwaway scripts, it double-counted spend that appears in several transcripts (forks, resumes, `/clear` copies, worktree moves), and its savings estimates were too optimistic.
+I use Claude Code heavily from both the CLI and the Desktop app, and I can't see where the money goes. Usage pages show totals, not causes. A one-off analysis showed that a few patterns dominate spend: cache writes (especially cold resumes, where a 100K+ context goes idle past the 1h cache TTL and is written again at the 1h write price), Fable usage, subagents that start with a wide context, skills, agents, MCP servers and built-in tools that are loaded but never used, and sessions that keep growing far past the point where compacting would have paid off. That analysis was a pile of throwaway scripts, it double-counted spend that appears in several transcripts (forks, resumes, `/clear` copies, worktree moves), and its savings estimates were too optimistic.
 
 I need a repeatable tool that tells me, from my own local data and without using AI, what my workflow costs, how that changes over time, which patterns are draining money, and what a given piece of work (such as one ticket from start to merge) cost in total.
 
@@ -125,7 +125,7 @@ All terms in this spec are defined in `GLOSSARY.md`.
 78. As a user, I want the threshold to fall back to a global value when a model has fewer than 20 compactions, so that thin data doesn't produce a wild number.
 79. As a user, I want to see the cost-vs-threshold curve and the payback in requests, so that I can judge how reliable the threshold is.
 80. As a user, I want the compaction cost in that model to use a pessimistic (p75) estimate, so that unmeasurable rework after compacting doesn't make savings look better.
-81. As a user, I want an Unused listing Drain for skills and MCP servers listed in a project's sessions but never invoked there in the period, with avoidable spend a range: the read cost of their Listings as the lower bound, plus the write that stored them, Cold writes that rebuilt them and any Prompt tier drop as the upper bound (ADR-0006), so that I know what to disable per project.
+81. As a user, I want an Unused startup item Drain (id `unused-listing`) for skills, agents, MCP servers and built-in tools loaded in a project's sessions but never used there in the period, with one estimated `~` avoidable figure: the items' Startup context cost, as `claude-cost startup` shows it, plus the Prompt tier surcharge their removal would have saved (ADR-0006, ADR-0015), so that I know what to turn off per project.
 82. As a user, I want "unused" judged per project, so that a skill used daily in one project isn't flagged because another project never uses it.
 83. As a user, I want a Fable usage Opportunity, with avoidable spend = Fable cost minus the same tokens at Opus 5.5 prices, so that I can decide when Fable is worth it.
 84. As a user, I want a Wide subagent Opportunity for Subagents whose first request has at least 50K context, with avoidable spend a range from $0 to an upper bound that prices the extra context (first-request context minus the Bare subagent context, learned from my leanest subagent type with 20+ non-fork runs, fallback 5,000, overridable by `bare_subagent_context_tokens`) as one block, so that I can spot expensive delegations and judge what a lean start could have saved.
@@ -167,7 +167,7 @@ All terms in this spec are defined in `GLOSSARY.md`.
 - **Language and stack:** Python managed with `uv`; SQLite as the local store; a small web framework with server-rendered pages and one charting library; no Node build step. Install via `uv tool install` from the repo.
 - **Modules:**
   - **Sources:** discovers transcripts, subagent metadata and Desktop session metadata under each Data root; knows the on-disk shapes.
-  - **Ingest:** incremental ingestion tracked per file by size and offset; parses requests, compactions, Listings, tool and skill use, link records; writes to the store. Supports full rebuild.
+  - **Ingest:** incremental ingestion tracked per file by size and offset; parses requests, compactions, Startup items, tool and skill use, link records; writes to the store. Supports full rebuild.
   - **Ownership and linking:** applies ADR-0001 (one owner per request, by message id; owner is the transcript whose filename equals the record's `sessionId`, else the earliest), groups transcripts into Sessions, and links Subagents, Side sessions and Forks.
   - **Pricing:** a dated price table keyed by model and effective date, with prompt-size tiers (Haiku 5.5 over 100K), speed (fast mode), inference region (US 1.1×), and per-model cache-read multipliers; config overrides; unknown models flagged.
   - **Findings:** computes each Drain and Opportunity with Attributed spend, Avoidable spend and its formula; learns the Compact threshold per model.
@@ -181,15 +181,15 @@ All terms in this spec are defined in `GLOSSARY.md`.
   - Subagent transcripts have a sibling metadata file whose `toolUseId` matches the parent's tool call and which records agent type and fork status.
   - Desktop session metadata records `cliSessionId`, `spawnedFrom` (Side sessions), `forkedFromSessionId` and `priorCliSessionIds`.
   - Compactions are `system` records with subtype `compact_boundary` and `compactMetadata` (`trigger`, `preTokens`, `postTokens`).
-  - Listings come from `skill_listing` (per-skill names and lines) and `mcp_instructions_delta` (per-server blocks) attachments; deferred-tool deltas list tool names grouped by server.
+  - Startup items come from `prompt_snapshot`, `skill_listing`, `agent_listing_delta`, `mcp_instructions_delta`, `deferred_tools_delta` and `instructions` attachments (ADR-0015).
 - **Cache event classification:** each cache write is Cold (rebuilding context the session already had, after the cache expired) or Warm (new context); cache reads are a third event type. Hit ratio = cache read / (cache read + cache write + uncached input).
 - **Compact threshold model:** for each candidate threshold T and each session that crossed T, compare actual cost with a counterfactual of compacting at T: compaction cost (summary output plus writing `postTokens`, at p75 of observed compactions) plus later requests reading from `postTokens` plus observed growth. T minimises total cost per model; fall back to a global T below 20 compactions for a model. Expose the cost-vs-T curve and payback in requests.
 - **Avoidable spend formulas:**
   - Cold resume = cold write cost minus the cost of the user's median first-request context written fresh.
   - Oversized context = reads above T minus the cost of compacting at T.
-  - Unused listing = read cost of the unused Listings (lower bound); the upper bound adds their write, Cold-write rebuilds and any Prompt tier drop (ADR-0006).
+  - Unused startup item = the unused items' Startup context cost (tokens estimated from text length, charged per Request by what it did with them: input, cache write or cache read) plus, for a Request that removing them takes from above its model's Prompt tier threshold to at or below it, the tier's extra on the rest of its cost, counted once and split by token share. One figure (low = high).
   - Fable usage = Fable cost minus the same tokens at Opus 5.5 prices.
-  - Wide subagent = $0 (lower bound); the upper bound prices the extra context (first-request context minus the Bare subagent context, never below 0) as one block to the Stream's end or first compaction: its write on the first request (if in the Period), reads on later requests, Cold-write rebuilds and any Prompt tier drop, as for Unused listing. Fork subagents are covered with no avoidable figure.
+  - Wide subagent = $0 (lower bound); the upper bound prices the extra context (first-request context minus the Bare subagent context, never below 0) as one block to the Stream's end or first compaction: its write on the first request (if in the Period), reads on later requests, Cold-write rebuilds and any Prompt tier drop, as block pricing does. Fork subagents are covered with no avoidable figure.
   - Fork subagent: Attributed spend only.
   - Negative results are shown as $0. Avoidable figures are not additive across findings.
 - **Periods:** local time zone; weeks start Monday; modes `last7` (with Include today), calendar week, calendar month; partial periods compared on equal elapsed days; Comparison only between periods of one mode, with a user-chosen Baseline (default: earliest selected).

@@ -361,7 +361,7 @@ class SessionTimeline:
 
 
 # stem-keyed tables a root selection narrows to the selected roots' transcripts, like `requests`
-STEM_TABLES = ("turns", "tool_uses", "listings", "listing_removals", "compactions", "subagent_compactions",
+STEM_TABLES = ("turns", "tool_uses", "compactions", "subagent_compactions",
                "skill_commands", "startup_items")
 CONCURRENCY_SLOT_SECONDS = 5 * 60  # the clock-aligned slot Concurrency is counted in
 PERIOD_MODES = ("last7", "week", "month")

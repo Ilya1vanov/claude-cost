@@ -25,10 +25,12 @@ NOT_ADDITIVE_NOTE = ("Avoidable figures are not additive: findings overlap, so t
                      "the lower bound leaves out; findings rank by the lower bound.")
 
 
-def format_avoidable(low: float, high: float | None = None) -> str:
-    """`$low` or, when the upper bound shows a different figure, `$low–$high`."""
-    lo = f"${low:.2f}"
-    hi = None if high is None else f"${high:.2f}"
+def format_avoidable(low: float, high: float | None = None, estimated: bool = False) -> str:
+    """`$low` or, when the upper bound shows a different figure, `$low–$high`; an Estimated figure
+    has a leading `~`."""
+    mark = "~" if estimated else ""
+    lo = f"{mark}${low:.2f}"
+    hi = None if high is None else f"{mark}${high:.2f}"
     return lo if hi is None or hi == lo else f"{lo}–{hi}"
 
 
@@ -130,6 +132,7 @@ class FindingDef:
     formula: str | None  # None = Attributed spend only (no avoidable figure)
     detect: Callable[["FindingContext"], Detection]
     thresholds: tuple[Threshold, ...] = ()
+    estimated: bool = False  # its avoidable amount depends on token estimates: shown with a leading `~`
 
 
 @dataclass(frozen=True)
@@ -179,6 +182,7 @@ class Finding:
     subagents: tuple[SubagentCoverage, ...] = ()
     table: DetailTable | None = None
     avoidable_high: float | None = None  # upper bound; None = a single figure
+    estimated: bool = False
 
 
 class FindingContext:
@@ -201,7 +205,7 @@ class FindingContext:
         if graph is None and conn is not None:
             graph = session_graph.load(conn)
         self.graph = graph  # session_graph.SessionGraph: how Transcripts group into Sessions
-        self.conn = conn  # for detectors that need data beyond requests (e.g. Listings)
+        self.conn = conn  # for detectors that need data beyond requests (e.g. Startup items)
         self.compact = compact  # compact.CompactAnalysis: learned Compact thresholds
         self.price_table = price_table
         self.compare_model = compare_model  # model the Fable usage Opportunity prices against
@@ -312,4 +316,4 @@ def build_finding(d: FindingDef, det: Detection, rows: Mapping[str, RequestRow])
         d.id, d.kind, d.title, d.description, det.formula or d.formula, det.detail,
         sum(r.cost for r, _ in covered),
         max(0.0, sum(c.avoidable or 0.0 for _, c in covered)) if has_avoidable else None,
-        sessions, requests, subagents, det.table, high([c for _, c in covered]))
+        sessions, requests, subagents, det.table, high([c for _, c in covered]), d.estimated)

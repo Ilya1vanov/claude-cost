@@ -78,7 +78,7 @@ def format_findings(findings) -> str:
         lines.append(f"{heading}:")
         group = [f for f in findings if f.kind == kind]
         for f in group:
-            avoid = "n/a" if f.avoidable is None else format_avoidable(f.avoidable, f.avoidable_high)
+            avoid = "n/a" if f.avoidable is None else format_avoidable(f.avoidable, f.avoidable_high, f.estimated)
             lines.append(f"  {f.title}: attributed ${f.attributed:.2f}, avoidable {avoid} "
                          f"({len(f.requests)} requests, {len(f.sessions)} sessions)")
             if f.formula:

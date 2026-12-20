@@ -425,9 +425,16 @@ def _to_v11(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key = 'tool_calls'")
 
 
+def _to_v12(conn: sqlite3.Connection) -> None:
+    """Unused startup item (#201, #207): its Startup items table replaces the listing tables, which
+    only the old Unused listing read. Amounts of past Periods change with it."""
+    conn.execute("DROP TABLE IF EXISTS listings")
+    conn.execute("DROP TABLE IF EXISTS listing_removals")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12]
 LATEST_VERSION = len(MIGRATIONS)
 
 

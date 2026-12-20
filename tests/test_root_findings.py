@@ -71,8 +71,8 @@ def test_findings_cover_only_requests_of_the_selected_roots(pair, service_for):
     assert [s.session_id for s in f.sessions] == ["s1"]
     assert {r.message_id for r in f.requests} <= {"s1-1", "s1-2", "s1-3"}
     both = _by_id(service_for(one, two).findings())["unused-listing"]
-    assert f.attributed < both.attributed and f.avoidable == pytest.approx(0.004)
-    assert both.avoidable == pytest.approx(0.008)
+    assert f.attributed < both.attributed and f.avoidable == pytest.approx(0.084)
+    assert both.avoidable == pytest.approx(0.168)
 
 
 def test_bare_subagent_context_is_learned_only_from_the_selected_roots(pair, service_for):

@@ -24,7 +24,7 @@ from .roots import DataRootInfo, RootError, match_root, resolve_roots
 # tables keyed by a transcript path (the root's ingest state, request copies and links)
 _PATH_TABLES = (*ingest_mod._PATH_TABLES, "ingest_files", "subagent_files", "copy_surface")
 # tables keyed by a transcript stem
-_STEM_TABLES = ("turns", "tool_uses", "listings", "listing_removals", "compactions",
+_STEM_TABLES = ("turns", "tool_uses", "compactions",
                 "subagent_compactions", "session_meta", "session_links", "skill_commands",
                 "startup_items")
 # tables keyed by the message id of a Request
@@ -180,7 +180,7 @@ def _removal(conn: sqlite3.Connection, root: Path) -> tuple[list[str], set[str],
 def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None,
                      compact_settings: tuple[int, int] = (MIN_SAMPLE, STEP)) -> None:
     """Delete a root's requests, ingest state, request copies, transcript links and the rows of
-    the transcripts only it held (Turns, listings, compactions, Session metadata), then regroup the
+    the transcripts only it held (Turns, Startup items, compactions, Session metadata), then regroup the
     Sessions and refresh the stored baselines. Spotlight picks, include edges and dismissals stay.
     A Request another root also holds is owned by that root's copy afterwards."""
     table = pricing.PRICE_TABLE if price_table is None else price_table
