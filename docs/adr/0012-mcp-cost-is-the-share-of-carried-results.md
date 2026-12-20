@@ -1,6 +1,6 @@
 # An MCP server's cost is its carried results' share of each request's input cost
 
-Claude Code records no MCP attribution like `attributionSkill`, so we estimate it. Each MCP tool result is sized in tokens from its text, using the same characters-per-token rule as Listings. It is carried in its stream from the next request until a compact or clear. On each request that carries it, the server is charged (its carried result tokens ÷ the request's input context) × the request's input cost (input, cache writes and cache reads). Output is never charged to it. Because this is a proportional share of the cost already recorded, it handles model rates, Prompt tiers and Cold writes, and never charges more than a request cost. MCP invocations are the server's tool calls.
+Claude Code records no MCP attribution like `attributionSkill`, so we estimate it. Each MCP tool result is sized in tokens from its text, using the shared estimator's rate for tool results (ADR-0016). It is carried in its stream from the next request until a compact or clear. On each request that carries it, the server is charged (its carried result tokens ÷ the request's input context) × the request's input cost (input, cache writes and cache reads). Output is never charged to it. Because this is a proportional share of the cost already recorded, it handles model rates, Prompt tiers and Cold writes, and never charges more than a request cost. MCP invocations are the server's tool calls.
 
 ## Considered Options
 

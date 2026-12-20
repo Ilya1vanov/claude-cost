@@ -59,7 +59,7 @@ A subagent started with a copy of its session's history; it stays part of that s
 _Avoid_: forked agent
 
 **Stream**:
-A Session's own requests, or one Subagent's requests, in time order; prompt caching, idle gaps and Listings belong to a stream.
+A Session's own requests, or one Subagent's requests, in time order; prompt caching, idle gaps and Startup items belong to a stream.
 _Avoid_: thread, sidechain, transcript
 
 **Subagent type**:
@@ -106,11 +106,33 @@ _Avoid_: group by, pivot
 The dashboard page where spend is filtered and split into a Breakdown.
 _Avoid_: breakdowns page, query builder
 
+## Startup context
+
+**Startup context**:
+What Claude Code loads into a Stream's context by itself, before and regardless of any use; the user's prompt is not part of it.
+_Avoid_: baseline context, system overhead, context bloat
+
+**Startup item**:
+One named piece of the Startup context: the system prompt, a built-in tool, an MCP server, a skill, an agent, an instruction or memory file, or the remaining reminders taken together. An MCP server is one item, made of its instructions, the tool definitions loaded without being asked for and the names of its deferred tools; one that connects late counts from the Request that first carries it. A definition loaded through tool search is a cost of use, not a Startup item.
+_Avoid_: listing, manifest, context entry
+
+**Startup context cost**:
+What a Startup item cost by being in the context, used or not: its tokens, and the Cost of sending, writing and reading them on each Request that carried it. It is separate from an Extension's spend, which is the cost of using it, and the two are never summed.
+_Avoid_: listing cost, loading cost, extension cost
+
+**Unaccounted tokens**:
+The part of a Stream's first Request that no Startup item or prompt explains; shown, never spread over the items.
+_Avoid_: other, remainder, overhead
+
 ## Money
 
 **Cost**:
 The API list-price equivalent of a request, from a dated price table.
 _Avoid_: spend estimate, bill
+
+**Estimated figure**:
+A token count worked out from the length of a text, or an amount of money that depends on one; always shown with a leading `~`, such as `~1.5k` or `~$0.40`. A Request's own tokens and Cost are recorded, not estimated, and carry no `~`.
+_Avoid_: approximate cost, measured tokens
 
 **Cost component**:
 One of the priced parts of a request: input, output, cache write (5m), cache write (1h), cache read, web search.
@@ -204,13 +226,9 @@ _Avoid_: stale cache, cache miss
 The context size, derived from the user's own history, above which compacting would have cost less than carrying the context on.
 _Avoid_: context limit, compact window
 
-**Listing**:
-The text describing a skill or MCP server that is loaded into a session's context whether or not it is used.
-_Avoid_: tool definitions, manifest
-
-**Unused listing**:
-A Listing never invoked in its project during the Period.
-_Avoid_: dead listing, idle skill
+**Unused startup item**:
+A skill, agent, MCP server or built-in tool that is a Startup item in a project's sessions but was never used in that project during the Period; the system prompt, reminders and instruction files are never one, because their use cannot be seen.
+_Avoid_: unused listing, dead listing, idle skill
 
 **Bare subagent context**:
 The first-request context of the user's leanest subagent type: the smallest start a delegation could have had.
