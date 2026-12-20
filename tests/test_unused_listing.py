@@ -301,3 +301,50 @@ def test_a_store_with_the_old_listing_tables_migrates_and_drops_them(tmp_path):
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert not tables & {"listings", "listing_removals"}
     assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION
+
+
+def _startup_costs(svc):
+    from claude_cost.query import Period
+    return {(r.kind, r.name): r.cost
+            for r in svc.startup(Period(datetime.date(2026, 10, 1), datetime.date(2026, 10, 30))).rows}
+
+
+def test_the_figure_equals_the_startup_report_cost_of_every_unused_item_when_no_tier_applies(root, service_for):
+    _session(root, "p", "s1", [
+        prompt_snapshot_line("2026-10-30T09:59:00Z", system=("x" * 28_000,),
+                             tools=[{"name": "Bash", "description": "d" * 2_800}]),
+        agent_listing_line("2026-10-30T09:59:00Z", {"Explore": "e" * 10_000}),
+        mcp_listing_line("2026-10-30T09:59:00Z", {"srv": "i" * 36_000}),
+        skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000)),
+    ])
+    svc = service_for(root)
+    f = _drain(svc)
+    cost = _startup_costs(svc)
+    unused = [("tool", "Bash"), ("agent", "Explore"), ("mcp", "srv"), ("skill", "big")]
+    assert f.avoidable == pytest.approx(sum(cost[k] for k in unused))
+    assert {(r[1], r[0]): _amount(r[4]) for r in f.table.rows} == {
+        k: pytest.approx(cost[k], abs=0.006) for k in unused}
+
+
+def test_the_surcharge_uses_the_estimates_scaled_down_to_the_requests_context(root, service_for):
+    """A 200K-token system prompt and a 12K-token skill do not fit a 110K prompt: both shrink to 55%,
+    so the skill is 6.6K and removing it leaves the request above the 100K tier threshold. Unscaled,
+    12K would have taken it to 98K and wrongly added the surcharge."""
+    _tier_session(root, [prompt_snapshot_line("2026-10-29T09:59:00Z", system=("x" * 560_000,)),
+                         skill_listing_line("2026-10-29T09:59:00Z", _skill("a", 12_000))], input=110_000)
+    svc = service_for(root)
+    assert _drain(svc).avoidable == pytest.approx(_startup_costs(svc)[("skill", "a")])
+
+
+def test_the_surcharge_is_the_whole_saving_of_dropping_below_the_tier_when_the_estimates_were_scaled(root, service_for):
+    """The same fixture with a 60K-token skill: scaled to 33K it takes the request from 110K to 77K,
+    so the request would cost 1/5 of the rest: avoidable = request - (request - item) / 5."""
+    _tier_session(root, [prompt_snapshot_line("2026-10-29T09:59:00Z", system=("x" * 560_000,)),
+                         skill_listing_line("2026-10-29T09:59:00Z", _skill("a", 60_000))],
+                  input=110_000, output=1_000_000)
+    svc = service_for(root)
+    f = _drain(svc)
+    item = _startup_costs(svc)[("skill", "a")]
+    request = f.requests[0].cost
+    assert item < request
+    assert f.avoidable == pytest.approx(request - (request - item) / 5)

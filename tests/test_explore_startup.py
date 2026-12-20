@@ -102,3 +102,12 @@ def test_the_page_renders_with_estimates_marked(root, configure):
     _seed(root)
     html = _client(configure(root)).get("/explore?group=startup_item").get_data(as_text=True)
     assert "system prompt" in html and "(not startup context)" in html
+
+
+def test_every_row_adds_up_to_the_total_under_each_cost_component_filter(root, service_for):
+    _seed(root, extra=[skill_listing_line(T.format(0), {"review": "r" * 2_800}),
+                       agent_listing_line(T.format(0), {"Explore": "a" * 2_800})])
+    svc = service_for(root)
+    for component in ("input", "output", "cache write (5m)", "cache read"):
+        res, _ = _rows(svc, component=(component,))
+        assert sum(r.cost for r in res.rows) == pytest.approx(res.total_cost), component
