@@ -23,6 +23,10 @@ class SpotlightError(ValueError):
     """An invalid Spotlight name or pattern; the message is safe to show to the user."""
 
 
+class AmbiguousSpotlightError(SpotlightError):
+    """A name that several Spotlights have; the message lists their ids."""
+
+
 @dataclass(frozen=True)
 class SessionInfo:
     """One logical Session as Spotlights see it."""

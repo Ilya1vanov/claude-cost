@@ -38,7 +38,7 @@ from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodCo
                     resolve_periods)
 from .root_ops import RootManager
 from .roots import DataRootInfo, RootError, match_root, select_roots
-from .spotlights import SpotlightError
+from .spotlights import AmbiguousSpotlightError, SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
 HOST = "127.0.0.1"  # never bind anywhere else: prompts and titles stay on the machine
@@ -829,12 +829,28 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
     return 0
 
 
+def _existing_root(config: Config, args) -> DataRootInfo | None:
+    """The configured Data root `root add` names, so repeating the command reads it again.
+    A different `--name` or `--desktop-store` is a conflict, not a repeat."""
+    path = Path(os.path.abspath(Path(args.path).expanduser()))
+    found = next((r for r in config.roots if r.path == path), None)
+    if found is None:
+        return None
+    if args.name is not None and args.name != found.name:
+        raise root_ops.RootError(f"{path} is already the Data root {found.name!r}, not {args.name!r}")
+    if args.desktop_store is not None and Path(args.desktop_store).expanduser() != found.desktop_session_store:
+        raise root_ops.RootError(f"{path} is already a Data root ({found.name}) with a different --desktop-store")
+    return found
+
+
 def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err,
              ask: Callable[[str], str], is_terminal: Callable[[], bool], clock=None) -> int:
     """`root list` shows every Data root; `add`, `rename` and `remove` change them (root_ops)."""
     home = config_mod.home(env)
     if args.root_action == "add":
-        root = root_ops.add_root(config, home, args.path, args.name, args.desktop_store)
+        root = _existing_root(config, args)
+        if root is None:
+            root = root_ops.add_root(config, home, args.path, args.name, args.desktop_store)
         new = load_config(env)  # the config as written, to ingest the new root with its Desktop store
         print(f"Added Data root {root.name} ({root.path}); reading it now", file=out)
         try:
@@ -1161,7 +1177,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_sort(sp, nouns.SpotlightsReport, "default total")
     add_root(sp)
     for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
-                             ("restore-key", "show a Dismissed key's Auto-spotlight again, with everything it had")):
+                             ("restore-key", "show a Dismissed key's Auto-spotlight again, with everything it had (does nothing if not dismissed)")):
         add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1") \
             .add_argument("key", help="the key of an Auto-spotlight")
     sp = add_cmd(spot_sub, "show", "one Spotlight: included Spotlights and sessions",
@@ -1200,7 +1216,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and change nothing")
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
-                             ("restore", "restore Dismissed sessions of an Auto-spotlight")):
+                             ("restore", "restore Dismissed sessions of an Auto-spotlight (does nothing if not dismissed)")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout 1a2b3c4d 5e6f7a8b")
         sp.add_argument("name", help="id, key or unique name of the Spotlight")
         sp.add_argument("session", nargs="+", help="session id (one or more)")
@@ -1209,7 +1225,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         sp.add_argument("name", help="id, key or unique name of the including Spotlight")
         sp.add_argument("other", nargs="+", help="id, key or unique name of a Spotlight (one or more)")
     root, root_sub = add_group(sub, "root", "list, add, rename and remove Data roots", "root_action")
-    sp = add_cmd(root_sub, "add", "add a Data root and read it",
+    sp = add_cmd(root_sub, "add", "add a Data root and read it (an existing one is read again)",
                  "claude-cost root add ~/.claude-work --name work")
     sp.add_argument("path", help="the Data root's folder (a Claude config folder)")
     sp.add_argument("--name", help="a unique name (default: the account email, then the folder name)")
@@ -1393,6 +1409,9 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                     sort=args.sort, order=args.order, top=None, as_json=args.json, selected=selected,
                     out=out, err=err, reporting=lambda: _reporting(err, clock))
             return cmd_spotlight(args, config, now_fn(), out, err, selected, ask, is_terminal, clock)
+        except AmbiguousSpotlightError as e:
+            print(f"claude-cost: {e}", file=err)
+            return 2
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1
