@@ -181,6 +181,7 @@ class DrainsReport:
     noun = "drains"
     kinds = ()
     all_time_default = True         # no `--period`, `--since` or `--until`: every request
+    by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
     default_sort = "kind"           # Drains before Opportunities; the stable sort keeps detector order
     columns = (
         Column("id", "id", TEXT, lambda r: r.id),
@@ -215,6 +216,10 @@ class DrainsReport:
 
     def detail(self, svc, scope: Scope, r) -> list[str]:
         return finding_detail(r.finding)
+
+    @staticmethod
+    def split(svc, r, by: str, progress):
+        return svc.finding_breakdown(r.finding, by, progress)
 
 
 class PricesReport:
@@ -411,6 +416,14 @@ def resolve_period_options(preset: str | None, since: str | None, until: str | N
         raise PeriodError(str(e)) from None
 
 
+def parse_open_until(until: str | None, today: date) -> date | None:
+    """`--until` of a noun counting all time up to it: a date, not after today."""
+    end = parse_until(until) if until is not None else None
+    if end is not None and end > today:
+        raise PeriodError(f"--until {end} is after today ({today}); use a date up to today")
+    return end
+
+
 PARTS = type("Parts", (), {"columns": (
     Column("part", "name", TEXT, lambda p: p.name),
     Column("tokens", "tokens", NUMBER, lambda p: fmt_tokens(p.tokens), 7),
@@ -473,7 +486,7 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Calla
             end = None
             if open_ended(report, preset, since):
                 period, preset = None, "custom" if until is not None else "all time"
-                end = parse_until(until) if until is not None else None
+                end = parse_open_until(until, today(svc))
             else:
                 period, preset = ((None, preset) if all_time
                                   else resolve_period_options(preset, since, until, today(svc)))
@@ -536,10 +549,12 @@ def resolve(text: str, candidates: Sequence[tuple[str, str]], kinds: Sequence[st
     return Miss(1, f"no item named {text!r}" + (f"; similar: {', '.join(near)}" if near else ""))
 
 
-def breakdown_columns(by: str, kind: str) -> Any:
-    """The columns of `show --by`: the split value, then cost, requests and share of the item's cost."""
+def breakdown_columns(by: str, kind: str, names: dict[str, str] | None = None) -> Any:
+    """The columns of `show --by`: the split value, then cost, requests and share of the item's cost.
+    `names` (Sessions) adds the readable name after the id."""
     return type("Breakdown", (), {"columns": (
         Column(by, "value", TEXT, lambda r: r.value),
+        *((Column("name", "name", TEXT, lambda r: names.get(r.value, r.value)),) if names is not None else ()),
         Column("cost", "cost", NUMBER, lambda r: f"{'~' if kind == 'mcp' else ''}${r.cost:.2f}", 10),
         Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
         Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))})
@@ -561,7 +576,7 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
             end = None
             if open_ended(report, preset, since):
                 period, preset = None, "custom" if until is not None else "all time"
-                end = parse_until(until) if until is not None else None
+                end = parse_open_until(until, today(svc))
             else:
                 period, preset = ((None, preset or DEFAULT_PERIOD_MODE) if all_time
                                   else resolve_period_options(preset, since, until, today(svc)))
@@ -572,7 +587,10 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
             rows = report.rows(svc, scope, progress)
             found = resolve(item, list(dict.fromkeys(report.ident(r) for r in rows)), report.kinds)
             if not isinstance(found, Miss) and by:
-                split = svc.item_breakdown(period, found, by, progress)
+                row = next(r for r in rows if report.ident(r) == found)
+                split = (report.split(svc, row, by, progress) if hasattr(report, "split")
+                         else svc.item_breakdown(period, found, by, progress))
+                names = svc.session_labels() if by == "session" else None
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
@@ -581,13 +599,19 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
         print(f"claude-cost: {note or found.message}", file=err)
         return found.exit_code
     if by:
+        shown = f"{found[0]}/{found[1]}" if found[0] else found[1]
+        if by == "session" and len(split) > explore.ROW_CAP:
+            print(f"claude-cost: showing the top {explore.ROW_CAP} of {len(split)} sessions", file=err)
+            split = split[:explore.ROW_CAP]
         if as_json:
-            print(json.dumps([{by: r.value, "cost": round(r.cost, 4), "requests": r.requests,
+            print(json.dumps([{by: r.value, **({"name": names.get(r.value, r.value)} if names is not None else {}),
+                               "cost": round(r.cost, 4), "requests": r.requests,
                                "share": round(r.share, 4)} for r in split], indent=2), file=out)
         elif split:
-            print(format_table(breakdown_columns(by, found[0]), split), file=out)
+            print(format_table(breakdown_columns(by, found[0], names), split), file=out)
         else:
-            print(f"claude-cost: no spend for {found[0]}/{found[1]} in {period.start} to {period.end}", file=err)
+            when = f"{period.start} to {period.end}" if period else "the period"
+            print(f"claude-cost: no spend for {shown} in {when}", file=err)
         return 0
     if getattr(report, "all_rows", False):
         item_rows = [r for r in rows if report.ident(r) == found]

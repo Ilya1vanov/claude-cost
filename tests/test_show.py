@@ -219,6 +219,23 @@ def test_by_keeps_the_name_resolver_errors(env):
     assert code == 1 and "no item named 'nope'" in err
 
 
+def test_by_session_lists_the_top_sessions_behind_the_item(env):
+    code, out, _ = run(["extensions", "show", "skill/review", "--by", "session"], env)
+    assert code == 0
+    head, *rows = out.splitlines()
+    assert head.split() == ["session", "name", "cost", "requests", "share"]
+    assert len(rows) == 1 and rows[0].split()[0] == "s1"
+
+
+def test_by_session_json_has_the_id_name_and_the_items_cost(env):
+    _, shown, _ = run(["extensions", "show", "skill/review", "--json"], env)
+    code, out, _ = run(["extensions", "show", "skill/review", "--by", "session", "--json"], env)
+    rows = json.loads(out)
+    assert code == 0 and [r["session"] for r in rows] == ["s1"] and rows[0]["name"]
+    assert set(rows[0]) == {"session", "name", "cost", "requests", "share"}
+    assert rows[0]["cost"] == pytest.approx(json.loads(shown)["cost"], abs=1e-3)
+
+
 # --- show --since / --until (#220) ---
 
 @pytest.mark.parametrize("noun,item", [("extensions", "skill/review"), ("startup", "system prompt")])

@@ -2186,7 +2186,14 @@ class QueryService:
     def item_breakdown(self, p: Period, item: tuple[str, str], by: str,
                        progress: Callable[[str, float | None], None] = quiet) -> tuple[explore.ExploreRow, ...]:
         """One item split by a dimension (see `explore.item_breakdown`), over the selected Data roots."""
-        return explore.item_breakdown(self._conn, self._local_day, p, self._roots, item, by, progress)
+        return explore.item_breakdown(self._conn, self._local_day, p, self._roots, item, by, progress,
+                                      self.session_labels())
+
+    def finding_breakdown(self, finding: findings_mod.Finding, by: str,
+                          progress: Callable[[str, float | None], None] = quiet) -> tuple[explore.ExploreRow, ...]:
+        """A found Drain or Opportunity's spend split by a dimension (see `explore.finding_breakdown`)."""
+        return explore.finding_breakdown(self._conn, self._local_day, finding, self._roots, by, progress,
+                                         self.session_labels())
 
     def sessions(self, spec: explore.ExploreSpec) -> explore.SessionsResult:
         """One row per logical Session over the requests the filters keep (the group-by is ignored)."""
