@@ -9,6 +9,7 @@ characters times the sums of the spans that carried it. Output is never charged.
 from __future__ import annotations
 
 import bisect
+import functools
 import json
 import sqlite3
 import statistics
@@ -193,24 +194,28 @@ class _Spans:
     """One Stream's Requests priced span by span: a span lasts from one moment the item set changes
     to the next. `before[z][j]` is the cost per character of zone z over the spans before j,
     `last[j]` the time of the span's last Request (0 when it had none), `count[j]` its Requests
-    and `charged[i]` what Request i paid for the items, all together. `priced(request)` is the
-    mapping whose token and cost columns price a Request (the Request itself by default)."""
+    and `charged[i]` what Request i paid for the items, all together. `k[i]` is the span of
+    Request i (None before the first) and `costs[i]` its (front, rest) cost. `priced(request)` is
+    the mapping whose token and cost columns price a Request (the Request itself by default)."""
 
     def __init__(self, parts, reqs, priced=lambda r: r):
         self.marks = marks = sorted({p["ts_epoch"] for p in parts}
                                     | {p["end"] for p in parts if p["end"] != float("inf")})
+        self.index = {m: j for j, m in enumerate(marks)}
         self.cum = {z: self.live(parts, z) for z in ZONES}
         rate = {z: [0.0] * len(marks) for z in ZONES}
         self.last = [0.0] * len(marks)
         self.count = [0] * len(marks)
         self.charged = [0.0] * len(reqs)
+        self.k: list[int | None] = [None] * len(reqs)
+        self.costs: list[tuple[float, float] | None] = [None] * len(reqs)
         for i, r in enumerate(reqs):
-            k = self.at(r["ts_epoch"])
+            k = self.k[i] = self.at(r["ts_epoch"])
             if k is None:
                 continue
             cpt = chars_per_token(r["model"], "startup")
             front, rest = self.cum["front"][k], self.cum["rest"][k]
-            cost = _split(priced(r), front / cpt, rest / cpt)
+            cost = self.costs[i] = _split(priced(r), front / cpt, rest / cpt)
             for z, c, chars in zip(ZONES, cost, (front, rest)):
                 if chars:
                     rate[z][k] += c / chars
@@ -223,9 +228,19 @@ class _Spans:
         self.before = {z: _prefix(rate[z]) for z in ZONES}
 
     def live(self, parts, zone: str) -> list[int]:
-        """Characters of `parts` in `zone` that are loaded in each span."""
-        return [sum(p["chars"] for p in parts if p["zone"] == zone and p["ts_epoch"] <= m < p["end"])
-                for m in self.marks]
+        """Characters of `parts` in `zone` that are loaded in each span: each part adds its
+        characters at the span it starts and takes them away at the span it ends (both are marks)."""
+        delta = [0] * len(self.marks)
+        for p in parts:
+            if p["zone"] == zone:
+                delta[self.index[p["ts_epoch"]]] += p["chars"]
+                if p["end"] != float("inf"):
+                    delta[self.index[p["end"]]] -= p["chars"]
+        out, total = [], 0
+        for d in delta:
+            total += d
+            out.append(total)
+        return out
 
     def at(self, ts: float) -> int | None:
         """The span a Request at `ts` falls in; None before the first one."""
@@ -234,8 +249,8 @@ class _Spans:
 
     def span(self, part) -> tuple[int, int]:
         """The spans [j0, j1) a part was loaded in."""
-        j0 = self.marks.index(part["ts_epoch"])
-        return j0, self.marks.index(part["end"]) if part["end"] != float("inf") else len(self.marks)
+        j0 = self.index[part["ts_epoch"]]
+        return j0, self.index[part["end"]] if part["end"] != float("inf") else len(self.marks)
 
     def cost(self, part, j0: int, j1: int) -> float:
         return part["chars"] * (self.before[part["zone"]][j1] - self.before[part["zone"]][j0])
@@ -406,6 +421,7 @@ def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surchar
     for r in conn.execute(_CHARGE_SQL, (lo, hi)):
         requests.setdefault((r["stem"], r["agent"]), []).append(r)
     items = _stream_items(conn, requests)
+    wanted = functools.cache(wanted)  # an item recurs in every Stream of its project
     by_request: dict[str, RequestCharge] = {}
     by_item: dict[tuple[str, str, str], ItemCharge] = {}
     for key, reqs in requests.items():
@@ -417,16 +433,14 @@ def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surchar
         spans = _Spans(parts, reqs)
         own = {z: spans.live(mine, z) for z in ZONES}
         extra = [0.0] * len(spans.marks)  # surcharge per character of the given items
-        for r in reqs:
-            k = spans.at(r["ts_epoch"])
+        for r, k, costs in zip(reqs, spans.k, spans.costs):
             if k is None:
                 continue
-            front, rest = spans.cum["front"][k], spans.cum["rest"][k]
-            cpt = chars_per_token(r["model"], "startup")
-            costs = _split(r, front / cpt, rest / cpt)
             mine_chars = (own["front"][k], own["rest"][k])
             if not any(mine_chars):
                 continue
+            front, rest = spans.cum["front"][k], spans.cum["rest"][k]
+            cpt = chars_per_token(r["model"], "startup")
             scale = min(1.0, r["context"] / ((front + rest) / cpt))
             cost = sum(c * m / z for c, m, z in zip(costs, mine_chars, (front, rest)) if z)
             tokens = sum(mine_chars) / cpt * scale
