@@ -9,7 +9,9 @@ characters times the sums of the spans that carried it. Output is never charged.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import functools
+import gc
 import json
 import sqlite3
 import statistics
@@ -155,25 +157,25 @@ def _live_parts(rows) -> tuple[list[dict], int]:
     counted as a deferred name; the first prompt is no Startup item."""
     removed: dict[tuple[str, str], list[float]] = {}
     defined, loaded, prompt = set(), [], 0
-    for r in rows:
-        item, part = (r["kind"], r["name"]), base_part(r["part"])
-        if r["kind"] == "prompt":
-            prompt = r["chars"]
+    for kind, name, part, zone, ts, chars in rows:
+        part = base_part(part)
+        if kind == "prompt":
+            prompt = chars
         elif part == "removed":
-            removed.setdefault(item, []).append(r["ts_epoch"])
+            removed.setdefault((kind, name), []).append(ts)
         else:
-            loaded.append((r, item, part))
+            loaded.append((kind, name, part, zone, ts, chars))
             if part.startswith("definition"):
-                defined.add((item, _sub(part)))
+                defined.add((kind, name, _sub(part)))
     parts = []
-    for r, item, part in loaded:
-        if part.startswith("deferred") and (item, _sub(part)) in defined:
+    for kind, name, part, zone, ts, chars in loaded:
+        if part.startswith("deferred") and (kind, name, _sub(part)) in defined:
             continue
-        ts, end = r["ts_epoch"], float("inf")
-        if item in removed:  # it stops counting at the first removal after it was loaded; a return is a part of its own
-            end = min((t for t in removed[item] if t > ts), default=end)
-        parts.append({"kind": item[0], "name": item[1], "part": part, "zone": r["zone"], "ts_epoch": ts,
-                      "chars": r["chars"], "end": end})
+        end = float("inf")
+        if (kind, name) in removed:  # it stops counting at the first removal after it was loaded; a return is a part of its own
+            end = min((t for t in removed[kind, name] if t > ts), default=end)
+        parts.append({"kind": kind, "name": name, "part": part, "zone": zone, "ts_epoch": ts,
+                      "chars": chars, "end": end})
     return parts, prompt
 
 
@@ -257,12 +259,15 @@ class _Spans:
 
 
 def _stream_items(conn: sqlite3.Connection, streams) -> dict[tuple[str, str], list]:
-    """The stored Startup item parts of the given Streams' Sessions, by (stem, agent id)."""
+    """The stored Startup item parts of the given Streams' Sessions, by (stem, agent id): each a
+    plain tuple (kind, name, part, zone, ts_epoch, chars), as a large store holds millions."""
     items: dict[tuple[str, str], list] = {}
-    for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items "
-                            "WHERE stem IN (SELECT value FROM json_each(?))",
-                            (json.dumps(sorted({stem for stem, _ in streams})),)):
-        items.setdefault((row["stem"], row["agent_id"]), []).append(row)
+    cur = conn.cursor()
+    cur.row_factory = None  # a named row costs more to build and to read than the tuple
+    for stem, agent, *part in cur.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars "
+                                          "FROM startup_items WHERE stem IN (SELECT value FROM json_each(?))",
+                                          (json.dumps(sorted({stem for stem, _ in streams})),)):
+        items.setdefault((stem, agent), []).append(part)
     return items
 
 
@@ -411,11 +416,29 @@ class Charges:
     items: dict[tuple[str, str, str], ItemCharge]     # (project, kind, name) -> charge
 
 
+@contextlib.contextmanager
+def _gc_paused():
+    """No cycle collection inside: a large store builds millions of short-lived parts, and the
+    collector would rescan them all again and again. They hold no cycles."""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
 def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surcharge=None) -> Charges:
     """The tokens and cost of the items `wanted(project, kind, name)` accepts, on each Request of
     [lo, hi). Priced exactly as `report` does. `surcharge(message_id, tokens, cost)` gives the extra
     dollars a Request would also save without them; it counts once per Request and is split across
-    the items it carried by token share."""
+    the items it carried by token share. `wanted` must be pure: its answers are cached."""
+    with _gc_paused():
+        return _charge(conn, lo, hi, wanted, surcharge)
+
+
+def _charge(conn: sqlite3.Connection, lo: float, hi: float, wanted, surcharge) -> Charges:
     links = usage_ledger.session_links(conn)
     requests: dict[tuple[str, str], list] = {}
     for r in conn.execute(_CHARGE_SQL, (lo, hi)):
