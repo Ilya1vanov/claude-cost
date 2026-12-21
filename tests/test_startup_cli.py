@@ -7,7 +7,7 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import deferred_tools_line, mcp_listing_line, prompt_snapshot_line, req
+from helpers import deferred_tools_line, instructions_line, mcp_listing_line, prompt_snapshot_line, req
 
 T = "2026-10-29T10:0{}:00Z"
 
@@ -104,3 +104,12 @@ def test_an_mcp_server_lists_its_tools_and_the_figures_add_up(root, configure):
     assert [t["name"] for t in item["tools"]] == ["a"]
     assert item["est_tokens"] == item["instructions"]["est_tokens"] + sum(t["est_tokens"] for t in item["tools"])
     assert item["est_cost"] == pytest.approx(item["instructions"]["est_cost"] + sum(t["est_cost"] for t in item["tools"]))
+
+
+def test_the_columns_line_up_for_the_longest_kind(root, configure):
+    root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)], extra_lines=[
+        prompt_snapshot_line(T.format(0), system=("x" * 280,)),
+        instructions_line(T.format(0), {"/repo/CLAUDE.md": "x" * 280})])
+    header, *rows = run(["startup"], configure(root))[1].splitlines()[:-1]
+    at = header.index("name")
+    assert sorted(r[at:].split("  ")[0] for r in rows) == ["/repo/CLAUDE.md", "system prompt"]

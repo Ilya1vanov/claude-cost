@@ -311,10 +311,10 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
         return 0
     money = lambda x: f"~${x:.2f}"
     width = max([len("name")] + [len(r.name) for r in rows])
-    print(f"{'kind':<6}  {'name':<{width}}  {'tokens':>7}  {'cost':>8}  {'main':>8}  {'subagent':>8}  "
+    print(f"{'kind':<12}  {'name':<{width}}  {'tokens':>7}  {'cost':>8}  {'main':>8}  {'subagent':>8}  "
           f"{'loaded':>6}  {'used':>4}  {'uses':>5}  last loaded", file=out)
     for r in rows:
-        print(f"{r.kind:<6}  {r.name:<{width}}  {_fmt_tokens(r.tokens):>7}  {money(r.cost):>8}  "
+        print(f"{r.kind:<12}  {r.name:<{width}}  {_fmt_tokens(r.tokens):>7}  {money(r.cost):>8}  "
               f"{money(r.main_cost):>8}  {money(r.subagent_cost):>8}  "
               f"{r.loaded:>6}  {_count(r.used):>4}  {_count(r.uses):>5}  {day(r.last_loaded)}", file=out)
     print(f"unaccounted tokens {_fmt_tokens(report.unaccounted_median)} per start", file=out)

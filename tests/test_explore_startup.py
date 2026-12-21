@@ -121,3 +121,22 @@ def test_the_share_of_a_startup_item_is_marked_as_an_estimate(root, configure):
         r"<tr><td>.*?(system prompt|\(not startup context\))</td>(.*?)</tr>", html, re.S)}
     assert re.search(r"<td class=\"num\">~\d+\.\d</td>", shares["system prompt"])
     assert "~" not in shares["(not startup context)"].split("</td>")[2]
+
+
+def test_not_startup_context_is_what_the_items_leave_of_every_request(root, service_for):
+    # m3 costs nothing beyond its items: it adds no Request to the leftover row
+    root.write_transcript("p", "s1", [
+        req("m1", T.format(1), write_5m=12_000), req("m2", T.format(2), cache_read=12_000),
+        req("m3", T.format(3), cache_read=10_000)],
+        extra_lines=[prompt_snapshot_line(T.format(0), system=SYSTEM)])
+    _, rows = _rows(service_for(root))
+    left = rows["(not startup context)"]
+    assert (left.cost, left.requests) == (pytest.approx(2_000 * WRITE + 2_000 * READ), 2)
+
+
+def test_a_startup_item_row_has_no_sessions_link(root, configure):
+    """Startup item is no filter, so the link would open every Session."""
+    _seed(root)
+    client = _client(configure(root))
+    assert "sessions</a>" not in client.get("/explore?group=startup_item").get_data(as_text=True)
+    assert "sessions</a>" in client.get("/explore?group=model").get_data(as_text=True)

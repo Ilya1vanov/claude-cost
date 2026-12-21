@@ -303,7 +303,6 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.get("/startup")
     def startup_page():
-        service = page_service()
         mode = request.args.get("period", DEFAULT_PERIOD_MODE)
         if mode not in (*PERIOD_MODES, CUSTOM_MODE):
             abort(400, f"period must be one of {', '.join((*PERIOD_MODES, CUSTOM_MODE))}")
@@ -314,13 +313,14 @@ def create_app(service_factory: Callable[..., QueryService],
                                 date.fromisoformat(request.args["end"]))
             except (KeyError, ValueError):
                 abort(400, "a custom period needs start and end dates like 2026-10-01")
-        try:
-            current, _, _ = resolve_periods(mode, service.today(now()), True, custom)
+        try:  # reject a bad query before any ingest
+            current, _, _ = resolve_periods(mode, service_factory().today(now()), True, custom)
         except ValueError as e:
             abort(400, str(e))
         sort = request.args.get("sort", "-cost")
         if sort.lstrip("-") not in startup_sorts:
             abort(400, f"sort must be one of {', '.join(startup_sorts)}, optionally with a leading -")
+        service = page_service()
         report = service.startup(current)
         # ties keep the CLI's order (kind, name) in both directions: the sort is stable
         rows = sorted(sorted(report.rows, key=lambda r: (r.kind, r.name)),

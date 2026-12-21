@@ -28,7 +28,7 @@
       <div class="kpis">
         <div class="kpi"><div class="label">Median per start</div><div class="value">{{ tokens|tilde_tokens }}</div><div class="meta">tokens per start</div></div>
         <div class="kpi"><div class="label">Startup context cost</div><div class="value">~${{ "%.2f"|format(cost) }}</div><div class="meta">in this period</div></div>
-        <div class="kpi"><div class="label">Share of spend</div><div class="value">~{{ share(cost) }}</div><div class="meta">~{{ share(cost) }} of spend</div></div>
+        <div class="kpi"><div class="label">Share of spend</div><div class="value">~{{ share(cost) }}</div><div class="meta">of all spend in this period</div></div>
       </div>
     </section>
     {% endfor %}
@@ -50,7 +50,7 @@
       {% set tools_id = "tools-" ~ r.kind ~ "-" ~ r.name %}
       <tr class="item" data-kind="{{ r.kind }}" data-name="{{ r.name }}">
         <td><span class="badge {{ r.kind }}">{{ r.kind }}</span></td>
-        <td class="name-cell" title="{{ r.name }}">{% if r.tools %}<button type="button" class="ghost small expand" aria-expanded="false" aria-controls="{% for t in r.tools %}{{ tools_id }}-{{ loop.index }}{{ ' ' if not loop.last }}{% endfor %}" aria-label="Show tools of {{ r.name }}">+</button> {% endif %}{{ r.name }}</td>
+        <td class="name-cell" title="{{ r.name }}">{% if r.tools %}<button type="button" class="ghost small expand" aria-expanded="false" aria-controls="{% for t in r.tools %}{{ tools_id }}-{{ loop.index }}{{ ' ' if not loop.last }}{% endfor %}" aria-label="Show tools of {{ r.name }}">+</button> {% endif %}{% if r.kind == "instructions" %}<span class="path"><bdi>{{ r.name }}</bdi></span>{% else %}{{ r.name }}{% endif %}</td>
         {{ tokens_cell(r.tokens, r.tokens_min, r.tokens_max) }}
         <td class="num cost">~${{ "%.2f"|format(r.cost) }}</td>
         <td class="num">~${{ "%.2f"|format(r.main_cost) }}</td>

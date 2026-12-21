@@ -241,6 +241,8 @@ td small { display: block; margin-top: 2px; }
 td.empty { color: var(--muted); text-align: center; padding: 20px; }
 td.nowrap { white-space: nowrap; }
 td.name-cell { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a file path is cut at its start: its end tells files apart */
+td.name-cell .path { display: block; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 td.session-cell, th.session-cell { width: 160px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td.title { min-width: 260px; max-width: 420px; }
 .rank { color: var(--muted); width: 1%; font-variant-numeric: tabular-nums; }

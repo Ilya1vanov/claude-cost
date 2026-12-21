@@ -10,7 +10,7 @@ from claude_cost.query import QueryService
 from claude_cost.web import create_app
 
 from conftest import NOW
-from helpers import deferred_tools_line, mcp_listing_line, prompt_snapshot_line, req
+from helpers import deferred_tools_line, instructions_line, mcp_listing_line, prompt_snapshot_line, req
 
 D = "2026-10-29T10:0{}:00Z"  # in this week
 
@@ -61,7 +61,7 @@ def test_cards_show_median_tokens_cost_and_share_for_main_sessions_and_subagents
     for card in (main, sub):  # the share is cost over spend: an estimate too
         assert re.search(r"~\$\d+\.\d\d", card)
         assert re.search(r'Share of spend</div><div class="value">~\d+\.\d%</div>', card)
-        assert re.search(r"~\d+\.\d% of spend", card)
+        assert "of all spend in this period" in card
     assert "~5.0k" not in main
 
 
@@ -139,3 +139,26 @@ def test_figures_equal_the_cli_report_for_the_same_period(html, root, configure)
     row = _row(html, "system", "system prompt")
     assert f"~${system['est_cost']:.2f}" in row
     assert f"~{system['est_tokens'] / 1000:.1f}k" in row
+
+
+@pytest.mark.parametrize("query", ["period=bogus", "sort=zzz", "period=custom&start=x",
+                                   "period=custom&start=2026-10-29&end=2026-10-01"])
+def test_a_bad_query_is_rejected_before_any_ingest(root, configure, query):
+    cfg = cli.load_config(configure(root))
+    calls = []
+    client = create_app(lambda: QueryService(store.connect(cfg.store_path), cfg.timezone), lambda: NOW,
+                        refresh=lambda: calls.append(1)).test_client()
+    assert client.get(f"/startup?{query}").status_code == 400
+    assert not calls
+
+
+def test_the_share_card_says_what_it_is_a_share_of_once(html):
+    card = re.search(r'id="startup-main".*?</section>', html, re.S).group(0)
+    assert len(re.findall(r"[\d.]+%", card)) == 1
+
+
+def test_an_instruction_path_is_cut_at_its_start(root, configure):
+    root.write_transcript("p", "s1", [req("m1", D.format(1), write_5m=12_000)],
+                          extra_lines=[instructions_line(D.format(0), {"/repo/CLAUDE.md": "x" * 280})])
+    html = _client(root, configure).get("/startup?period=week").get_data(as_text=True)
+    assert '<span class="path"><bdi>/repo/CLAUDE.md</bdi></span>' in html
