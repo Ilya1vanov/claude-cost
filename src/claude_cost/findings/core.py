@@ -139,7 +139,7 @@ class FindingDef:
 class SessionCoverage:
     session_id: str
     attributed: float
-    avoidable: float | None  # clamped at 0
+    avoidable: float | None  # clamped at 0; None = no covered request has a figure
     requests: int
     avoidable_high: float | None = None  # upper bound; None = none
 
@@ -152,7 +152,7 @@ class CoveredRequest:
     ts: float
     model: str
     cost: float
-    avoidable: float | None  # raw, may be negative
+    avoidable: float | None  # raw, may be negative; None = no figure
     agent_id: str | None = None
     avoidable_high: float | None = None  # upper bound; None = none
 
@@ -295,9 +295,14 @@ def build_finding(d: FindingDef, det: Detection, rows: Mapping[str, RequestRow])
             return None
         return max(0.0, sum((c.avoidable if c.avoidable_high is None else c.avoidable_high) or 0.0
                             for c in cs))
+
+    def low(cs) -> float | None:
+        """Lower bound of `cs`, never below 0: None when none of them has a figure."""
+        if not has_avoidable or all(c.avoidable is None for c in cs):
+            return None
+        return max(0.0, sum(c.avoidable or 0.0 for c in cs))
     sessions = tuple(sorted(
-        (SessionCoverage(sid, sum(r.cost for r, _ in rc),
-                         max(0.0, sum(c.avoidable or 0.0 for _, c in rc)) if has_avoidable else None,
+        (SessionCoverage(sid, sum(r.cost for r, _ in rc), low([c for _, c in rc]),
                          len(rc), high([c for _, c in rc])) for sid, rc in by_session.items()),
         key=lambda s: (-s.attributed, s.session_id)))
     requests = tuple(CoveredRequest(r.message_id, r.session_id, r.project, r.ts, r.model, r.cost,

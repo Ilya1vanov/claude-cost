@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 
 
@@ -374,3 +375,33 @@ def instructions_line(ts: str, files: dict[str, str], uuid: str = "in", kind: st
 def reminder_line(ts: str, kind: str, text: str, uuid: str = "rm") -> str:
     """A reminder-like attachment of another type, e.g. `session_context`, holding `text`."""
     return _attachment_line(ts, {"type": kind, "text": text}, uuid)
+
+
+def page_rows(html: str) -> dict[str, list[list[str]]]:
+    """Each table of a page by its id: the text of every cell, row by row, header rows left out."""
+    tables: dict[str, list[list[str]]] = {}
+
+    class Rows(HTMLParser):
+        table, cell = None, None
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "table":
+                self.table = tables.setdefault(dict(attrs).get("id", ""), [])
+            elif tag == "tr" and self.table is not None:
+                self.table.append([])
+            elif tag == "td":
+                self.cell = ""
+
+        def handle_data(self, data):
+            if self.cell is not None:
+                self.cell += data
+
+        def handle_endtag(self, tag):
+            if tag == "td":
+                self.table[-1].append(self.cell.strip())
+                self.cell = None
+            elif tag == "table":
+                self.table = None
+
+    Rows().feed(html)
+    return {name: [r for r in rows if r] for name, rows in tables.items()}

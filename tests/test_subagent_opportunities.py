@@ -6,9 +6,10 @@ import pytest
 
 from claude_cost import cli, ingest, store
 from claude_cost.query import QueryService
+from claude_cost.web import create_app
 
 from conftest import NOW
-from helpers import compact_line, req
+from helpers import compact_line, page_rows, req
 
 # claude-opus-5-5: input $5/M? use cost relations rather than literals where possible
 
@@ -164,6 +165,18 @@ def test_a_fork_stays_covered_without_an_avoidable_figure(root, service_for):
     assert _ranged(f)["f-a"] == (None, None) and _ranged(f)["f-b"] == (None, None)
     assert f.avoidable_high == pytest.approx(EXTRA * (WRITE + 2 * READ))
     assert {s.agent_id for s in f.subagents} == {"wide1", "fork1"}
+
+
+def test_the_page_says_not_estimated_where_a_fork_has_no_figure(root, service_for):
+    _wide(root)
+    root.write_transcript("p", "s2", [req("main2", "2026-10-30T10:00:00Z", input=1_000)])
+    _sub(root, "fork1", [req("f-a", "2026-10-30T10:04:00Z", input=60_000)], fork=True, sid="s2")
+    response = create_app(lambda: service_for(root), lambda: NOW).test_client().get("/findings/wide-subagent")
+    assert response.status_code == 200
+    rows = page_rows(response.get_data(as_text=True))
+    assert [r[-1] for r in rows["sessions"] if r[0] == "s2"] == ["not estimated"]
+    assert [r[-1] for r in rows["sessions"] if r[0] == "s1"] == ["$0.00–$0.24"]
+    assert [r[-1] for r in rows["requests"] if r[0] == "f-a"] == ["not estimated"]
 
 
 def test_a_subagent_whose_first_request_precedes_the_period_has_no_write(root, service_for):
