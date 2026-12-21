@@ -51,7 +51,9 @@ The dashboard's **Explore** page (`/explore`, CSV at `/explore.csv`) filters spe
 ```
 claude-cost today [--json]  # today's spend
 claude-cost week [--json]   # this week against the previous week
-claude-cost drains [--since DATE|Nd] [--json]  # Drains and Opportunities; JSON gives each finding's id and a low-high avoidable range, never totalled
+claude-cost drains list [--period P | --since DATE|Nd [--until DATE] | --until DATE] [--sort KEY] [--top N] [--json]  # one table of Drains then Opportunities (all time by default; --until alone: up to that day); --sort avoidable ranks by the lower bound; JSON gives each finding's id and a low-high avoidable range, never totalled
+claude-cost drains show <id> [--period P] [--json]  # one finding with its formula, detail and rows, e.g. `drains show cold-resume`; an unknown id exits 1 and lists similar ids
+claude-cost drains [--since DATE|Nd] [--json]  # deprecated: use `drains list` or `drains show`
 claude-cost compact [--json]  # the learned Compact threshold per model
 claude-cost prices [--json]   # the price table in effect and unpriced models
 claude-cost config [--json]   # every setting; `config get KEY [--json]` one setting (typed JSON values)
