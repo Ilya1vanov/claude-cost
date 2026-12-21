@@ -16,7 +16,7 @@ Glossary and ADR edits are changes too: write them in your worktree under `.clau
 
 ### CLI design
 
-The `claude-cost` CLI surface is public API: subcommands, flags, positional arguments, `--help`, error messages, exit codes, and what goes to stdout vs stderr. Before changing or reviewing any of it, load `unix-cli` and `cli-for-agents` and apply both.
+The `claude-cost` CLI surface is public API: subcommands, flags, positional arguments, `--help`, error messages, exit codes, and what goes to stdout vs stderr. Before changing or reviewing any of it, load `unix-cli` and `cli-for-agents` and apply both. Its shape (`list`/`show`, `kind/name`, `--sort`, `--by`, filters echoed on stderr) is ADR-0017.
 
 ## Git workflow
 
