@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Protocol, Sequence
 
-from . import localtime
+from . import localtime, pricing
 from .progress import quiet
 from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, Period, resolve_periods
 from .findings.core import DRAIN, OPPORTUNITY, format_avoidable
@@ -52,7 +52,10 @@ class Scope:
     all_kinds: tuple[str, ...]
     sort: str | None                # None: `show`, which ranks nothing
     order: str | None
-    roots: tuple[str, ...]          # names of the Data roots counted
+    roots: tuple[str, ...]          # names of the Data roots counted; () prints no line (`prices` reads none)
+    model: str | None = None        # "all" or an id; None: the noun has no model filter
+    today: date | None = None
+    dated: bool = True              # False: no Period line (`prices` has no Period at all)
     until: date | None = None       # all time up to this day (`drains --until` alone); period is None
 
     @property
@@ -61,13 +64,17 @@ class Scope:
         return (self.period.start, self.period.end) if self.period else (None, self.until)
 
     def header_lines(self) -> list[str]:
-        lines = [f"Period: {self.period.start} to {self.period.end} ({self.preset})" if self.period
-                 else f"Period: up to {self.until} ({self.preset})" if self.until else "Period: all time"]
+        lines = [] if not self.dated else [
+            f"Period: {self.period.start} to {self.period.end} ({self.preset})" if self.period
+            else f"Period: up to {self.until} ({self.preset})" if self.until else "Period: all time"]
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
         if self.sort:
             lines.append(f"Sort: {self.sort} {self.order}")
-        lines.append(roots_line(self.roots))
+        if self.model is not None:
+            lines.append(f"Model: {self.model}")
+        if self.roots:
+            lines.append(roots_line(self.roots))
         return lines
 
 
@@ -207,6 +214,55 @@ class DrainsReport:
 
     def detail(self, svc, scope: Scope, r) -> list[str]:
         return finding_detail(r.finding)
+
+
+class PricesReport:
+    """The price table: one row per model and effective date. `show` takes a model id and prints all its rows."""
+    noun = "prices"
+    kinds = ()
+    all_time = True
+    dated = False
+    has_model = True
+    all_rows = True                 # `show` prints every row of the item, not one block
+    roots = False                   # prices read no Data root
+    default_sort = "model"
+    columns = (
+        Column("model", "model", TEXT, lambda r: r.model, 22),
+        Column("from", "effective_from", TEXT, lambda r: r.effective_from.isoformat(), 10),
+        Column("input", "input", NUMBER, lambda r: f"{r.input:.4g}"),
+        Column("output", "output", NUMBER, lambda r: f"{r.output:.4g}"),
+        Column("write5m", "cache_write_5m", NUMBER, lambda r: f"{r.cache_write_5m:.4g}"),
+        Column("write1h", "cache_write_1h", NUMBER, lambda r: f"{r.cache_write_1h:.4g}"),
+        Column("read", "cache_read", NUMBER, lambda r: f"{r.cache_read:.4g}"),
+        Column("note", "tier_note", TEXT,
+               lambda r: " ".join(x for x in (r.tier_note, "(config)" if r.source == "config" else "") if x)),
+    )
+    heading = "Prices in effect ($ per million tokens)"
+
+    def rows(self, svc, scope: Scope, progress) -> list:
+        return svc.price_table()
+
+    @staticmethod
+    def ident(r) -> tuple[str, str]:
+        return "", r.model
+
+    @staticmethod
+    def row_json(r) -> dict:
+        return {**dataclasses.asdict(r), "effective_from": r.effective_from.isoformat()}
+
+    def to_json(self, svc, scope: Scope, all_rows: list, shown: Sequence) -> str:
+        return json.dumps({"prices": [self.row_json(r) for r in shown], "unpriced": svc.unpriced_models()}, indent=2)
+
+    def footer(self, svc, scope: Scope) -> list[str]:
+        unpriced = svc.unpriced_models()
+        return [f"web search: ${pricing.web_search_fee(scope.today):g} per search (not tokens)",
+                "Unpriced models found: " + (", ".join(unpriced) if unpriced else "none")]
+
+    def miss_note(self, svc, item: str) -> str | None:
+        if item in svc.unpriced_models():
+            return (f"{item} appears in your transcripts but has no price, so its requests cost $0; "
+                    f'add [prices."{item}"] with input and output to config.toml')
+        return None
 
 
 def fmt_tokens(n: int) -> str:
@@ -386,6 +442,15 @@ def open_ended(report: Report, preset: str | None, since: str | None) -> bool:
     return getattr(report, "all_time_default", False) and preset is None and since is None
 
 
+def _roots(report, selected: Sequence[DataRootInfo]) -> tuple[str, ...]:
+    return tuple(r.name for r in selected) if getattr(report, "roots", True) else ()
+
+
+def _prices_scope(report, model: str, svc, today) -> dict:
+    """The Scope fields only `prices` uses: its model, today and that it has no Period line."""
+    return {"model": model, "today": today(svc), "dated": False} if getattr(report, "has_model", False) else {}
+
+
 def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Callable[[Any], date], preset: str | None,
              kinds: tuple[str, ...] | None, sort: str | None, order: str | None, top: int | None,
              as_json: bool, selected: Sequence[DataRootInfo], out, err, show_all: bool = False,
@@ -412,7 +477,8 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Calla
                 period, preset = ((None, preset) if all_time
                                   else resolve_period_options(preset, since, until, today(svc)))
             scope = Scope(period, preset, (kinds or report.kinds) if report.kinds else None, report.kinds, sort,
-                          order or col.natural, tuple(r.name for r in selected), end)
+                          order or col.natural, _roots(report, selected), until=end,
+                          **_prices_scope(report, "all", svc, today))
             for line in scope.header_lines():
                 print(line, file=err)
             all_rows = report.rows(svc, scope, progress)
@@ -430,7 +496,11 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Calla
               else json.dumps([getattr(report, "row_json", dataclasses.asdict)(r) for r in rows], indent=2),
               file=out)
     elif rows or not hasattr(report, "notes"):
+        if hasattr(report, "heading"):
+            print(report.heading, file=out)
         print(format_table(report, rows), file=out)
+        for line in getattr(report, "footer", lambda *a: [])(svc, scope):
+            print(line, file=out)
     if not as_json:
         for line in getattr(report, "closing_notes", lambda *a: [])(all_rows, rows):
             print(line, file=err)
@@ -475,14 +545,22 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
         svc = open_service(progress)
         period = None if all_time else resolve_periods(preset, today(svc))[0]
         scope = Scope(period, preset, report.kinds or None, report.kinds, None, None,
-                      tuple(r.name for r in selected))
+                      _roots(report, selected), **_prices_scope(report, item, svc, today))
         for line in scope.header_lines():
             print(line, file=err)
         rows = report.rows(svc, scope, progress)
-    found = resolve(item, [report.ident(r) for r in rows], report.kinds)
+    found = resolve(item, list(dict.fromkeys(report.ident(r) for r in rows)), report.kinds)
     if isinstance(found, Miss):
-        print(f"claude-cost: {found.message}", file=err)
+        note = getattr(report, "miss_note", lambda *a: None)(svc, item) if found.exit_code == 1 else None
+        print(f"claude-cost: {note or found.message}", file=err)
         return found.exit_code
+    if getattr(report, "all_rows", False):
+        item_rows = [r for r in rows if report.ident(r) == found]
+        if as_json:
+            print(json.dumps({report.noun: [report.row_json(r) for r in item_rows]}, indent=2), file=out)
+        else:
+            print(format_table(report, item_rows), file=out)
+        return 0
     row = next(r for r in rows if report.ident(r) == found)
     if as_json:
         print(json.dumps(report.item_json(svc, row) if hasattr(report, "item_json")

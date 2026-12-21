@@ -55,7 +55,8 @@ claude-cost drains list [--period P | --since DATE|Nd [--until DATE] | --until D
 claude-cost drains show <id> [--period P] [--json]  # one finding with its formula, detail and rows, e.g. `drains show cold-resume`; an unknown id exits 1 and lists similar ids
 claude-cost drains [--since DATE|Nd] [--json]  # deprecated: use `drains list` or `drains show`
 claude-cost compact [--json]  # the learned Compact threshold per model
-claude-cost prices [--json]   # the price table in effect and unpriced models
+claude-cost prices list [--sort KEY] [--order asc|desc] [--json]   # the price table in effect, web search fee, unpriced models
+claude-cost prices show MODEL [--json]   # every dated price row of one model id
 claude-cost config [--json]   # every setting; `config get KEY [--json]` one setting (typed JSON values)
 claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week, drains, compact,
                                       # extensions, skills and spotlight list/show/suggestions/search; `today`, `week` and `compact` echo their filters on stderr
