@@ -1052,9 +1052,22 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost startup show instructions//abs/path/CLAUDE.md --period month")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
                                   "instructions, reminders) when the name alone matches more than one kind")
-    add_cmd(sub, "prices", "list the price table in effect and unpriced models",
-            "claude-cost prices", "claude-cost prices --json").add_argument("--json", action="store_true",
-                                                                           help=json_help)
+    prices_text = "the price table in effect ($ per million tokens), the web search fee and unpriced models"
+    p_prices = add_cmd(sub, "prices", prices_text + ". Bare `prices` is deprecated: use `prices list`",
+                       "claude-cost prices list", "claude-cost prices show claude-opus-5-5")
+    p_prices.add_argument("--json", action="store_true", help=json_help)
+    p_prices_sub = p_prices.add_subparsers(dest="prices_action", title="subcommands")
+    p_prices_list = add_cmd(p_prices_sub, "list", prices_text,
+                            "claude-cost prices list", "claude-cost prices list --sort output --json")
+    p_prices_list.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
+    p_prices_list.add_argument("--sort", metavar="KEY", help="sort by a column: " + ", ".join(
+        c.name for c in nouns.PricesReport.columns) + " (default model)")
+    p_prices_list.add_argument("--order", choices=("asc", "desc"),
+                               help="sort order (default: numbers high to low, text A to Z)")
+    p_prices_show = add_cmd(p_prices_sub, "show", "every dated price row of one model id",
+                            "claude-cost prices show claude-opus-5-5", "claude-cost prices show claude-opus-5-5 --json")
+    p_prices_show.add_argument("item", metavar="model", help="a model id exactly as `prices list` prints it")
+    p_prices_show.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
     p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store",
                        "claude-cost ingest", "claude-cost ingest --rebuild")
     add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
@@ -1274,6 +1287,16 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",),
                               selected, legacy_skills=True)
     if args.command == "prices":
+        if args.prices_action:
+            common = dict(open_service=lambda progress: _service(config, now_fn(), err, None, progress),
+                          today=lambda svc: svc.today(now_fn()), preset=None, as_json=args.json, selected=[],
+                          out=out, err=err, reporting=lambda: _reporting(err))
+            if args.prices_action == "show":
+                return nouns.run_show(nouns.PricesReport(), args.item, **common)
+            return nouns.run_list(nouns.PricesReport(), kinds=None, sort=args.sort, order=args.order, top=None,
+                                  **common)
+        print("claude-cost: `claude-cost prices` without a subcommand is deprecated; "
+              "use `claude-cost prices list`. It will be removed in the next major release.", file=err)
         return cmd_prices(config, now_fn(), out, err, args.json)
     if args.command == "spotlight":
         try:
