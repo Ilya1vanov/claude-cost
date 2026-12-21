@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from claude_cost import pricing
+from claude_cost import compact, pricing
 from claude_cost.compact import WindowClamp
 from claude_cost.query import QueryService
 from helpers import compact_line, req
@@ -237,6 +237,65 @@ def test_replay_resets_at_a_real_compaction_and_never_goes_negative():
     reqs = [_Req(f"m{i}", ("s", None), float(i), "m", c, Rates(1.0, 0.0, 0.0)) for i, c in enumerate(ctxs)]
     # the 150K request is hypothetically compacted to 10K; the real drop to 20K resets that
     assert replay(reqs, 120_000, 10_000) == 100_000 + 10_000 + 20_000 + 30_000
+
+
+def _mixed_history(root):
+    """Streams that peak at different contexts: one model with its own threshold, one with too few
+    compactions, a Session that compacts midway and one that switches model. Returns every request
+    as `replay` takes them."""
+    opus, sonnet = "claude-opus-5-5", "claude-sonnet-5-5"
+    streams = [(f"o{i}", [(opus, 20_000 * (k + 1)) for k in range(4 + i)], 9_000 + 500 * i) for i in range(20)]
+    streams += [(f"n{i}", [(sonnet, 30_000 * (k + 1)) for k in range(6 + i)], 12_000) for i in range(3)]
+    streams += [("small", [(opus, 8_000 + k) for k in range(5)], None),
+                ("midway", [(opus, c) for c in (90_000, 210_000, 15_000, 60_000, 140_000)], None),
+                ("switch", [(opus, 100_000), (sonnet, 130_000), (opus, 160_000)], None)]
+    out = []
+    for sid, contexts, post in streams:
+        reqs = [req(f"{sid}-{k}", f"2026-10-01T10:{k:02d}:00Z", model=m, cache_read=c)
+                for k, (m, c) in enumerate(contexts)]
+        root.write_transcript("p", sid, reqs, extra_lines=[] if post is None else [
+            compact_line(f"c-{sid}", "2026-10-01T11:00:00Z", contexts[-1][1], post)])
+        out += [compact._Req(f"{sid}-{k}", (sid, None), k, m, c, compact.rates(m, date(2026, 10, 1)))
+                for k, (m, c) in enumerate(contexts)]
+    return sorted(out, key=lambda r: (r.ts, r.message_id))
+
+
+def test_curves_equal_a_plain_replay_of_every_stream_at_every_threshold(root, service_for):
+    reqs = _mixed_history(root)
+    a = service_for(root).compact_thresholds()
+    opus, sonnet = a.models
+    assert (opus.source, opus.sample_size, opus.post_tokens_p75) == ("model", 20, 16_000)
+    assert (sonnet.source, sonnet.sample_size, sonnet.post_tokens_p75) == ("global", 3, 12_000)
+    assert (a.global_.sample_size, a.global_.post_tokens_p75) == (23, 16_000)
+    for fit, mine in ((a.global_, reqs), (opus, [r for r in reqs if r.model == opus.model])):
+        plain = {c.threshold: compact.replay(mine, c.threshold, fit.post_tokens_p75) for c in fit.curve}
+        assert list(plain) == list(range(20_000, 480_000, 10_000))  # 460K, the largest context, and a step
+        assert {c.threshold: c.cost for c in fit.curve} == pytest.approx(plain, rel=1e-9)
+        assert fit.threshold == min(plain, key=lambda t: (plain[t], -t))  # tie: the larger one
+        assert fit.actual_cost == pytest.approx(sum(r.rates.read_cost(r.context) for r in mine))
+    assert (sonnet.threshold, sonnet.curve) == (a.global_.threshold, a.global_.curve)
+    assert sonnet.actual_cost == pytest.approx(
+        sum(r.rates.read_cost(r.context) for r in reqs if r.model == sonnet.model))
+
+
+def test_a_stream_is_replayed_only_at_thresholds_it_exceeds(root, service_for, monkeypatch):
+    _mixed_history(root)
+    replayed = []
+    real = compact.replay
+
+    def spy(reqs, threshold, post):
+        peaks = {}
+        for r in reqs:
+            peaks[r.stream] = max(r.context, peaks.get(r.stream, 0))
+        replayed.extend((stream[0], threshold, peak) for stream, peak in peaks.items())
+        return real(reqs, threshold, post)
+
+    monkeypatch.setattr(compact, "replay", spy)
+    service_for(root)
+    assert replayed and all(threshold < peak for _, threshold, peak in replayed)
+    # a model with too few compactions gets no curve: its Streams are replayed for the global fit alone
+    few = [(sid, threshold) for sid, threshold, _ in replayed if sid in ("n0", "n1", "n2")]
+    assert few and len(few) == len(set(few))
 
 
 def test_payback_is_for_the_threshold_applied_and_the_models_own_prices(root, service_for):

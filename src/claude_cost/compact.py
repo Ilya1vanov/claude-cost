@@ -190,15 +190,26 @@ def replay(reqs: list[_Req], threshold: int, post: int) -> float:
 def _fit(model: str | None, reqs: list[_Req], posts: list[int], source: str,
          step: int = STEP) -> ModelThreshold:
     post = p75(posts)
-    actual = sum(r.rates.read_cost(r.context) for r in reqs)
-    top = max((r.context for r in reqs), default=0)
+    streams: dict[tuple, list[_Req]] = {}
+    for r in reqs:
+        streams.setdefault(r.stream, []).append(r)
+    peaks = [(rs, max(r.context for r in rs), _actual_cost(rs)) for rs in streams.values()]
+    top = max((peak for _, peak, _ in peaks), default=0)
     lo = (post // step + 1) * step  # a threshold must be above what a compaction leaves
     hi = max(lo, math.ceil(top / step) * step + step)
-    curve = tuple(CurvePoint(t, replay(reqs, t, post)) for t in range(lo, hi + 1, step))
+    # a Stream that never exceeds t is never compacted there: its cost is its actual cost
+    curve = tuple(CurvePoint(t, math.fsum(replay(rs, t, post) if peak > t else actual
+                                          for rs, peak, actual in peaks))
+                  for t in range(lo, hi + 1, step))
     best = min(curve, key=lambda c: (c.cost, -c.threshold))  # tie: do not compact earlier
     cost, payback = _cost_and_payback(reqs, post, best.threshold)
     return ModelThreshold(model, best.threshold, source, len(posts), post, cost, payback,
-                          actual, curve)
+                          math.fsum(actual for *_, actual in peaks), curve)
+
+
+def _actual_cost(reqs: list[_Req]) -> float:
+    """Observed carrying cost of `reqs`: what `replay` gives when nothing is compacted."""
+    return math.fsum(r.rates.read_cost(r.context) for r in reqs)
 
 
 def _cost_and_payback(reqs: list[_Req], post: int, threshold: int) -> tuple[float, float | None]:
@@ -256,15 +267,15 @@ def analyze(conn: sqlite3.Connection, table=None, min_sample: int = MIN_SAMPLE,
                  for model, mine in by_model.items()}
     models = []
     for model, ps in sorted(posts.items()):
+        mine = by_model[model]
         if len(ps) >= min_sample:
-            models.append(_fit(model, [r for r in reqs if r.model == model], ps, "model", step))
-        else:
-            mine = [r for r in reqs if r.model == model]
-            own = _fit(model, mine, ps, "model", step)
-            cost, payback = _cost_and_payback(mine, own.post_tokens_p75, global_.threshold)
+            models.append(_fit(model, mine, ps, "model", step))
+        else:  # the global threshold and curve, so none of its own is fitted
+            post = p75(ps)
+            cost, payback = _cost_and_payback(mine, post, global_.threshold)
             models.append(ModelThreshold(
-                model, global_.threshold, "global", len(ps), own.post_tokens_p75,
-                cost, payback, own.actual_cost, global_.curve))
+                model, global_.threshold, "global", len(ps), post,
+                cost, payback, _actual_cost(mine), global_.curve))
     return CompactAnalysis(tuple(models), global_, own_costs)
 
 
