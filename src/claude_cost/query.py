@@ -1620,9 +1620,14 @@ class QueryService:
                 for key, defn, name, found in self._pending_by_key()
                 for s, hit in found if s == sid]
 
+    @staticmethod
+    def _key_of(ref: str) -> str:
+        """`ref` as an Auto-spotlight key: trimmed and upper-cased."""
+        return ref.strip().upper()
+
     def _carried_key(self, ref: str) -> str | None:
         """`ref` as a key some Session carries (upper-cased), for a key with no Auto-spotlight yet."""
-        key = ref.strip().upper()
+        key = self._key_of(ref)
         return key if key in self._carrier_index() else None
 
     def _find(self, ref: str, defs: list[spotlights.Definition] | None = None) -> spotlights.Definition | None:
@@ -1659,8 +1664,7 @@ class QueryService:
         defn = self._find(ref)
         if defn is not None:
             return defn
-        key = ref.strip()
-        key = (key[len(spotlights.AUTO_PREFIX):] if key.startswith(spotlights.AUTO_PREFIX) else key).upper()
+        key = self._key_of(ref.strip().removeprefix(spotlights.AUTO_PREFIX))
         if key not in self.dismissed_keys() and key not in self._carrier_index():
             return None
         state = self._conn.execute("SELECT name, locked FROM auto_spotlights WHERE key = ?", (key,)).fetchone()
@@ -2115,7 +2119,7 @@ class QueryService:
     def restore_key(self, key: str) -> None:
         """Show a Dismissed key's Auto-spotlight again, with everything it had. Does nothing for a
         key that is carried by some Session but not dismissed."""
-        key = key.strip().upper()
+        key = self._key_of(key)
         if key not in self.dismissed_keys():
             if key in self._carrier_index():
                 return
