@@ -1028,8 +1028,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     err = err or sys.stderr
     parser = argparse.ArgumentParser(
         prog="claude-cost",
-        epilog="Multi-value flags (--root, --session, --include, --kind) repeat the flag: --root a --root b. "
-               "Only --kind, which has a fixed list of values, also takes commas: --kind skill,mcp.")
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Multi-value flags (--root, --session, --include, --kind) repeat the flag: --root a --root b.\n"
+               "Only --kind, which has a fixed list of values, also takes commas: --kind skill,mcp.\n\n"
+               "Examples:\n  claude-cost today\n  claude-cost extensions list --top 5\n"
+               "  claude-cost spotlight list\n  claude-cost serve")
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {_version()}")
     sub = parser.add_subparsers(dest="command")
     root_help = "use only this Data root, by name or path (default: all)"
@@ -1037,8 +1040,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     def add_root(p, help=root_help):
         p.add_argument("--root", action="append", default=[], help=help)
 
-    def add_cmd(subs, name, text, *examples):
-        return subs.add_parser(name, help=text, description=text, formatter_class=argparse.RawDescriptionHelpFormatter,
+    def add_cmd(subs, name, text, *examples, more=""):
+        return subs.add_parser(name, help=text, description=text + more, formatter_class=argparse.RawDescriptionHelpFormatter,
                                epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
 
     def add_show_args(p, item_help, helps=None, since_default=None):
@@ -1063,8 +1066,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p.add_argument("--order", choices=("asc", "desc"),
                        help="sort order (default: numbers high to low, text A to Z)")
 
-    def add_group(subs, name, text, dest):
-        group = subs.add_parser(name, help=text, description=text)
+    def add_group(subs, name, text, dest, *examples):
+        group = subs.add_parser(name, help=text, description=text, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
         return group, group.add_subparsers(dest=dest)
     json_help = "print JSON on stdout instead of text"
     changed_json_help = json_help + ": one object with id, name, key, kind, locked (default: the id)"
@@ -1242,7 +1246,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                       "claude-cost serve", "claude-cost serve --browser none")
     p_serve.add_argument("--browser", choices=["default", "none"],
                          help="none: don't open a browser (also BROWSER=none)")
-    spot, spot_sub = add_group(sub, "spotlight", "list, show, create and edit Spotlights", "spotlight_action")
+    spot, spot_sub = add_group(sub, "spotlight", "list, show, create and edit Spotlights", "spotlight_action",
+                              "claude-cost spotlight list", "claude-cost spotlight show Checkout",
+                              "claude-cost spotlight create Checkout")
     sp = add_cmd(spot_sub, "list", "every Spotlight with its total",
                  "claude-cost spotlight list", "claude-cost spotlight list --sort name --order asc",
                  "claude-cost spotlight list --dismissed")
@@ -1257,55 +1263,67 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         sp.add_argument("--json", action="store_true", help=changed_json_help)
     sp = add_cmd(spot_sub, "show", "one Spotlight: included Spotlights and sessions",
                  "claude-cost spotlight show Checkout", "claude-cost spotlight show Checkout --json")
-    sp.add_argument("name", help="id, key or unique name")
+    sp.add_argument("name", metavar="spotlight", help="id, key or unique name")
     add_root(sp)
     sp.add_argument("--json", action="store_true", help=json_help)
     sp = add_cmd(spot_sub, "rename", "rename a Spotlight (any Spotlight, to a non-empty name)",
                  "claude-cost spotlight rename Checkout Payments")
-    sp.add_argument("name", help="id, key or unique name")
+    sp.add_argument("name", metavar="spotlight", help="id, key or unique name")
     sp.add_argument("new_name", help="the new name")
     sp.add_argument("--json", action="store_true", help=changed_json_help)
     for action, helptext in (("lock", "lock an Auto-spotlight: its Key matches become Picked sessions and "
                                       "sessions carrying its key are only suggested"),
                              ("unlock", "unlock an Auto-spotlight: Key matches join automatically again")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1")
-        sp.add_argument("name", help="id or key of an Auto-spotlight")
+        sp.add_argument("name", metavar="spotlight", help="id or key of an Auto-spotlight")
         sp.add_argument("--json", action="store_true", help=changed_json_help)
     sp = add_cmd(spot_sub, "suggestions", "every pending Suggested session, grouped by key",
                  "claude-cost spotlight suggestions", "claude-cost spotlight suggestions --json")
     add_root(sp)
     sp.add_argument("--json", action="store_true", help=json_help)
     sp = add_cmd(spot_sub, "search", "find sessions by key or text, ranked as the web picker does",
-                 "claude-cost spotlight search checkout", "claude-cost spotlight search PROJ-1 --json")
+                 "claude-cost spotlight search checkout", "claude-cost spotlight search PROJ-1 --json",
+                 more="\n\nPick every match for a Spotlight (search --json prints a list of objects with an id):\n"
+                      "  claude-cost spotlight search PROJ-1 --json | jq -r '.[].id' \\\n"
+                      "    | xargs claude-cost spotlight add Checkout")
     sp.add_argument("text", help="a key or words to look for")
     add_root(sp)
     sp.add_argument("--json", action="store_true", help=json_help)
     sp = add_cmd(spot_sub, "create", "create a Spotlight and print its id",
                  "claude-cost spotlight create Checkout",
                  "claude-cost spotlight create Checkout --session 1a2b3c4d")
-    sp.add_argument("name", help="the new Spotlight's name (duplicates are allowed)")
+    sp.add_argument("name", metavar="new_name", help="the new Spotlight's name (duplicates are allowed)")
     sp.add_argument("--session", action="append", default=[], help="Picked session id (repeatable)")
     sp.add_argument("--include", action="append", default=[], help="Spotlight to include (repeatable)")
     sp.add_argument("--json", action="store_true", help=changed_json_help)
     sp = add_cmd(spot_sub, "delete", "delete a Spotlight",
-                 "claude-cost spotlight delete Checkout --dry-run", "claude-cost spotlight delete Checkout --yes")
-    sp.add_argument("name", help="id, key or unique name")
+                 "claude-cost spotlight delete Checkout --dry-run", "claude-cost spotlight delete Checkout --yes",
+                 more="\n\nTo unpick sessions from a Spotlight, use `spotlight remove`.")
+    sp.add_argument("name", metavar="spotlight", help="id, key or unique name")
     sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and change nothing")
     sp.add_argument("--json", action="store_true", help=changed_json_help)
+    pipe_more = {
+        "add": "\n\nTo pick the sessions that `spotlight search --json` finds:\n"
+               "  claude-cost spotlight search PROJ-1 --json | jq -r '.[].id' \\\n"
+               "    | xargs claude-cost spotlight add Checkout",
+        "remove": "\n\nTo delete a whole Spotlight, use `spotlight delete`.",
+    }
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
                              ("restore", "restore Dismissed sessions of an Auto-spotlight (does nothing if not dismissed)")):
-        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout 1a2b3c4d 5e6f7a8b")
-        sp.add_argument("name", help="id, key or unique name of the Spotlight")
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout 1a2b3c4d 5e6f7a8b",
+                     more=pipe_more.get(action, ""))
+        sp.add_argument("name", metavar="spotlight", help="id, key or unique name of the Spotlight")
         sp.add_argument("session", nargs="+", help="session id (one or more)")
         sp.add_argument("--json", action="store_true", help=changed_json_help)
     for action, helptext in (("include", "include Spotlights"), ("exclude", "stop including Spotlights")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout Payments")
-        sp.add_argument("name", help="id, key or unique name of the including Spotlight")
-        sp.add_argument("other", nargs="+", help="id, key or unique name of a Spotlight (one or more)")
+        sp.add_argument("name", metavar="spotlight", help="id, key or unique name of the including Spotlight")
+        sp.add_argument("other", nargs="+", metavar="spotlight", help="id, key or unique name of a Spotlight (one or more)")
         sp.add_argument("--json", action="store_true", help=changed_json_help)
-    root, root_sub = add_group(sub, "root", "list, add, rename and remove Data roots", "root_action")
+    root, root_sub = add_group(sub, "root", "list, add, rename and remove Data roots", "root_action",
+                          "claude-cost root list", "claude-cost root add ~/.claude-work --name work")
     sp = add_cmd(root_sub, "add", "add a Data root and read it (an existing one is read again)",
                  "claude-cost root add ~/.claude-work --name work")
     sp.add_argument("path", help="the Data root's folder (a Claude config folder)")
