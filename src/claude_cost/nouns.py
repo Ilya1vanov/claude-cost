@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Protocol, Sequence
 
-from .query import EXTENSION_KINDS, Period, resolve_periods
+from . import localtime
+from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, Period, resolve_periods
 from .roots import DataRootInfo
 from .startup import DEFAULT_TOP as STARTUP_TOP
 from .startup import KINDS as STARTUP_KINDS
@@ -199,6 +200,48 @@ class StartupReport:
         return [f"claude-cost: unaccounted tokens {fmt_tokens(all_rows.ledger.unaccounted_median)} per start"]
 
 
+class PeriodError(ValueError):
+    """A bad `--period`/`--since`/`--until` combination or value; the command exits 2."""
+
+
+def parse_until(text: str) -> date:
+    try:
+        return date.fromisoformat(text.strip())
+    except ValueError:
+        raise PeriodError(f"--until must be a date like 2026-10-31, got {text!r}") from None
+
+
+def check_period_options(noun: str, preset: str | None, since: str | None, until: str | None) -> None:
+    """The checks that need no data. `preset` is None when `--period` was not given. A noun whose
+    `--until` may stand alone (drains) skips the `--until` check by not calling this."""
+    example = f"claude-cost {noun} list --since 2026-10-01 --until 2026-10-31"
+    if preset is not None and (since is not None or until is not None):
+        raise PeriodError(f"--period cannot be combined with --since or --until; "
+                          f"use one or the other. Example: {example}")
+    if until is not None and since is None:
+        raise PeriodError(f"--until needs --since. Example: {example}")
+
+
+def resolve_period_options(preset: str | None, since: str | None, until: str | None,
+                           today: date) -> tuple[Period, str]:
+    """(Period, label) from the period options: a preset (default if None), or whole local days
+    `--since` to `--until` (default today), both ends included, labelled "custom"."""
+    if since is None and until is None:
+        preset = preset or DEFAULT_PERIOD_MODE
+        return resolve_periods(preset, today)[0], preset
+    try:
+        start = localtime.parse_since(since, today)
+    except ValueError:
+        raise PeriodError(f"--since must be a date like 2026-10-01 or days like 7d, got {since!r}") from None
+    end = parse_until(until) if until is not None else today
+    if start > today:
+        raise PeriodError(f"--since {start} is after today ({today})")
+    try:
+        return resolve_periods(CUSTOM_MODE, today, custom=Period(start, end))[0], CUSTOM_MODE
+    except ValueError as e:
+        raise PeriodError(str(e)) from None
+
+
 def sort_keys(report: Report) -> list[str]:
     return [c.name for c in report.columns]
 
@@ -219,17 +262,25 @@ def format_table(report: Report, rows: Sequence) -> str:
     return "\n".join([fmt([c.name for c in report.columns])] + [fmt(row) for row in cells])
 
 
-def run_list(report: Report, *, open_service: Callable[[], Any], today: Callable[[Any], date], preset: str,
+def run_list(report: Report, *, open_service: Callable[[], Any], today: Callable[[Any], date], preset: str | None,
              kinds: tuple[str, ...] | None, sort: str | None, order: str | None, top: int | None,
-             as_json: bool, selected: Sequence[DataRootInfo], out, err, show_all: bool = False) -> int:
+             as_json: bool, selected: Sequence[DataRootInfo], out, err, show_all: bool = False,
+             since: str | None = None, until: str | None = None) -> int:
     """`<noun> list`. An unknown sort key exits 2 before anything is read."""
     sort = sort or report.default_sort
     if sort not in sort_keys(report):
         print(f"claude-cost: unknown sort key {sort!r}; choose from {', '.join(sort_keys(report))}", file=err)
         return 2
     col = next(c for c in report.columns if c.name == sort)
-    svc = open_service()
-    period = None if getattr(report, "all_time", False) else resolve_periods(preset, today(svc))[0]
+    all_time = getattr(report, "all_time", False)
+    try:
+        if not all_time:
+            check_period_options(report.noun, preset, since, until)
+        svc = open_service()
+        period, preset = (None, preset) if all_time else resolve_period_options(preset, since, until, today(svc))
+    except PeriodError as e:
+        print(f"claude-cost: {e}", file=err)
+        return 2
     scope = Scope(period, preset, (kinds or report.kinds) if report.kinds else None, report.kinds, sort,
                   order or col.natural, tuple(r.name for r in selected))
     for line in scope.header_lines():

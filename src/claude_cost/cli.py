@@ -958,7 +958,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_sub = p_ext.add_subparsers(dest="extensions_action", title="subcommands")
     p_ext_list = add_cmd(p_ext_sub, "list", ext_text,
                          "claude-cost extensions list", "claude-cost extensions list --sort invocations --top 5",
-                         "claude-cost extensions list --kind skill,mcp --order asc --json")
+                         "claude-cost extensions list --since 2026-10-01 --until 2026-10-31")
     p_skills = add_cmd(sub, "skills", "deprecated: use `extensions --kind skill`", "claude-cost skills --top 5")
     period_help = "the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")"
     kind_help = "comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)"
@@ -967,10 +967,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_cmd.add_argument("--top", type=_positive_int, metavar="N", help=f"only the N costliest {noun}")
         p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
+    p_ext.set_defaults(period=None)  # None: not given, so `list` can refuse it next to --since/--until
     p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS", help=kind_help)
     # `list` repeats the flags without defaults, so `extensions --top 3 list` keeps what the parent read
     keep = argparse.SUPPRESS
     p_ext_list.add_argument("--period", choices=PERIOD_MODES, default=keep, help=period_help)
+    since_help = "a custom Period from this date (2026-10-01) or N days back (7d) through today, or --until; not with --period"
+    until_help = "end the custom Period on this date (2026-10-31), included; needs --since"
+    p_ext_list.add_argument("--since", metavar="DATE|Nd", help=since_help)
+    p_ext_list.add_argument("--until", metavar="DATE", help=until_help)
     p_ext_list.add_argument("--top", type=_positive_int, metavar="N", default=keep,
                             help="only the first N rows, after sorting")
     p_ext_list.add_argument("--json", action="store_true", default=keep, help=json_help)
@@ -997,9 +1002,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup_list = add_cmd(
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
         "claude-cost startup list", "claude-cost startup list --sort tokens --top 10",
-        "claude-cost startup list --kind tool,mcp --sort uses --order asc --json")
+        "claude-cost startup list --since 7d --kind tool,mcp --sort uses --order asc --json")
     p_startup.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
                            help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
+    p_startup.set_defaults(period=None)
     p_startup.add_argument("--kind", type=_startup_kinds, metavar="KINDS",
                            help="comma-separated kinds: " + ",".join(STARTUP_KINDS) + " (default all)")
     startup_rows = p_startup.add_mutually_exclusive_group()
@@ -1013,6 +1019,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                 help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
     p_startup_list.add_argument("--kind", type=_startup_kinds, metavar="KINDS", default=keep,
                                 help="comma-separated kinds: " + ",".join(STARTUP_KINDS) + " (default all)")
+    p_startup_list.add_argument("--since", metavar="DATE|Nd", help=since_help)
+    p_startup_list.add_argument("--until", metavar="DATE", help=until_help)
     startup_list_rows = p_startup_list.add_mutually_exclusive_group()
     startup_list_rows.add_argument("--top", type=_positive_int, metavar="N", default=keep,
                                    help=f"only the first N rows, after sorting (default {STARTUP_TOP})")
@@ -1212,10 +1220,10 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 nouns.StartupReport(), open_service=lambda: _service(config, now_fn(), err, selected),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
-                show_all=args.all)
+                show_all=args.all, since=args.since, until=args.until)
         print("claude-cost: `claude-cost startup` without a subcommand is deprecated; "
               "use `claude-cost startup list`. It will be removed in the next major release.", file=err)
-        return cmd_startup(config, now_fn(), out, err, args.period, args.top, args.all, args.json,
+        return cmd_startup(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.all, args.json,
                            args.kind, selected)
     if args.command == "extensions":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
@@ -1223,10 +1231,12 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             return nouns.run_list(
                 nouns.ExtensionsReport(), open_service=lambda: _service(config, now_fn(), err, selected),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, kinds=args.kind, sort=args.sort,
-                order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err)
+                order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
+                since=args.since, until=args.until)
         print("claude-cost: `claude-cost extensions` without a subcommand is deprecated; "
               "use `claude-cost extensions list`. It will be removed in the next major release.", file=err)
-        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind, selected)
+        return cmd_extensions(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.json,
+                              args.kind, selected)
     if args.command == "skills":
         print("`claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. "
               "It will be removed in the next major release.", file=err)
