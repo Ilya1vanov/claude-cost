@@ -304,10 +304,20 @@ JOIN startup_request_rates rr ON rr.message_id = r.message_id
 WHERE {NOT_ADVISOR_SQL}
 ORDER BY rr.stem, rr.agent_id, r.ts_epoch"""
 _SLICE_SEGMENTS_SQL = """
-SELECT g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, ids.kind, ids.name, si.chars
-FROM startup_segments g JOIN startup_segment_items si ON si.segment = g.id
-JOIN startup_item_ids ids ON ids.id = si.item
-WHERE g.stem IN (SELECT value FROM json_each(?))"""
+SELECT id, stem, agent_id, zone, loaded_from, loaded_until FROM startup_segments
+WHERE stem IN (SELECT value FROM json_each(?))"""
+# a segment's rate and the span of the slice's Requests that carried it (s.first up to s.last), per
+# item: its cost is its characters times the rate, and the Requests that carried any of its segments
+# count once, so each segment adds only what the ones before it (by start) did not cover
+_SLICE_ITEMS_SQL = """
+SELECT ids.kind, ids.name, SUM(cost), SUM(n) FROM (
+  SELECT item, SUM(cost) AS cost, SUM(MAX(0, last - MAX(first, seen))) AS n FROM (
+    SELECT si.item, si.chars * s.rate AS cost, s.first, s.last,
+           COALESCE(MAX(s.last) OVER (PARTITION BY s.stream, si.item ORDER BY s.first, s.last
+                                      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS seen
+    FROM _slice_segments s JOIN startup_segment_items si ON si.segment = s.id)
+  GROUP BY item) per
+JOIN startup_item_ids ids ON ids.id = per.item GROUP BY per.item"""
 
 
 @dataclass(frozen=True)
@@ -326,14 +336,10 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
     cur.row_factory = None  # a named row costs more to build and to read than the tuple
     for stem, agent, *r in cur.execute(_SLICE_REQUESTS_SQL, (json.dumps(list(slice_)),)):
         requests.setdefault((stem, agent), []).append(r)
-    segments: dict[tuple[str, str], dict[tuple, list]] = {}  # Stream -> (zone, from, until) -> its parts
-    for stem, agent, zone, start, end, kind, name, chars in conn.execute(
-            _SLICE_SEGMENTS_SQL, (json.dumps(sorted({stem for stem, _ in requests})),)):
-        if (stem, agent) in requests:
-            segments.setdefault((stem, agent), {}).setdefault((zone, start, end), []).append((kind, name, chars))
-    priced_items: dict[tuple[str, str], list] = {}
     charged: dict[str, float] = {}
-    for key, reqs in requests.items():
+    streams: dict[tuple[str, str], tuple] = {}  # Stream -> its number, Request times and rate sums
+    spans = []  # (segment, Stream, first, last, rate): where the slice's Requests carried it, and at what rate
+    for stream, (key, reqs) in enumerate(requests.items()):
         times = [r[1] for r in reqs]
         prefix = {z: [0.0] for z in ZONES}  # prefix[z][i]: the zone's rates of the first i Requests, summed
         for mid, _, front, rest, cpt, input_, read, write_5m, write_1h, context in reqs:
@@ -344,30 +350,22 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
             charged[mid] = sum(cost)
             for z, c, chars in zip(ZONES, cost, (front, rest)):
                 prefix[z].append(prefix[z][-1] + (c / chars if chars else 0.0))
-        carried: dict[tuple[str, str], list] = {}  # item -> [cost, ranges of the slice's Requests]
-        for (zone, start, end), parts in segments.get(key, {}).items():
+        streams[key] = stream, times, prefix
+    for seg, stem, agent, zone, start, end in conn.execute(
+            _SLICE_SEGMENTS_SQL, (json.dumps(sorted({stem for stem, _ in requests})),)):
+        if (stem, agent) in streams:
+            stream, times, prefix = streams[stem, agent]
             i0, i1 = bisect.bisect_left(times, start), bisect.bisect_left(times, end)
-            if i0 == i1:
-                continue  # no Request of the slice carried these parts
-            rate = prefix[zone][i1] - prefix[zone][i0]
-            for kind, name, chars in parts:
-                acc = carried.setdefault((kind, name), [0.0, []])
-                acc[0] += chars * rate
-                acc[1].append((i0, i1))
-        for item, (cost, ranges) in carried.items():
-            total = priced_items.setdefault(item, [0.0, 0])
-            total[0] += cost
-            total[1] += _covered(ranges)  # Requests that carried any part, each once
-    return SlicePricing({k: (c, n) for k, (c, n) in priced_items.items()}, charged)
-
-
-def _covered(ranges: list[tuple[int, int]]) -> int:
-    """How many positions the half-open `ranges` cover together."""
-    n, end = 0, 0
-    for lo, hi in sorted(ranges):
-        n += max(0, hi - max(lo, end))
-        end = max(end, hi)
-    return n
+            if i0 < i1:  # else no Request of the slice carried these parts
+                spans.append((seg, stream, i0, i1, prefix[zone][i1] - prefix[zone][i0]))
+    conn.execute("CREATE TEMP TABLE _slice_segments (id INTEGER PRIMARY KEY, stream INTEGER, first INTEGER, "
+                 "last INTEGER, rate REAL)")
+    try:
+        conn.executemany("INSERT INTO _slice_segments VALUES (?,?,?,?,?)", spans)
+        priced = {(kind, name): (cost, n) for kind, name, cost, n in conn.execute(_SLICE_ITEMS_SQL)}
+    finally:
+        conn.execute("DROP TABLE temp._slice_segments")
+    return SlicePricing(priced, charged)
 
 
 # --- the segment tables (ADR-0019): filled at ingest, read by `charge_items` -----------------------------
