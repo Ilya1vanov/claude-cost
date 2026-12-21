@@ -14,11 +14,9 @@
 - `spotlight delete --yes` is described as "don't ask for confirmation", like every other `--yes`.
 - The top-level help and the help of every noun (`spotlight`, `root`, `drains`, ...) end with 2 to 4 examples. Usage lines name positionals after what they are (`spotlight`, `session`, `root`, `key`, `model`, `new_name`, `text`, `path`); every command line that worked before still works.
 - `spotlight search` and `spotlight add` help show how to pipe ids from `search --json` through `jq` and `xargs` into `add`; `spotlight remove` and `spotlight delete` point at each other.
-
-### Deprecated
-- `claude-cost config` without a subcommand still works but prints a note on stderr. Use `claude-cost config list`; the bare form is removed in the next major release.
-
-### Changed
 - `--kind` can be repeated on `extensions` and `startup` (`--kind skill --kind mcp`), alone or mixed with commas (`--kind skill,mcp`); each kind counts once, before or after `list`. Before, the last `--kind` won. An unknown kind in any repeat exits 2 and lists the valid kinds.
 - `spotlight list --dismissed` with `--sort`, `--order` or `--root` now exits 2 and names the flag to drop, instead of ignoring it.
 - Every `--root` help reads "use only this Data root", and the top-level help states once that multi-value flags repeat and only `--kind` takes commas.
+
+### Deprecated
+- `claude-cost config` without a subcommand still works but prints a note on stderr. Use `claude-cost config list`; the bare form is removed in the next major release.
