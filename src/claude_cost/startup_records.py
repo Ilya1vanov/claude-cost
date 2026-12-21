@@ -50,7 +50,7 @@ def _snapshot(att: dict) -> list[Item]:
         name = tool.get("name") if isinstance(tool, dict) else None
         if not isinstance(name, str):
             continue
-        if tool.get("server") or name.startswith("mcp__"):  # a tool of an MCP server's Startup item
+        if name.startswith("mcp__"):  # a tool of an MCP server's Startup item
             server, short = _mcp_name(name)
             if server:
                 items.append(Item("mcp", server, f"definition:{short}", "front",
@@ -110,11 +110,27 @@ def _reminder(att: dict) -> list[Item]:
 
 
 def _skills(att: dict) -> list[Item]:
-    names = [n for n in att.get("names") or [] if isinstance(n, str)]
-    lines = [l for l in str(att.get("content") or "").split("\n") if l.startswith("- ")]
-    if len(lines) != len(names):  # take the name from the line itself
-        names = [l[2:].split(":", 1)[0] for l in lines]
-    return [Item("skill", n, "text", "rest", len(l), False) for n, l in zip(names, lines)]
+    """Each "- name: description" of the listing. A name may hold a colon and a description may run
+    over lines that start with a dash too, so only a line that starts with a listed name begins a
+    skill. A listing without names ends a name at the first ": "."""
+    names = {n for n in att.get("names") or [] if isinstance(n, str)}
+    skills: dict[str, int] = {}
+    current = None
+    for line in str(att.get("content") or "").rstrip().split("\n"):
+        name = None
+        if line.startswith("- "):
+            text = line[2:]
+            if names:
+                heads = [text] + [text[:i] for i in range(len(text) - 1, 0, -1) if text[i] == ":"]
+                name = next((h for h in heads if h in names and h not in skills), None)  # the longest
+            else:
+                name = text.split(": ", 1)[0]
+        if name:
+            current = name
+            skills[name] = len(line)
+        elif current:
+            skills[current] += 1 + len(line)
+    return [Item("skill", n, "text", "rest", chars, False) for n, chars in skills.items()]
 
 
 def _agents(att: dict) -> list[Item]:

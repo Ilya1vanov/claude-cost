@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 
 from claude_cost.query import Period
-from helpers import deferred_tools_line, prompt_snapshot_line, req
+from helpers import deferred_tools_line, mcp_listing_line, prompt_snapshot_line, req
 
 T = "2026-10-29T10:0{}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -423,3 +423,13 @@ def test_a_server_removed_twice_stops_counting_both_times(root, service_for):
 def test_start_time_reminders_claude_code_adds_in_modes_count_as_reminders(root, service_for, kind):
     _start(root, extra=[reminder_line(T.format(0), kind, "a" * 280)])
     assert _rows(service_for(root))[("reminders", "reminders")].tokens == 100
+
+
+def test_a_server_removed_and_added_in_one_record_keeps_counting(root, service_for):
+    reqs = [req("m1", T.format(1), write_5m=50_000), req("m2", T.format(3), cache_read=50_000)]
+    _start(root, reqs=reqs, extra=[
+        mcp_listing_line(T.format(0), {"x": "i" * 2_800}),
+        mcp_listing_line(T.format(2), {"x": "j" * 5_600}, uuid="again", removed=("x",))])
+    row = _rows(service_for(root))[("mcp", "x")]
+    chars = len("## x\n")
+    assert row.cost == pytest.approx((2_800 + chars) / 2.8 * WRITE + (5_600 + chars) / 2.8 * READ)

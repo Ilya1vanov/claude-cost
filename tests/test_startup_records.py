@@ -53,3 +53,20 @@ def test_records_that_are_not_startup_text_load_nothing():
     assert read({"type": "date"}) == []  # no text in it
     assert read({"type": "hook_success", "content": "x"}) == []
     assert read({"type": "mcp_instructions_delta", "addedNames": ["s"]}) == []  # a later ticket
+
+
+def test_a_skill_keeps_its_whole_name_and_text_when_its_description_holds_dashes():
+    items = read({"type": "skill_listing", "names": ["a:b", "a", "c"],
+                  "content": "- a:b: desc\n- more: text\n- a: y\n- c"})
+    assert [(i.name, i.chars) for i in items] == [
+        ("a:b", len("- a:b: desc\n- more: text")), ("a", len("- a: y")), ("c", len("- c"))]
+
+
+def test_a_skill_listing_without_names_takes_them_from_its_lines():
+    items = read({"type": "skill_listing", "content": "- a:b: desc: more\n- c: x"})
+    assert [i.name for i in items] == ["a:b", "c"]
+
+
+def test_a_tool_without_an_mcp_name_is_a_built_in_tool_even_with_a_server():
+    [item] = read({"type": "prompt_snapshot", "tools": [{"name": "Foo", "server": "x", "schema": {"name": "Foo"}}]})
+    assert (item.kind, item.name, item.chars) == ("tool", "Foo", len('{"name":"Foo"}'))

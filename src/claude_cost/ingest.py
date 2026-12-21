@@ -58,7 +58,8 @@ def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[
                     (stem, agent)).fetchone():
         items = [(i, ts) for i, ts in items if not i.part.startswith("definition")]
     # An MCP server removed and added again counts again from its return: a part written after a
-    # removal is a new row (its part gets "#<removal time>"), and a later removal is one too.
+    # removal is a new row (its part gets "#<removal time>"), and a later removal is one too. A
+    # record that removes and adds a server replaces it, so a part of the removal's time is after it.
     removals: dict[str, list[float]] = {}
     for name, ts in conn.execute("SELECT name, ts_epoch FROM startup_items WHERE stem = ? AND agent_id = ? "
                                  "AND kind = 'mcp' AND part LIKE 'removed%'", (stem, agent)):
@@ -71,7 +72,7 @@ def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[
         part = i.part
         if i.kind == "mcp" and part == "removed" and ts > min(removals[i.name]):
             part = f"removed#{ts}"
-        elif i.kind == "mcp" and (earlier := [t for t in removals.get(i.name, ()) if t < ts]):
+        elif i.kind == "mcp" and (earlier := [t for t in removals.get(i.name, ()) if t <= ts]):
             part = f"{part}#{max(earlier)}"
         rows.append((stem, agent, i.kind, i.name, part, i.zone, ts, i.chars))
     conn.executemany("INSERT OR IGNORE INTO startup_items VALUES (?,?,?,?,?,?,?,?)", rows)
