@@ -253,10 +253,10 @@ def test_the_count_leaves_out_a_request_another_root_also_holds(tmp_path, config
 
 
 @pytest.mark.parametrize("flags", [[], ["--dry-run"], ["--yes"], ["--dry-run", "--yes"]])
-def test_remove_of_an_unknown_root_exits_2_with_any_flags(two, flags):
+def test_remove_of_an_unknown_root_exits_1_with_any_flags(two, flags):
     b, env = _three(two)
     code, out, err = run(["root", "remove", "nope", *flags], env, is_terminal=lambda: False)
-    assert code == 2 and out == "" and "nope" in err[0]
+    assert code == 1 and out == "" and "nope" in err[0]
 
 
 def test_removing_the_last_root_is_refused(two):
@@ -267,8 +267,8 @@ def test_removing_the_last_root_is_refused(two):
 
 @pytest.mark.parametrize("argv", [["root", "rename", "nope", "x"], ["root", "remove", "nope"],
                                   ["ingest", "--root", "nope"], ["today", "--root", "nope"]])
-def test_an_unknown_root_reference_exits_2(two, argv):
-    assert run(argv, two[2])[0] == 2
+def test_an_unknown_root_reference_exits_1(two, argv):
+    assert run(argv, two[2])[0] == 1
 
 
 def test_other_root_refusals_exit_1(two):

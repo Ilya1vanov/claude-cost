@@ -100,6 +100,30 @@ def test_every_leaf_subcommand_is_documented_and_its_examples_parse(env, capsys)
             assert "usage:" not in err, f"{example}: {err}"
 
 
+LATER = NOW.replace(month=12)  # after the dates the examples use
+
+
+# Examples that would change the machine or reach the network: not run here. Examples with `--yes`
+# (update, uninstall, root remove, spotlight delete) are skipped too.
+NOT_RUN = {("update",), ("uninstall",), ("serve",)}
+
+
+def test_no_help_example_is_a_usage_error(env, capsys):
+    ran = 0
+    for path in leaf_commands(capsys):
+        for example in examples_of(help_of(path, capsys)):
+            argv = shlex.split(example)[1:]
+            if tuple(path) in NOT_RUN or "--yes" in argv:
+                continue
+            err = io.StringIO()
+            code = cli.main(argv, env=env, now=LATER, out=io.StringIO(), err=err, installer=_Installer(),
+                            dashboard=_Dashboard(), run_server=lambda *a, **k: None, run_editor=lambda cmd: None,
+                            open_browser=lambda url: None, is_terminal=lambda: False)
+            assert code != 2, f"{example}: {err.getvalue()}"
+            ran += 1
+    assert ran > 40
+
+
 def test_examples_cover_the_final_flags(capsys):
     shown = "\n".join(text.split("\nExamples:\n", 1)[1]
                       for text in (help_of(path, capsys) for path in leaf_commands(capsys)))

@@ -37,7 +37,7 @@ from .startup import DEFAULT_TOP as STARTUP_TOP
 from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodComparison, QueryService,
                     resolve_periods)
 from .root_ops import RootManager
-from .roots import DataRootInfo, RootError, UnknownRootError, match_root, select_roots
+from .roots import DataRootInfo, RootError, match_root, select_roots
 from .spotlights import SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
@@ -278,11 +278,8 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
     with _reporting(err, clock) as progress:
         svc = _service(config, now, err, selected, progress, clock)
         current, _, _ = resolve_periods(period, svc.today(now))
-        if legacy_skills:
-            _echo_filters(selected, err)
-        else:
-            _echo_scope(nouns.Scope(current, period, kinds, EXTENSION_KINDS, None, None,
-                                    tuple(r.name for r in selected)), err)
+        _echo_scope(nouns.Scope(current, period, kinds, EXTENSION_KINDS, None, None,
+                                tuple(r.name for r in selected)), err)
         rows = svc.top_extensions(current, kinds, top, progress)
     if as_json:
         dicts = [dataclasses.asdict(r) for r in rows]
@@ -944,12 +941,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return subs.add_parser(name, help=text, description=text, formatter_class=argparse.RawDescriptionHelpFormatter,
                                epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
 
-    def add_show_args(p, item_help):
-        """`show`'s options, unset by default so `<noun> --period month show x` keeps what the parent read."""
+    def add_show_args(p, item_help, helps=None, since_default=None):
+        """`show`'s options, unset by default so `<noun> --period month show x` keeps what the parent read.
+        `helps`: (--period, --since, --until) help when the noun's differs; `since_default=argparse.SUPPRESS`
+        when the parent also takes `--since` (`drains`), or the parent's value is overwritten."""
         p.add_argument("item", help=item_help)
-        p.add_argument("--period", choices=PERIOD_MODES, default=argparse.SUPPRESS, help=period_help)
-        p.add_argument("--since", metavar="DATE|Nd", help=since_help)
-        p.add_argument("--until", metavar="DATE", help=until_help)
+        period_text, since_text, until_text = helps or (period_help, since_help, until_help)
+        p.add_argument("--period", choices=PERIOD_MODES, default=argparse.SUPPRESS, help=period_text)
+        p.add_argument("--since", metavar="DATE|Nd", default=since_default, help=since_text)
+        p.add_argument("--until", metavar="DATE", help=until_text)
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
         p.add_argument("--root", action="append", default=argparse.SUPPRESS, help=root_help)
 
@@ -994,7 +994,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_list = add_cmd(p_ext_sub, "list", ext_text,
                          "claude-cost extensions list", "claude-cost extensions list --sort invocations --top 5",
                          "claude-cost extensions list --since 2026-10-01 --until 2026-10-31")
-    p_skills = add_cmd(sub, "skills", "deprecated: use `extensions --kind skill`", "claude-cost skills --top 5")
+    p_skills = add_cmd(sub, "skills", "deprecated: use `extensions list --kind skill`", "claude-cost skills --top 5")
     period_help = "the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")"
     since_help = "a custom Period from this date (2026-10-01) or N days back (7d) through today, or --until; not with --period"
     until_help = "end the custom Period on this date (2026-10-31), included; needs --since"
@@ -1082,14 +1082,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains list --sort avoidable --top 5",
         "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
         "claude-cost drains list --until 2026-10-31")
-    p_drains_list.add_argument("--period", choices=PERIOD_MODES, default=keep,
-                               help="a Period preset, as on the dashboard (default: all time)")
-    drains_since_help = ("a custom Period from this date (2026-10-01) or N days back (7d) through today, or "
-                         "--until; not with --period")
-    p_drains_list.add_argument("--since", metavar="DATE|Nd", default=keep, help=drains_since_help)
-    p_drains_list.add_argument("--until", metavar="DATE",
-                               help="count up to this date (2026-10-31), included; alone it means all time up to "
-                                    "that day")
+    drains_helps = ("a Period preset, as on the dashboard (default: all time)",
+                    "a custom Period from this date (2026-10-01) or N days back (7d) through today, or "
+                    "--until; not with --period",
+                    "count up to this date (2026-10-31), included; alone it means all time up to that day")
+    p_drains_list.add_argument("--period", choices=PERIOD_MODES, default=keep, help=drains_helps[0])
+    p_drains_list.add_argument("--since", metavar="DATE|Nd", default=keep, help=drains_helps[1])
+    p_drains_list.add_argument("--until", metavar="DATE", help=drains_helps[2])
     add_top(p_drains_list, "only the first N rows, after sorting")
     p_drains_list.add_argument("--json", action="store_true", default=keep, help=json_help)
     p_drains_list.add_argument("--root", action="append", default=keep, help=root_help)
@@ -1100,7 +1099,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains show cold-resume",
         "claude-cost drains show cold-resume --since 2026-10-01 --until 2026-10-31",
         "claude-cost drains show cold-resume --by project --json")
-    add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)")
+    add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)",
+                  helps=drains_helps, since_default=keep)
     p_drains_show.add_argument("--by", choices=nouns.DrainsReport.by, metavar="DIM",
                                help="split the finding's attributed spend: one row per value of a dimension, with "
                                     "cost, requests and share: " + ", ".join(nouns.DrainsReport.by))
@@ -1216,7 +1216,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_cmd(cfg_sub, "path", "print the config file location", "claude-cost config path")
     add_cmd(cfg_sub, "edit", "open the config file in $EDITOR", "claude-cost config edit")
     cfg_get = add_cmd(cfg_sub, "get", "print one setting",
-                      "claude-cost config get store_path", "claude-cost config get store_path --json")
+                      "claude-cost config get port", "claude-cost config get port --json")
     cfg_get.add_argument("key", help="the setting's name (see `claude-cost config`)")
     cfg_get.add_argument("--json", action="store_true", default=argparse.SUPPRESS,  # keep `config --json get`
                          help=json_help)
@@ -1256,9 +1256,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     except (OSError, sqlite3.Error) as e:  # unreadable or unwritable store, corrupt database
         print(f"claude-cost: {e}", file=err)
         return 1
-    except RootError as e:  # an unknown root reference exits 2; any other refusal 1
+    except RootError as e:  # an unknown root and any other refusal exit 1 (ADR-0017)
         print(f"claude-cost: {e}", file=err)
-        return 2 if isinstance(e, UnknownRootError) else 1
+        return 1
     if args.command not in ("serve", "config", "update", "uninstall") and not getattr(args, "json", False) and code == 0:
         if update_available():
             print(UPDATE_NOTICE, file=err)
@@ -1343,7 +1343,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_extensions(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.json,
                               args.kind, selected, clock=clock)
     if args.command == "skills":
-        print("`claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. "
+        print("`claude-cost skills` is deprecated; use `claude-cost extensions list --kind skill`. "
               "It will be removed in the next major release.", file=err)
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",),

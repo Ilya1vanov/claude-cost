@@ -139,7 +139,7 @@ def test_skills_is_a_deprecated_alias_that_keeps_its_old_output(cenv):
     assert lines[0].split() == ["skill", "cost", "requests", "share", "invocations", "avg/invocation"]
     assert lines[1].split() == ["big", "$80.00", "2", "66.7%", "1", "$80.00"]
     assert len(lines) == 2
-    assert ("`claude-cost skills` is deprecated; use `claude-cost extensions --kind skill`. "
+    assert ("`claude-cost skills` is deprecated; use `claude-cost extensions list --kind skill`. "
             "It will be removed in the next major release.\n") in err
     _, jout, jerr = _run(["--period", "week", "--json"], cenv, command="skills")
     assert json.loads(jout)[0] == {
