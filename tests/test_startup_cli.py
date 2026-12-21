@@ -61,8 +61,8 @@ def test_kind_narrows_and_a_cut_list_says_so_on_stderr(root, configure):
     code, out, err = run(["startup", "--kind", "tool"], env)
     assert code == 0 and len(out.splitlines()) == 31  # header and 30 rows
     assert "30 of 35" in err and "--top" in err and "--all" in err
-    code, out, err = run(["startup", "--all", "--json"], env)
-    assert json.loads(out)["items_total"] == 35 and len(json.loads(out)["items"]) == 35 and err == "Data roots: claude\n"
+    code, out, err = run(["startup", "list", "--all", "--json"], env)
+    assert json.loads(out)["items_total"] == 35 and len(json.loads(out)["items"]) == 35 and "30 of 35" not in err
     code, out, _ = run(["startup", "--top", "2", "--json"], env)
     assert len(json.loads(out)["items"]) == 2 and json.loads(out)["items_total"] == 35
 
@@ -112,3 +112,73 @@ def test_the_columns_line_up_for_the_longest_kind(root, configure):
     header, *rows = run(["startup"], configure(root))[1].splitlines()
     at = header.index("name")
     assert sorted(r[at:].split("  ")[0] for r in rows) == ["/repo/CLAUDE.md", "system prompt"]
+
+
+# --- `startup list` on the noun runner (#218) ---
+
+def test_list_prints_the_same_table_as_bare_startup(started):
+    assert run(["startup", "list"], started)[1] == run(["startup"], started)[1]
+
+
+def test_list_sorts_by_any_column_and_before_top(root, configure):
+    root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)], extra_lines=[
+        prompt_snapshot_line(T.format(0), system=("x" * 28_000,)),
+        deferred_tools_line(T.format(0), ("WebFetch",))])
+    env = configure(root)
+    names = lambda argv: [line.split()[1] for line in run(argv, env)[1].splitlines()[1:]]
+    assert names(["startup", "list", "--sort", "tokens"]) == ["system", "WebFetch"]
+    assert names(["startup", "list", "--sort", "tokens", "--order", "asc"]) == ["WebFetch", "system"]
+    assert names(["startup", "list", "--sort", "name"]) == ["WebFetch", "system"]
+    assert names(["startup", "list", "--sort", "tokens", "--order", "asc", "--top", "1"]) == ["WebFetch"]
+    assert names(["startup", "list", "--sort", "uses", "--all"])  # a dash (None) sorts last, no crash
+
+
+def test_list_unknown_sort_key_exits_2_and_lists_the_valid_ones(started):
+    code, out, err = run(["startup", "list", "--sort", "bogus"], started)
+    assert (code, out) == (2, "")
+    assert err == ("claude-cost: unknown sort key 'bogus'; choose from kind, name, tokens, cost, main, "
+                   "subagent, loaded, used, uses, last loaded\n")
+
+
+def test_list_echoes_its_filters_on_stderr(started):
+    _, out, err = run(["startup", "list", "--kind", "tool", "--sort", "uses"], started)
+    lines = err.splitlines()
+    lines = lines[lines.index("Period: 2026-10-24 to 2026-10-30 (last7)"):]
+    assert lines[:4] == ["Period: 2026-10-24 to 2026-10-30 (last7)", "Kinds: tool", "Sort: uses desc",
+                         "Data roots: claude"]
+    assert "Period:" not in out
+
+
+def test_list_json_adds_its_filters_next_to_period(started):
+    code, out, err = run(["startup", "list", "--json", "--kind", "tool,system", "--sort", "tokens"], started)
+    data = json.loads(out)
+    assert code == 0
+    assert list(data)[:4] == ["period", "kinds", "sort", "order"]
+    assert (data["kinds"], data["sort"], data["order"]) == (["tool", "system"], "tokens", "desc")
+    assert [i["name"] for i in data["items"]] == ["system prompt", "WebFetch"]
+    assert "unaccounted" not in err  # a JSON run has no table note
+
+
+def test_list_keeps_the_cut_list_empty_period_and_unaccounted_notes_on_stderr(root, configure):
+    code, out, err = run(["startup", "list"], configure(root))
+    assert (code, out) == (0, "") and "no startup items" in err
+    names = tuple(f"Tool{i:02}" for i in range(35))
+    root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)],
+                          extra_lines=[deferred_tools_line(T.format(0), names)])
+    env = configure(root)
+    code, out, err = run(["startup", "list", "--kind", "tool"], env)
+    assert len(out.splitlines()) == 31 and "30 of 35" in err and "unaccounted tokens" in err
+    code, out, err = run(["startup", "list", "--all", "--json"], env)
+    assert len(json.loads(out)["items"]) == 35 and "30 of 35" not in err
+
+
+def test_bare_startup_prints_one_deprecation_note_and_list_none(started):
+    code, out, err = run(["startup"], started)
+    assert code == 0 and out
+    assert err.count("deprecated") == 1 and "`claude-cost startup list`" in err
+    assert "Period:" not in err
+    assert "deprecated" not in run(["startup", "list"], started)[2]
+
+
+def test_flags_work_before_or_after_list(started):
+    assert run(["startup", "--kind", "tool", "list"], started)[1] == run(["startup", "list", "--kind", "tool"], started)[1]

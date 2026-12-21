@@ -1,6 +1,6 @@
 """The noun runner: one place for what every reporting noun's `list` shares (sorting, `--top`, the
 filter lines on stderr, the text table and `--json`). A noun supplies a `Report`; the runner does the rest
-(ADR-0017). Only `list` for `extensions` so far; later nouns and `show` build on the same shapes."""
+(ADR-0017). Only `list`, for `extensions` and `startup` so far; later nouns and `show` build on the same shapes."""
 from __future__ import annotations
 
 import dataclasses
@@ -11,6 +11,9 @@ from typing import Any, Callable, Protocol, Sequence
 
 from .query import EXTENSION_KINDS, Period, resolve_periods
 from .roots import DataRootInfo
+from .startup import DEFAULT_TOP as STARTUP_TOP
+from .startup import KINDS as STARTUP_KINDS
+from .startup import ItemRow
 
 NUMBER, TEXT = "desc", "asc"  # a column's natural order: numbers high to low, text A to Z
 
@@ -22,10 +25,11 @@ class Column:
     natural: str                    # NUMBER or TEXT
     text: Callable[[Any], str]      # the cell in the text table
     width: int = 0                  # minimum cell width
+    left: bool = False              # left-align a column whose natural order is NUMBER
 
     @property
     def align(self) -> str:
-        return "<" if self.natural == TEXT else ">"
+        return "<" if self.natural == TEXT or self.left else ">"
 
 
 def roots_line(names: Sequence[str]) -> str:
@@ -84,6 +88,90 @@ class ExtensionsReport:
         return svc.top_extensions(scope.period, scope.kinds, None)
 
 
+def fmt_tokens(n: int) -> str:
+    return f"~{n / 1000:.1f}k" if n >= 1000 else f"~{n}"
+
+
+def fmt_count(n: int | None) -> str:
+    """A usage figure; a dash where use cannot be seen (never 0, which would read as unused)."""
+    return "—" if n is None else str(n)
+
+
+@dataclass
+class StartupLine(ItemRow):
+    day: str = ""                   # `last_loaded` as a date in the configured timezone
+
+
+class StartupRows(list):
+    """The rows of `startup list`, with the ledger they came from (its totals and Unaccounted tokens)."""
+    ledger: Any
+
+
+def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[[float], str],
+                 **filters) -> str:
+    """The `startup` JSON document; `filters` go next to `period`."""
+    part = lambda p: {"name": p.name, "est_tokens": p.tokens, "est_cost": p.cost}
+    return json.dumps({
+        "period": {"start": period.start.isoformat(), "end": period.end.isoformat()},
+        **filters,
+        "totals": {"est_cost": report.total_cost, "est_main_cost": report.main_cost,
+                   "est_subagent_cost": report.subagent_cost},
+        "est_unaccounted_tokens": report.unaccounted_median,
+        "items_total": len(report.rows),
+        "items": [{"kind": r.kind, "name": r.name, "est_tokens": r.tokens, "est_tokens_min": r.tokens_min,
+                   "est_tokens_max": r.tokens_max, "est_cost": r.cost, "est_main_cost": r.main_cost,
+                   "est_subagent_cost": r.subagent_cost, "loaded": r.loaded, "used": r.used,
+                   "uses": r.uses, "last_loaded": day(r.last_loaded),
+                   **({"instructions": part(r.instructions) if r.instructions else None,
+                       "tools": [part(t) for t in r.tools]} if r.kind == "mcp" else {})}
+                  for r in rows]}, indent=2)
+
+
+class StartupReport:
+    noun = "startup"
+    kinds = STARTUP_KINDS
+    default_sort = "cost"
+    default_top = STARTUP_TOP
+    columns = (
+        Column("kind", "kind", TEXT, lambda r: r.kind, 12),
+        Column("name", "name", TEXT, lambda r: r.name),
+        Column("tokens", "tokens", NUMBER, lambda r: fmt_tokens(r.tokens), 7),
+        Column("cost", "cost", NUMBER, lambda r: f"~${r.cost:.2f}", 8),
+        Column("main", "main_cost", NUMBER, lambda r: f"~${r.main_cost:.2f}", 8),
+        Column("subagent", "subagent_cost", NUMBER, lambda r: f"~${r.subagent_cost:.2f}", 8),
+        Column("loaded", "loaded", NUMBER, lambda r: str(r.loaded), 6),
+        Column("used", "used", NUMBER, lambda r: fmt_count(r.used), 4),
+        Column("uses", "uses", NUMBER, lambda r: fmt_count(r.uses), 5),
+        Column("last loaded", "last_loaded", NUMBER, lambda r: r.day, left=True),
+    )
+
+    def rows(self, svc, scope: Scope) -> StartupRows:
+        ledger = svc.startup(scope.period, scope.kinds)
+        rows = StartupRows(
+            StartupLine(**{f.name: getattr(r, f.name) for f in dataclasses.fields(ItemRow)},
+                        day=svc.local_time(r.last_loaded).date().isoformat()) for r in ledger.rows)
+        rows.ledger = ledger
+        return rows
+
+    def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
+        return startup_json(all_rows.ledger, shown, scope.period,
+                            lambda epoch: svc.local_time(epoch).date().isoformat(),
+                            kinds=list(scope.kinds), sort=scope.sort, order=scope.order)
+
+    def notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
+        if not all_rows:
+            return [f"claude-cost: no startup items in {scope.period.start} to {scope.period.end}"]
+        if len(shown) < len(all_rows):
+            return [f"claude-cost: showing {len(shown)} of {len(all_rows)} startup items; "
+                    "use --top N for more or --all for every one"]
+        return []
+
+    def closing_notes(self, all_rows: StartupRows, shown: Sequence) -> list[str]:
+        if not shown:
+            return []
+        return [f"claude-cost: unaccounted tokens {fmt_tokens(all_rows.ledger.unaccounted_median)} per start"]
+
+
 def sort_keys(report: Report) -> list[str]:
     return [c.name for c in report.columns]
 
@@ -106,7 +194,7 @@ def format_table(report: Report, rows: Sequence) -> str:
 
 def run_list(report: Report, *, open_service: Callable[[], Any], today: Callable[[Any], date], preset: str,
              kinds: tuple[str, ...] | None, sort: str | None, order: str | None, top: int | None,
-             as_json: bool, selected: Sequence[DataRootInfo], out, err) -> int:
+             as_json: bool, selected: Sequence[DataRootInfo], out, err, show_all: bool = False) -> int:
     """`<noun> list`. An unknown sort key exits 2 before anything is read."""
     sort = sort or report.default_sort
     if sort not in sort_keys(report):
@@ -115,15 +203,23 @@ def run_list(report: Report, *, open_service: Callable[[], Any], today: Callable
     col = next(c for c in report.columns if c.name == sort)
     svc = open_service()
     period, _, _ = resolve_periods(preset, today(svc))
-    scope = Scope(period, preset, kinds if report.kinds else None, report.kinds, sort,
+    scope = Scope(period, preset, (kinds or report.kinds) if report.kinds else None, report.kinds, sort,
                   order or col.natural, tuple(r.name for r in selected))
     for line in scope.header_lines():
         print(line, file=err)
-    rows = sort_rows(report, report.rows(svc, scope), scope.sort, scope.order)
-    if top:
-        rows = rows[:top]
+    all_rows = report.rows(svc, scope)
+    rows = sort_rows(report, all_rows, scope.sort, scope.order)
+    limit = None if show_all else top or getattr(report, "default_top", None)
+    if limit:
+        rows = rows[:limit]
+    for line in getattr(report, "notes", lambda *a: [])(scope, all_rows, rows):
+        print(line, file=err)
     if as_json:
-        print(json.dumps([dataclasses.asdict(r) for r in rows], indent=2), file=out)
-    else:
+        print(report.to_json(svc, scope, all_rows, rows) if hasattr(report, "to_json")
+              else json.dumps([dataclasses.asdict(r) for r in rows], indent=2), file=out)
+    elif rows or not hasattr(report, "notes"):
         print(format_table(report, rows), file=out)
+    if not as_json:
+        for line in getattr(report, "closing_notes", lambda *a: [])(all_rows, rows):
+            print(line, file=err)
     return 0
