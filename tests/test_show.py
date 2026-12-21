@@ -250,3 +250,51 @@ def test_show_period_errors_name_show(env, noun, item):
     assert code == 2 and out == "" and f"Example: claude-cost {noun} show --since" in err
     code, _, err = run([noun, "show", item, "--until", "2026-10-15"], env)
     assert code == 2 and f"claude-cost {noun} show --since" in err
+
+
+# --- startup show --by (#228) ---
+
+def startup_costs(env, *extra):
+    _, out, _ = run(["startup", "show", "system prompt", "--json", *extra], env)
+    return json.loads(out)["est_cost"]
+
+
+@pytest.mark.parametrize("by", ["project", "date", "model", "subagent"])
+def test_startup_by_slices_add_up_to_the_items_startup_cost(env, by):
+    code, out, _ = run(["startup", "show", "system prompt", "--by", by, "--json"], env)
+    rows = json.loads(out)
+    assert code == 0 and rows and all(set(r) == {by, "cost", "requests", "share"} for r in rows)
+    assert sum(r["cost"] for r in rows) == pytest.approx(startup_costs(env), abs=1e-3)
+    assert sum(r["share"] for r in rows) == pytest.approx(1, abs=1e-3)
+
+
+def test_startup_by_each_row_equals_the_items_cost_within_that_slice(env):
+    _, out, _ = run(["startup", "show", "system prompt", "--by", "date", "--json"], env)
+    rows = json.loads(out)
+    for r in rows:
+        assert r["cost"] == pytest.approx(
+            startup_costs(env, "--since", r["date"], "--until", r["date"]), abs=1e-4)
+
+
+def test_startup_by_prints_a_table_with_estimated_costs(env):
+    code, out, _ = run(["startup", "show", "system prompt", "--by", "model"], env)
+    lines = out.splitlines()
+    assert code == 0 and lines[0].split() == ["model", "cost", "requests", "share"]
+    assert lines[1].split()[1].startswith("~$")
+
+
+def test_startup_by_does_not_confuse_a_startup_skill_with_an_extension(env):
+    _, out, _ = run(["startup", "show", "skill/review", "--by", "model", "--json"], env)
+    _, ext, _ = run(["extensions", "show", "skill/review", "--by", "model", "--json"], env)
+    assert json.loads(out) != json.loads(ext)
+
+
+def test_startup_unknown_by_exits_2(env, capsys):
+    with pytest.raises(SystemExit) as e:
+        run(["startup", "show", "system prompt", "--by", "weather"], env)
+    assert e.value.code == 2 and "component" in capsys.readouterr().err
+
+
+def test_startup_by_keeps_the_name_resolver_errors(env):
+    code, _, err = run(["startup", "show", "nope", "--by", "model"], env)
+    assert code == 1 and "no item named 'nope'" in err

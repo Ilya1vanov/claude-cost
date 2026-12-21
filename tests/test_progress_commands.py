@@ -94,3 +94,14 @@ def test_root_add_shows_the_ingest_on_stderr(tmp_path, root, configure):
     code, out, err = run(["root", "add", str(other.path), "--name", "side"], configure(root))
     assert code == 0 and "reading transcripts" in err
     assert out.startswith("Added Data root side") and "transcripts" not in out
+
+
+def test_startup_show_by_reports_progress_slice_by_slice(root, configure):
+    from helpers import prompt_snapshot_line
+    root.write_transcript("p", "s1", [req("m1", T.format(1)), req("m2", T.format(2))], extra_lines=[
+        prompt_snapshot_line(T.format(0), system=("x" * 4_000,), tools=[], uuid="full")])
+    env = configure(root)
+    assert cli.main(["ingest"], env=env, now=NOW, out=io.StringIO(), err=io.StringIO()) == 0
+    code, out, err = run(["startup", "show", "system prompt", "--by", "model"], env, Terminal())
+    shown = [p for p in err.split("\r\x1b[K") if "Splitting by" in p]
+    assert code == 0 and "Splitting by" not in out and shown

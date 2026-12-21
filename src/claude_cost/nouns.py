@@ -318,6 +318,7 @@ class StartupReport:
     kinds = STARTUP_KINDS
     default_sort = "cost"
     default_top = STARTUP_TOP
+    by = tuple(b for b in explore.ITEM_BREAKDOWNS if b != "session")  # a Startup item is priced per slice, not per Session
     columns = (
         Column("kind", "kind", TEXT, lambda r: r.kind, 12),
         Column("name", "name", TEXT, lambda r: r.name),
@@ -549,13 +550,13 @@ def resolve(text: str, candidates: Sequence[tuple[str, str]], kinds: Sequence[st
     return Miss(1, f"no item named {text!r}" + (f"; similar: {', '.join(near)}" if near else ""))
 
 
-def breakdown_columns(by: str, kind: str, names: dict[str, str] | None = None) -> Any:
+def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = None) -> Any:
     """The columns of `show --by`: the split value, then cost, requests and share of the item's cost.
     `names` (Sessions) adds the readable name after the id."""
     return type("Breakdown", (), {"columns": (
         Column(by, "value", TEXT, lambda r: r.value),
         *((Column("name", "name", TEXT, lambda r: names.get(r.value, r.value)),) if names is not None else ()),
-        Column("cost", "cost", NUMBER, lambda r: f"{'~' if kind == 'mcp' else ''}${r.cost:.2f}", 10),
+        Column("cost", "cost", NUMBER, lambda r: f"{'~' if estimated else ''}${r.cost:.2f}", 10),
         Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
         Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))})
 
@@ -589,7 +590,7 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
             if not isinstance(found, Miss) and by:
                 row = next(r for r in rows if report.ident(r) == found)
                 split = (report.split(svc, row, by, progress) if hasattr(report, "split")
-                         else svc.item_breakdown(period, found, by, progress))
+                         else svc.item_breakdown(period, found, by, progress, report.noun == "startup"))
                 names = svc.session_labels() if by == "session" else None
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
@@ -608,7 +609,7 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
                                "cost": round(r.cost, 4), "requests": r.requests,
                                "share": round(r.share, 4)} for r in split], indent=2), file=out)
         elif split:
-            print(format_table(breakdown_columns(by, found[0], names), split), file=out)
+            print(format_table(breakdown_columns(by, report.noun == "startup" or found[0] == "mcp", names), split), file=out)
         else:
             when = f"{period.start} to {period.end}" if period else "the period"
             print(f"claude-cost: no spend for {shown} in {when}", file=err)

@@ -1056,10 +1056,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                 help="sort order (default: numbers high to low, text A to Z)")
     p_startup_show = add_cmd(
         p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools",
-        "claude-cost startup show 'system prompt'", "claude-cost startup show mcp/gh --json",
-        "claude-cost startup show instructions//abs/path/CLAUDE.md --period month")
+        "claude-cost startup show 'system prompt'",
+        "claude-cost startup show instructions//abs/path/CLAUDE.md --period month",
+        "claude-cost startup show mcp/gh --by project --json")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
                                   "instructions, reminders) when the name alone matches more than one kind")
+    p_startup_show.add_argument("--by", choices=nouns.StartupReport.by, metavar="DIM",
+                                help="one row per value of a dimension, with its Startup context cost, requests "
+                                     "and share of the item's cost (a slow Breakdown shows progress): "
+                                     + ", ".join(nouns.StartupReport.by))
     p_drains_list = add_cmd(
         p_drains_sub, "list", "one table of Drains then Opportunities, without their details; "
         "all time unless you choose a Period. Avoidable spend overlaps between findings: never add it up",
@@ -1307,7 +1312,8 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             return nouns.run_show(
                 nouns.StartupReport(), args.item, open_service=lambda progress: _service(config, now_fn(), err, selected, progress),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, as_json=args.json, selected=selected,
-                out=out, err=err, reporting=lambda: _reporting(err), since=args.since, until=args.until)
+                out=out, err=err, reporting=lambda: _reporting(err), since=args.since, until=args.until,
+                by=args.by)
         if args.startup_action == "list":
             return nouns.run_list(
                 nouns.StartupReport(), open_service=lambda progress: _service(config, now_fn(), err, selected, progress),

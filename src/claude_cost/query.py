@@ -2184,10 +2184,11 @@ class QueryService:
                            invocations=events)
 
     def item_breakdown(self, p: Period, item: tuple[str, str], by: str,
-                       progress: Callable[[str, float | None], None] = quiet) -> tuple[explore.ExploreRow, ...]:
+                       progress: Callable[[str, float | None], None] = quiet,
+                       startup_item: bool = False) -> tuple[explore.ExploreRow, ...]:
         """One item split by a dimension (see `explore.item_breakdown`), over the selected Data roots."""
         return explore.item_breakdown(self._conn, self._local_day, p, self._roots, item, by, progress,
-                                      self.session_labels())
+                                      startup_item, self.session_labels())
 
     def finding_breakdown(self, finding: findings_mod.Finding, by: str,
                           progress: Callable[[str, float | None], None] = quiet) -> tuple[explore.ExploreRow, ...]:

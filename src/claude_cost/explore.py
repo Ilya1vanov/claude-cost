@@ -652,18 +652,24 @@ def _split(conn, local_day, filters: dict, by: str, labels: dict[str, str], find
 
 
 def item_breakdown(conn, local_day, period, roots, item: tuple[str, str], by: str,
-                   progress: Callable[[str, float | None], None] = quiet, labels: dict[str, str] | None = None
+                   progress: Callable[[str, float | None], None] = quiet, startup_item: bool = False,
+                   labels: dict[str, str] | None = None
                    ) -> tuple[ExploreRow, ...]:
     """One item's cost and requests per value of `by` (a key of `ITEM_BREAKDOWNS`) over the Period's
     local days, the rows the Explore page shows for the same filters. `item` is `(kind, name)`;
-    `roots` are the Data root paths to count, None for every root the connection holds."""
+    `roots` are the Data root paths to count, None for every root the connection holds. `startup_item`
+    says `item` is a Startup item, not an Extension: a skill, agent or MCP server is both."""
     progress("Splitting by " + by, None)
     kind, name = item
+    dim = ITEM_BREAKDOWNS[by]
+    days = {"date": (f"{period.start}..{period.end}",)}
+    if roots is not None:
+        days["data_root"] = tuple(str(r) for r in roots)
+    if startup_item:
+        return _startup_item_breakdown(conn, local_day, dim, days, f"{kind}:{name}", progress)
     if kind not in EXTENSION_KINDS:
         raise ValueError(f"cannot break down a {kind!r} item")
-    filters = {"extension": (f"{kind}:{name}",), "date": (f"{period.start}..{period.end}",)}
-    if roots is not None:
-        filters["data_root"] = tuple(str(r) for r in roots)
+    filters = {"extension": (f"{kind}:{name}",), **days}
     return _split(conn, local_day, filters, by, labels or {})
 
 
@@ -677,6 +683,25 @@ def finding_breakdown(conn, local_day, finding, roots, by: str,
     if roots is not None:
         filters["data_root"] = tuple(str(r) for r in roots)
     return _split(conn, local_day, filters, by, labels or {}, lambda: [finding])
+
+
+def _startup_item_breakdown(conn, local_day, dim, filters, value, progress) -> tuple[ExploreRow, ...]:
+    """A Startup item cannot be filtered on, only split by, so each slice of `dim` is priced on its
+    own and the item's row kept; a slice that charged the item nothing has no row."""
+    slices = run(conn, local_day, ExploreSpec(dim, filters)).rows
+    found = []
+    for n, slice_ in enumerate(slices):
+        progress("Splitting by " + dim, n / len(slices))
+        narrowed = {**filters, dim: (slice_.value,)}
+        row = next((r for r in run(conn, local_day, ExploreSpec("startup_item", narrowed)).rows
+                    if r.value == value), None)
+        if row is not None:
+            found.append((slice_.value, row))
+    total = sum(r.cost for _, r in found)
+    rows = [replace(r, value=v, share=r.cost / total if total else 0.0) for v, r in found]
+    if not DIMENSIONS[dim].chronological:  # a date keeps the slices' order
+        _sorted(rows, lambda r: r.cost, lambda r: r.value, True)
+    return tuple(rows)
 
 
 def requests(conn, local_day, spec: ExploreSpec, findings=None, labels=None) -> list[ExploreRequest]:
