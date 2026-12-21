@@ -1893,7 +1893,7 @@ class QueryService:
         known = self._session_infos()
         for sid in session_ids:
             if self.graph.session_of(sid) not in known:
-                raise spotlights.SpotlightError(f"no Session with id {sid!r}")
+                raise spotlights.UnknownSessionError(f"no Session with id {sid!r}")
 
     def create_spotlight(self, name: str, session_ids: Iterable[str] = (),
                          includes: Iterable[str] = ()) -> str:

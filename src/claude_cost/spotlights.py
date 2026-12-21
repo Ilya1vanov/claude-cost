@@ -23,6 +23,10 @@ class SpotlightError(ValueError):
     """An invalid Spotlight name or pattern; the message is safe to show to the user."""
 
 
+class UnknownSessionError(SpotlightError):
+    """A Session id the store does not know. A caller that can ingest may tell the user to."""
+
+
 @dataclass(frozen=True)
 class SessionInfo:
     """One logical Session as Spotlights see it."""

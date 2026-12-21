@@ -38,7 +38,7 @@ from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodCo
                     resolve_periods)
 from .root_ops import RootManager
 from .roots import DataRootInfo, RootError, match_root, select_roots
-from .spotlights import SpotlightError
+from .spotlights import SpotlightError, UnknownSessionError
 
 NO_DATA = "no data yet; run: claude-cost ingest"
 NEEDS_REREAD = "the store needs one re-read after the update; run: claude-cost ingest"
@@ -1395,6 +1395,9 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                     sort=args.sort, order=args.order, top=None, as_json=args.json, selected=selected,
                     out=out, err=err, reporting=lambda: _reporting(err, clock))
             return cmd_spotlight(args, config, now_fn(), out, err, selected, ask, is_terminal, clock)
+        except UnknownSessionError as e:  # the store is as the last ingest left it: the Session may be new
+            print(f"claude-cost: {e}; if it is a new session, run: claude-cost ingest", file=err)
+            return 1
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1

@@ -134,10 +134,19 @@ def test_unknown_spotlights_are_one_line_errors(cenv):
 
 def test_unknown_sessions_are_one_line_errors(cenv):
     ok(["create", "S"], cenv)
-    fails(["add", "S", "aaaa1111", "ghost"], cenv, "ghost")
+    fails(["add", "S", "aaaa1111", "ghost"], cenv, "ghost", "claude-cost ingest")
     assert show(cenv, "S")["picked"] == []  # nothing saved
-    fails(["create", "T", "--session", "ghost"], cenv, "ghost")
+    fails(["create", "T", "--session", "ghost"], cenv, "ghost", "claude-cost ingest")
     assert "T" not in names(cenv)
+
+
+def test_a_session_written_after_the_last_ingest_is_unknown_until_the_next_ingest(root, cenv):
+    ok(["create", "S"], cenv)
+    root.write_transcript("p", "dddd4444", [req("m4", "2026-10-29T04:00:00Z", output=M)], title="New one")
+    fails(["add", "S", "dddd4444"], cenv, "dddd4444", "claude-cost ingest")
+    assert ingested_main(["ingest"], env=cenv, now=NOW, out=io.StringIO(), err=io.StringIO()) == 0
+    ok(["add", "S", "dddd4444"], cenv)
+    assert show(cenv, "S")["picked"] == ["dddd4444"]
 
 
 def test_invalid_nesting_and_duplicates_are_one_line_errors(cenv):
