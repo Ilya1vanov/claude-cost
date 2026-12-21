@@ -10,7 +10,7 @@ import pytest
 from claude_cost import cli
 
 from conftest import NOW
-from helpers import (agent_listing_line, instructions_line, mcp_listing_line, prompt_snapshot_line, req,
+from helpers import (agent_listing_line, instructions_line, mcp_listing_line, page_rows, prompt_snapshot_line, req,
                      skill_listing_line, tool_use_line)
 
 # claude-opus-5-5 per token: input 4e-6, 1h write 8e-6, read 2e-7. A skill listing line is
@@ -287,6 +287,15 @@ def test_the_detail_page_shows_the_table(root, configure):
     assert 'id="detail"' in page and "2 projects" in page and "<details>" in page and "~$" in page
     gone = lambda html: "listing" not in html.replace("unused-listing", "").lower()  # the id stays
     assert gone(page) and gone(client.get("/findings").get_data(as_text=True))
+
+
+def test_the_subagents_table_marks_its_avoidable_figure_as_an_estimate(root, service_for):
+    from claude_cost.web import create_app
+    _session(root, "p", "s1", [])
+    root.write_subagent_transcript("p", "s1", "a1", [req("sub", "2026-10-30T10:01:00Z", write_1h=100_000)],
+                                   extra_lines=[skill_listing_line("2026-10-30T10:00:30Z", _skill("big", 10_000))])
+    page = create_app(lambda: service_for(root), lambda: NOW).test_client().get("/findings/unused-listing")
+    assert [r[-1] for r in page_rows(page.get_data(as_text=True))["subagents"]] == ["~$0.08"]
 
 
 def test_a_store_with_the_old_listing_tables_migrates_and_drops_them(tmp_path):

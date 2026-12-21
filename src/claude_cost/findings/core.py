@@ -319,7 +319,7 @@ def build_finding(d: FindingDef, det: Detection, rows: Mapping[str, RequestRow])
                         c.avoidable if has_avoidable else None, r.agent_id, high([c]))
          for r, c in covered),
         key=lambda r: _rank(r.avoidable, r.avoidable_high, r.cost, r.message_id)))
-    agents: dict[str, list] = {}
+    agents: dict[str, list[tuple[RequestRow, Covered]]] = {}
     for r, c in covered:
         if r.agent_id:
             agents.setdefault(r.agent_id, []).append((r, c))

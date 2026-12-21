@@ -2,7 +2,7 @@
 
 - A finding's own page opens faster: it now works out only that finding, not all of them.
 - A finding's own page shows at most the top 100 sessions, subagents and requests, and says so above a table that is cut, such as "Top 100 of 2,431 by avoidable spend". The totals at the top still cover everything. Pages of findings that cover much of your history are far smaller.
-- Every table on a finding's page is now sorted by avoidable spend, highest first, then by attributed spend. Before, sessions and subagents were sorted by attributed spend and requests by time.
+- Every table on a finding's page is now sorted by avoidable spend, highest first (the lower figure of a range, then the upper one), then by attributed spend. Before, sessions and subagents were sorted by attributed spend and requests by time.
 - "Subagents covered" has an Avoidable column when the finding has an estimate.
 
 ### Fixed

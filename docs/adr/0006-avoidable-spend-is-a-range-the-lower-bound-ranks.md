@@ -9,5 +9,5 @@ Some findings save more than their certain part. Oversized context saves the cac
 
 ## Consequences
 
-- Wherever avoidable spend shows (Findings page, detail tables, CLI, per-request in the Session view), it can be a range, and the lower bound stays the figure everything is ordered by.
+- Wherever avoidable spend shows (Findings page, detail tables, CLI, per-request in the Session view), it can be a range, and the lower bound stays the figure everything is ordered by. Only rows of a finding's page that tie on it go by the upper bound, because Wide subagent's lower bound is always $0.
 - An upper bound's per-request effects are counted once per request and split across a finding's rows by share, so rows still add up to the finding.
