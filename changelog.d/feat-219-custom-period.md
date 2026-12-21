@@ -1,0 +1,2 @@
+### Added
+- `startup list` and `extensions list` take `--since DATE|Nd` and `--until DATE` for a custom Period of whole local days, both ends included: `--since 2026-10-01 --until 2026-10-31`, or `--since 7d` for the last 7 days through today. `--since` alone runs through today. The `Period:` line on stderr ends in `(custom)`. `--until` without `--since`, `--period` next to either, an end before the start, a date after today and an unreadable date all exit 2 with a message (and an example, where one helps).

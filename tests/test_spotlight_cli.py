@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -35,8 +36,8 @@ def run(argv, env):
 
 
 def errors(err):
-    """stderr without the first-run retention warning."""
-    return [l for l in err.splitlines() if not l.startswith(("warning:", "Last ingest:"))]
+    """stderr without the first-run retention warning and the `list` filter lines."""
+    return [l for l in err.splitlines() if not l.startswith(("warning:", "Period:", "Sort:", "Data roots:", "Last ingest:"))]
 
 
 def ok(argv, env):
@@ -83,7 +84,7 @@ def test_create_show_and_list(cenv):
     assert rows["Sprint 5"]["includes"] == 2 and rows["PROJ-1"]["kind"] == "auto"
 
     text = ok(["list"], cenv)
-    assert "Sprint 5" in text and "$60.00" in text and "3 sessions" in text
+    assert "Sprint 5" in text and "$60.00" in text
     shown = ok(["show", "Sprint 5"], cenv)
     assert "Sprint 5" in shown and "Ticket one" in shown and "PROJ-2" in shown
 
@@ -269,3 +270,43 @@ def test_delete_with_no_store_yet_is_a_plain_unknown_spotlight_and_creates_none(
     code, out, err, _ = delete(cenv, ["--dry-run"], terminal=False)
     assert code == 1 and "no Spotlight named 'S'" in err and out == ""
     assert not load_config(cenv).store_path.exists()
+
+
+# --- `spotlight list` as a table (#225) ---
+
+def run_list(argv, env):
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(["spotlight", "list", *argv], env=env, now=NOW, out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_list_is_an_aligned_table_sorted_by_total_descending(cenv):
+    ok(["create", "Sprint 5", "--session", "cccc3333", "--include", "PROJ-1", "--include", "PROJ-2"], cenv)
+    code, out, err = run_list([], cenv)
+    lines = out.splitlines()
+    assert code == 0
+    assert lines[0].split() == ["id", "name", "key", "kind", "locked", "total", "sessions", "includes"]
+    assert "Sprint 5" in lines[1] and "$60.00" in lines[1]
+    totals = [float(re.search(r"\$([\d.]+)", l).group(1)) for l in lines[1:]]
+    assert totals == sorted(totals, reverse=True)
+    assert "Sort: total desc\n" in err and "Period: all time\n" in err and "Data roots:" in err
+
+
+def test_list_sorts_by_a_column_and_rejects_an_unknown_key(cenv):
+    ok(["create", "Alpha"], cenv)
+    _, out, err = run_list(["--sort", "name"], cenv)
+    names_ = [l.split()[1] for l in out.splitlines()[1:]]  # names here have no spaces
+    assert names_ == sorted(names_) and "Sort: name asc\n" in err
+    _, out, _ = run_list(["--sort", "name", "--order", "desc"], cenv)
+    assert [l.split()[1] for l in out.splitlines()[1:]] == sorted(names_, reverse=True)
+    code, out, err = run_list(["--sort", "bogus"], cenv)
+    assert code == 2 and out == "" and "choose from id, name, key, kind, locked, total, sessions, includes" in err
+
+
+def test_list_json_keeps_its_shape_and_prints_the_filter_lines(cenv):
+    ok(["create", "Alpha"], cenv)
+    code, out, err = run_list(["--json"], cenv)
+    rows = json.loads(out)
+    assert {"id", "key", "name", "kind", "locked", "total", "requests", "sessions", "includes",
+            "first_activity", "last_activity"} == set(rows[0])
+    assert "Sort: total desc\n" in err

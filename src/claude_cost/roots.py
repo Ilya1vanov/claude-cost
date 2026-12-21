@@ -115,7 +115,3 @@ def select_roots(roots: Sequence[DataRootInfo], args: Sequence[str], home: Path)
     chosen = {match_root(list(roots), arg, home).path for arg in args}
     return [r for r in roots if r.path in chosen]
 
-
-def data_roots_line(roots: Sequence[DataRootInfo], selected: Sequence[DataRootInfo]) -> str | None:
-    """`Data roots: a, b` naming the roots counted, only when two or more roots are configured."""
-    return f"Data roots: {', '.join(r.name for r in selected)}" if len(roots) >= 2 else None

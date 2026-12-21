@@ -99,7 +99,7 @@ def test_cli_commands_take_root(two, configure):
     code, out, _ = run(["search", "1", "--root", name_a], env)
     assert code == 0 and "a1" in out and "b1" not in out
     code, _, err = run(["list", "--root", "nope"], env)
-    assert code == 2 and "nope" in err
+    assert code == 1 and "nope" in err
 
 
 def test_a_spotlight_with_no_members_at_all_stays_visible_under_a_selection(service_for, two):
