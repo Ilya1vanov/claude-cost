@@ -4,7 +4,7 @@
 
 - `claude-cost <noun> list [OPTIONS]` prints the table. `claude-cost <noun> show <item>` prints one item. `show` is used everywhere, including nouns that have no other verbs, so the surface stays the same as nouns gain verbs. `spotlight` already has `rename`, `create` and others, which a bare positional would collide with.
 - An item whose name is used by more than one kind is written `kind/name` (`mcp/claude_artifacts`). The part before the first `/` counts as a kind only when it names one. `:` cannot be the separator, because plugin skill and agent names contain it. An absolute file path starts with `/`, so it is never read as a kind. A bare name that matches more than one kind exits 2 and lists the qualified names. A name that matches nothing exits 1 and lists similar names.
-- `list` takes `--sort KEY --order asc|desc`. KEY is a column name, and the default order is the column's natural one: numbers high to low, text A to Z. Sorting happens before `--top`.
+- `list` takes `--sort KEY --order asc|desc`. KEY is a column header, or its JSON key when the header has a space or slash (`last_loaded`), and the default order is the column's natural one: numbers high to low, text A to Z. Sorting happens before `--top`.
 - `show` takes `--by DIM` and splits the item into a Breakdown, using the dimensions Explore uses.
 - A Period is chosen with `--period` (presets) or with `--since/--until` (a Custom period, both ends included), never both.
 - Every command prints one `Label: value` line on stderr for each filter it accepts, with the value in effect, defaults included: `Period`, `Kinds`, `Sort`, `Model`, `Data roots` (even with one root). Commands that accept no filter print none. stdout stays only data, so scripts and `--json` parse the same as before.

@@ -137,7 +137,7 @@ def test_list_unknown_sort_key_exits_2_and_lists_the_valid_ones(started):
     code, out, err = run(["startup", "list", "--sort", "bogus"], started)
     assert (code, out) == (2, "")
     assert err == ("claude-cost: unknown sort key 'bogus'; choose from kind, name, tokens, cost, main, "
-                   "subagent, loaded, used, uses, last loaded\n")
+                   "subagent, loaded, used, uses, last_loaded\n")
 
 
 def test_list_echoes_its_filters_on_stderr(started):
@@ -153,8 +153,11 @@ def test_list_json_adds_its_filters_next_to_period(started):
     code, out, err = run(["startup", "list", "--json", "--kind", "tool,system", "--sort", "tokens"], started)
     data = json.loads(out)
     assert code == 0
-    assert list(data)[:4] == ["period", "kinds", "sort", "order"]
+    assert list(data)[:6] == ["period", "period_label", "kinds", "sort", "order", "data_roots"]
     assert (data["kinds"], data["sort"], data["order"]) == (["tool", "system"], "tokens", "desc")
+    assert data["period_label"] == "last7" and data["data_roots"] == ["claude"]
+    _, custom, _ = run(["startup", "list", "--json", "--since", "7d"], started)
+    assert json.loads(custom)["period_label"] == "custom"
     assert [i["name"] for i in data["items"]] == ["system prompt", "WebFetch"]
     assert "unaccounted" not in err  # a JSON run has no table note
 
@@ -172,11 +175,12 @@ def test_list_keeps_the_cut_list_empty_period_and_unaccounted_notes_on_stderr(ro
     assert len(json.loads(out)["items"]) == 35 and "30 of 35" not in err
 
 
-def test_bare_startup_prints_one_deprecation_note_and_list_none(started):
+def test_bare_startup_prints_one_deprecation_note_and_the_filters(started):
     code, out, err = run(["startup"], started)
     assert code == 0 and out
     assert err.count("deprecated") == 1 and "`claude-cost startup list`" in err
-    assert "Period:" not in err
+    assert {"Period: 2026-10-24 to 2026-10-30 (last7)", "Kinds: all", "Data roots: claude"} <= set(err.splitlines())
+    assert "Sort:" not in err
     assert "deprecated" not in run(["startup", "list"], started)[2]
 
 

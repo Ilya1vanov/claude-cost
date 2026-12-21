@@ -112,8 +112,11 @@ def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
                selected: Sequence[DataRootInfo] | None = None, as_json: bool = False, clock=None) -> int:
     with _reporting(err, clock) as progress:
         svc = _service(config, now, err, selected, progress, clock)
-        _echo_filters(selected if selected is not None else config.roots, err)
-        found = svc.findings(parse_since(since, svc.today(now)) if since else None, progress=progress)
+        today = svc.today(now)
+        start = parse_since(since, today) if since else None
+        _echo_filters(selected if selected is not None else config.roots, err,
+                      f"Period: {start} to {today} (custom)" if start else "Period: all time")
+        found = svc.findings(start, progress=progress)
     print(json.dumps(findings_json(found), indent=2) if as_json else format_findings(found), file=out)
     return 0
 
@@ -204,11 +207,17 @@ def _echo_filters(selected: Sequence[DataRootInfo], err, *lines: str) -> None:
         print(line, file=err)
 
 
+def _echo_scope(scope: nouns.Scope, err) -> None:
+    """A deprecated bare command's filters, the same lines its `list` prints (without a Sort line)."""
+    for line in scope.header_lines():
+        print(line, file=err)
+
+
 def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
               as_json: bool = False, clock=None) -> int:
     svc = _service(config, now, err, selected, clock=clock)
     day = svc.today(now)
-    _echo_filters(selected, err, f"Period: {day.isoformat()}")
+    _echo_filters(selected, err, f"Period: {day.isoformat()} (today)")
     spend = svc.daily_spend(day, day)[0]
     if as_json:
         print(json.dumps({"date": day.isoformat(), "cost": spend.cost, "requests": spend.requests}, indent=2),
@@ -256,7 +265,7 @@ def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRoo
              as_json: bool = False, clock=None) -> int:
     service = _service(config, now, err, selected, clock=clock)
     c = service.period_comparison("week", now, top_n=config.top_n)
-    _echo_filters(selected, err, f"Period: {c.current.start} to {c.current.end} "
+    _echo_filters(selected, err, f"Period: {c.current.start} to {c.current.end} (week) "
                                  f"vs Baseline {c.baseline.start} to {c.baseline.end}")
     print(json.dumps(week_json(c), indent=2) if as_json else format_week(c), file=out)
     return 0
@@ -268,8 +277,12 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
     """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
     with _reporting(err, clock) as progress:
         svc = _service(config, now, err, selected, progress, clock)
-        _echo_filters(selected, err)
         current, _, _ = resolve_periods(period, svc.today(now))
+        if legacy_skills:
+            _echo_filters(selected, err)
+        else:
+            _echo_scope(nouns.Scope(current, period, kinds, EXTENSION_KINDS, None, None,
+                                    tuple(r.name for r in selected)), err)
         rows = svc.top_extensions(current, kinds, top, progress)
     if as_json:
         dicts = [dataclasses.asdict(r) for r in rows]
@@ -305,8 +318,9 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
     to stdout; the cut-list and empty-Period notes go to stderr."""
     with _reporting(err, clock) as progress:
         svc = _service(config, now, err, selected, progress, clock)
-        _echo_filters(selected, err)
         current, _, _ = resolve_periods(period, svc.today(now))
+        _echo_scope(nouns.Scope(current, period, kinds or STARTUP_KINDS, STARTUP_KINDS, None, None,
+                                tuple(r.name for r in selected)), err)
         report = svc.startup(current, kinds, progress)
     rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
     day = lambda epoch: svc.local_time(epoch).date().isoformat()
@@ -944,7 +958,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
     def add_sort(p, report, default, tail=""):
         """`list`'s `--sort KEY` and `--order`; `default` says in parentheses what an absent `--sort` does."""
-        p.add_argument("--sort", metavar="KEY", help="sort by a column: " + ", ".join(c.name for c in report.columns)
+        p.add_argument("--sort", metavar="KEY", help="sort by a column: " + ", ".join(nouns.sort_keys(report))
                        + f" ({default}){tail}")
         p.add_argument("--order", choices=("asc", "desc"),
                        help="sort order (default: numbers high to low, text A to Z)")

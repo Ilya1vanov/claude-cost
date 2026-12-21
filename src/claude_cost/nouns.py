@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import difflib
 import json
+import re
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Sequence
@@ -21,16 +22,23 @@ from .startup import KINDS as STARTUP_KINDS
 from .startup import ItemRow
 
 NUMBER, TEXT = "desc", "asc"  # a column's natural order: numbers high to low, text A to Z
+DETECTOR_ORDER = "detector order"  # a `default_sort` that is no column: the order `rows` returns
 
 
 @dataclass(frozen=True)
 class Column:
-    name: str                       # the table header and the `--sort` key
+    name: str                       # the table header
     key: str                        # the row field it reads (and the `--json` key)
     natural: str                    # NUMBER or TEXT
     text: Callable[[Any], str]      # the cell in the text table
     width: int = 0                  # minimum cell width
     left: bool = False              # left-align a column whose natural order is NUMBER
+
+    @property
+    def sort_key(self) -> str:
+        """The `--sort` key `--help` and errors list: the header if it is shell-safe, else the JSON key
+        (`last loaded` is `last_loaded`). The header and the JSON key are accepted too."""
+        return self.name if re.fullmatch(r"[\w-]+", self.name) else self.key
 
     @property
     def align(self) -> str:
@@ -70,7 +78,7 @@ class Scope:
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
         if self.sort:
-            lines.append(f"Sort: {self.sort} {self.order}")
+            lines.append(f"Sort: {self.sort}" + (f" {self.order}" if self.order else ""))
         if self.model is not None:
             lines.append(f"Model: {self.model}")
         if self.roots:
@@ -230,7 +238,7 @@ class DrainsReport(Report):
     noun = "drains"
     all_time_default = True         # no `--period`, `--since` or `--until`: every request
     by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
-    default_sort = "kind"           # Drains before Opportunities; the stable sort keeps detector order
+    default_sort = DETECTOR_ORDER   # Drains before Opportunities, as `rows` returns them
     columns = (
         Column("id", "id", TEXT, lambda r: r.id),
         Column("kind", "kind", TEXT, lambda r: r.kind, 11),
@@ -366,7 +374,7 @@ class StartupReport(Report):
     default_sort = "cost"
     default_top = STARTUP_TOP
     table_when_empty = False        # an empty Period prints the note on stderr, not a bare header
-    by = tuple(b for b in explore.ITEM_BREAKDOWNS if b != "session")  # a Startup item is priced per slice, not per Session
+    by = tuple(explore.ITEM_BREAKDOWNS)  # a Startup item is priced per slice, each Session included
     columns = (
         Column("kind", "kind", TEXT, lambda r: r.kind, 12),
         Column("name", "name", TEXT, lambda r: r.name),
@@ -406,7 +414,8 @@ class StartupReport(Report):
     def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
         return startup_json(all_rows.ledger, shown, scope.period,
                             lambda epoch: svc.local_time(epoch).date().isoformat(),
-                            kinds=list(scope.kinds), sort=scope.sort, order=scope.order)
+                            period_label=scope.preset, kinds=list(scope.kinds), sort=scope.sort, order=scope.order,
+                            data_roots=list(scope.roots))
 
     def notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
         if not all_rows:
@@ -480,12 +489,19 @@ PART_COLUMNS = (
 
 
 def sort_keys(report: Report) -> list[str]:
-    return [c.name for c in report.columns]
+    return [c.sort_key for c in report.columns]
 
 
-def sort_rows(report: Report, rows: list, sort: str, order: str) -> list:
-    """Sort by a column; a missing value (None) goes last in either order. Stable, so ties keep query order."""
-    col = next(c for c in report.columns if c.name == sort)
+def find_column(report: Report, key: str) -> Column | None:
+    """The column `--sort key` names: by header or JSON key (`avg/invocation`, `avg_per_invocation`)."""
+    return next((c for c in report.columns if key in (c.name, c.key, c.sort_key)), None)
+
+
+def sort_rows(rows: list, col: Column | None, order: str | None) -> list:
+    """Sort by a column (None: keep the order `rows` returned, flipped by `desc`); a missing value (None)
+    goes last in either order. Stable, so ties keep query order."""
+    if col is None:
+        return rows[::-1] if order == "desc" else rows
     present = [r for r in rows if getattr(r, col.key) is not None]
     missing = [r for r in rows if getattr(r, col.key) is None]
     return sorted(present, key=lambda r: getattr(r, col.key), reverse=order == "desc") + missing
@@ -536,20 +552,21 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Calla
              since: str | None = None, until: str | None = None) -> int:
     """`<noun> list`. An unknown sort key exits 2 before anything is read."""
     sort = sort or report.default_sort
-    if sort not in sort_keys(report):
+    col = find_column(report, sort)
+    if col is None and sort != report.default_sort:
         print(f"claude-cost: unknown sort key {sort!r}; choose from {', '.join(sort_keys(report))}", file=err)
         return 2
-    col = next(c for c in report.columns if c.name == sort)
     try:
         with reporting() as progress:
             svc, scope = open_scope(report, progress, open_service=open_service, today=today, preset=preset,
-                                    since=since, until=until, kinds=kinds, sort=sort, order=order or col.natural,
+                                    since=since, until=until, kinds=kinds, sort=col.sort_key if col else sort,
+                                    order=order or (col.natural if col else None),
                                     selected=selected, err=err)
             all_rows = report.rows(svc, scope, progress)
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
-    rows = sort_rows(report, all_rows, scope.sort, scope.order)
+    rows = sort_rows(all_rows, col, scope.order)
     limit = None if show_all else top or report.default_top
     if limit:
         rows = rows[:limit]
