@@ -28,6 +28,11 @@ class Column:
         return "<" if self.natural == TEXT else ">"
 
 
+def roots_line(names: Sequence[str]) -> str:
+    """The last filter line of every echo, even with one Data root."""
+    return "Data roots: " + ", ".join(names)
+
+
 @dataclass(frozen=True)
 class Scope:
     """Everything a command line chose, read once: the same value drives the query and the stderr lines,
@@ -45,7 +50,7 @@ class Scope:
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
         lines.append(f"Sort: {self.sort} {self.order}")
-        lines.append("Data roots: " + ", ".join(self.roots))  # even with one root
+        lines.append(roots_line(self.roots))
         return lines
 
 

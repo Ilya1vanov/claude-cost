@@ -36,7 +36,7 @@ from .startup import DEFAULT_TOP as STARTUP_TOP
 from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodComparison, QueryService,
                     resolve_periods)
 from .root_ops import RootManager
-from .roots import DataRootInfo, RootError, UnknownRootError, data_roots_line, match_root, select_roots
+from .roots import DataRootInfo, RootError, UnknownRootError, match_root, select_roots
 from .spotlights import SpotlightError
 
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
@@ -110,7 +110,7 @@ def findings_json(findings) -> list[dict]:
 def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
                selected: Sequence[DataRootInfo] | None = None, as_json: bool = False) -> int:
     svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected if selected is not None else config.roots, err)
+    _echo_filters(selected if selected is not None else config.roots, err)
     found = svc.findings(parse_since(since, svc.today(now)) if since else None)
     print(json.dumps(findings_json(found), indent=2) if as_json else format_findings(found), file=out)
     return 0
@@ -141,7 +141,7 @@ def format_compact(analysis) -> str:
 def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None,
                 as_json: bool = False) -> int:
     svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected if selected is not None else config.roots, err)
+    _echo_filters(selected if selected is not None else config.roots, err, "Period: all time")
     analysis = svc.compact_thresholds()
     print(compact_mod.to_json(analysis) if as_json else format_compact(analysis), file=out)
     return 0
@@ -186,18 +186,18 @@ def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: li
     return 0
 
 
-def _print_roots_line(config: Config, selected: Sequence[DataRootInfo], err) -> None:
-    """The `Data roots:` line goes to stderr, so stdout's first line is unchanged for scripts."""
-    line = data_roots_line(config.roots, selected)
-    if line:
+def _echo_filters(selected: Sequence[DataRootInfo], err, *lines: str) -> None:
+    """The filters a command used, on stderr so stdout is unchanged for scripts: its own `lines`,
+    then `Data roots:` (even with one root)."""
+    for line in (*lines, nouns.roots_line([r.name for r in selected])):
         print(line, file=err)
 
 
 def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
               as_json: bool = False) -> int:
     svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected, err)
     day = svc.today(now)
+    _echo_filters(selected, err, f"Period: {day.isoformat()}")
     spend = svc.daily_spend(day, day)[0]
     if as_json:
         print(json.dumps({"date": day.isoformat(), "cost": spend.cost, "requests": spend.requests}, indent=2),
@@ -244,8 +244,9 @@ def week_json(c: PeriodComparison) -> dict:
 def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
              as_json: bool = False) -> int:
     service = _service(config, now, err, selected)
-    _print_roots_line(config, selected, err)
     c = service.period_comparison("week", now, top_n=config.top_n)
+    _echo_filters(selected, err, f"Period: {c.current.start} to {c.current.end} "
+                                 f"vs Baseline {c.baseline.start} to {c.baseline.end}")
     print(json.dumps(week_json(c), indent=2) if as_json else format_week(c), file=out)
     return 0
 
@@ -255,7 +256,7 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
                    legacy_skills: bool = False) -> int:
     """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
     svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected, err)
+    _echo_filters(selected, err)
     current, _, _ = resolve_periods(period, svc.today(now))
     rows = svc.top_extensions(current, kinds, top)
     if as_json:
@@ -292,7 +293,7 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
     """Startup items with their estimated tokens per start and Startup context cost. Only data goes
     to stdout; the cut-list and empty-Period notes go to stderr."""
     svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected, err)
+    _echo_filters(selected, err)
     current, _, _ = resolve_periods(period, svc.today(now))
     report = svc.startup(current, kinds)
     rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
@@ -464,7 +465,7 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
         svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
     if action in ("list", "show", "suggestions", "search") and not args.json \
             and not (action == "list" and args.dismissed):  # Dismissed keys are not per root
-        _print_roots_line(config, selected, err)
+        _echo_filters(selected, err)
     if action == "list" and args.dismissed:
         rows = svc.dismissed_key_rows()
         if args.json:
@@ -960,8 +961,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return group, group.add_subparsers(dest=dest)
     json_help = "print JSON on stdout instead of text"
     for name, text, examples in (
-            ("today", "print today's spend", ("claude-cost today", "claude-cost today --json")),
-            ("week", "print this calendar week's spend compared with the previous week",
+            ("today", "print today's spend (stderr echoes `Period:` and `Data roots:`)",
+             ("claude-cost today", "claude-cost today --json 2>/dev/null")),
+            ("week", "print this calendar week's spend compared with the previous week (stderr echoes `Period:` and `Data roots:`)",
              ("claude-cost week", "claude-cost week --json --root work"))):
         p = add_cmd(sub, name, text, *examples)
         add_root(p)
@@ -971,7 +973,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     add_root(p_drains)
     p_drains.add_argument("--json", action="store_true", help=json_help)
-    p_compact = add_cmd(sub, "compact", "show the learned Compact threshold per model",
+    p_compact = add_cmd(sub, "compact", "show the learned Compact threshold per model (stderr echoes `Period: all time` and `Data roots:`)",
                         "claude-cost compact", "claude-cost compact --json")
     p_compact.add_argument("--json", action="store_true", help=json_help)
     add_root(p_compact)

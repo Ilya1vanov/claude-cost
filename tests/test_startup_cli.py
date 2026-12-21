@@ -62,7 +62,7 @@ def test_kind_narrows_and_a_cut_list_says_so_on_stderr(root, configure):
     assert code == 0 and len(out.splitlines()) == 31  # header and 30 rows
     assert "30 of 35" in err and "--top" in err and "--all" in err
     code, out, err = run(["startup", "--all", "--json"], env)
-    assert json.loads(out)["items_total"] == 35 and len(json.loads(out)["items"]) == 35 and err == ""
+    assert json.loads(out)["items_total"] == 35 and len(json.loads(out)["items"]) == 35 and err == "Data roots: claude\n"
     code, out, _ = run(["startup", "--top", "2", "--json"], env)
     assert len(json.loads(out)["items"]) == 2 and json.loads(out)["items_total"] == 35
 

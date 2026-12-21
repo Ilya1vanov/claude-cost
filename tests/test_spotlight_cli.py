@@ -35,8 +35,8 @@ def run(argv, env):
 
 
 def errors(err):
-    """stderr without the first-run retention warning."""
-    return [l for l in err.splitlines() if not l.startswith("warning:")]
+    """stderr without the first-run retention warning and the echoed `Data roots:` line."""
+    return [l for l in err.splitlines() if not l.startswith(("warning:", "Data roots:"))]
 
 
 def ok(argv, env):
