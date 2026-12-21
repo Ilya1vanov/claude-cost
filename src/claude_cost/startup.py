@@ -9,6 +9,7 @@ characters times the sums of the spans that carried it. Output is never charged.
 from __future__ import annotations
 
 import bisect
+import json
 import sqlite3
 import statistics
 from dataclasses import dataclass, field
@@ -37,24 +38,25 @@ ORDER BY r.session_id, COALESCE(s.agent_id, ''), r.ts_epoch"""
 # tokens its context. One that called the advisor reports the sum of two executor passes (#127),
 # not its real context: it is flagged and left out of Unaccounted tokens. So is a Stream whose first
 # own Request carries copied history: a Fork or resumed session (its transcript holds copied
-# records) or a fork Subagent.
+# records) or a fork Subagent. Those Streams are listed once: looked up per Request it takes seconds.
 _FIRST_SQL = f"""
-SELECT stem, agent, model, ts_epoch, context, advisor OR inherited AS skipped FROM (
-  SELECT r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.model, r.ts_epoch,
+WITH inherited AS MATERIALIZED (
+  SELECT f.file_stem AS stem, '' AS agent FROM ingest_files f JOIN request_copies c ON c.path = f.path
+  WHERE (c.is_copy = 1 OR c.session_id <> f.file_stem) AND f.path NOT IN (SELECT path FROM subagent_files)
+  UNION
+  SELECT f.file_stem, sf.agent_id FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path
+  WHERE sf.is_fork = 1)
+SELECT stem, agent, model, ts_epoch, context,
+       (stem, agent) IN (SELECT stem, agent FROM inherited)
+       OR EXISTS (SELECT 1 FROM requests a WHERE a.is_advisor = 1
+                  AND a.message_id >= q.message_id || '#advisor-'
+                  AND a.message_id < q.message_id || '#advisor.') AS skipped
+FROM (
+  SELECT r.message_id, r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.model, r.ts_epoch,
          {CONTEXT_SQL} AS context,
-         EXISTS (SELECT 1 FROM requests a WHERE a.is_advisor = 1
-                 AND a.message_id >= r.message_id || '#advisor-'
-                 AND a.message_id < r.message_id || '#advisor.') AS advisor,
-         CASE WHEN COALESCE(s.agent_id, '') = ''
-              THEN EXISTS (SELECT 1 FROM request_copies c JOIN ingest_files f ON f.path = c.path
-                           WHERE f.file_stem = r.session_id AND c.path NOT IN (SELECT path FROM subagent_files)
-                             AND (c.is_copy = 1 OR c.session_id <> f.file_stem))
-              ELSE EXISTS (SELECT 1 FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path
-                           WHERE f.file_stem = r.session_id AND sf.agent_id = s.agent_id AND sf.is_fork = 1)
-         END AS inherited,
          ROW_NUMBER() OVER (PARTITION BY r.session_id, COALESCE(s.agent_id, '') ORDER BY r.ts_epoch) AS n
   FROM requests r LEFT JOIN request_surface s ON s.message_id = r.message_id
-  WHERE {NOT_ADVISOR_SQL}) WHERE n = 1"""
+  WHERE {NOT_ADVISOR_SQL}) q WHERE n = 1"""
 
 
 @dataclass(frozen=True)
@@ -151,24 +153,26 @@ def _live_parts(rows) -> tuple[list[dict], int]:
     while it is loaded), and the length of its first prompt. A tool defined in full is never also
     counted as a deferred name; the first prompt is no Startup item."""
     removed: dict[tuple[str, str], list[float]] = {}
-    defined = {(r["kind"], r["name"], base_part(r["part"]).partition(":")[2])
-               for r in rows if r["part"].startswith("definition")}
-    prompt = 0
+    defined, loaded, prompt = set(), [], 0
     for r in rows:
+        item, part = (r["kind"], r["name"]), base_part(r["part"])
         if r["kind"] == "prompt":
             prompt = r["chars"]
-        elif base_part(r["part"]) == "removed":
-            removed.setdefault((r["kind"], r["name"]), []).append(r["ts_epoch"])
+        elif part == "removed":
+            removed.setdefault(item, []).append(r["ts_epoch"])
+        else:
+            loaded.append((r, item, part))
+            if part.startswith("definition"):
+                defined.add((item, _sub(part)))
     parts = []
-    for r in rows:
-        part = base_part(r["part"])
-        if r["kind"] == "prompt" or part == "removed":
+    for r, item, part in loaded:
+        if part.startswith("deferred") and (item, _sub(part)) in defined:
             continue
-        if part.startswith("deferred") and (r["kind"], r["name"], part.partition(":")[2]) in defined:
-            continue
-        # it stops counting at the first removal after it was loaded; a return is a part of its own
-        end = min((t for t in removed.get((r["kind"], r["name"]), ()) if t > r["ts_epoch"]), default=float("inf"))
-        parts.append({**dict(r), "part": part, "end": end})
+        ts, end = r["ts_epoch"], float("inf")
+        if item in removed:  # it stops counting at the first removal after it was loaded; a return is a part of its own
+            end = min((t for t in removed[item] if t > ts), default=end)
+        parts.append({"kind": item[0], "name": item[1], "part": part, "zone": r["zone"], "ts_epoch": ts,
+                      "chars": r["chars"], "end": end})
     return parts, prompt
 
 
@@ -237,23 +241,25 @@ class _Spans:
         return part["chars"] * (self.before[part["zone"]][j1] - self.before[part["zone"]][j0])
 
 
-def _stream_items(conn: sqlite3.Connection) -> dict[tuple[str, str], list]:
-    """The stored Startup item parts of each Stream, by (stem, agent id)."""
+def _stream_items(conn: sqlite3.Connection, streams) -> dict[tuple[str, str], list]:
+    """The stored Startup item parts of the given Streams' Sessions, by (stem, agent id)."""
     items: dict[tuple[str, str], list] = {}
-    for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items"):
+    for row in conn.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars FROM startup_items "
+                            "WHERE stem IN (SELECT value FROM json_each(?))",
+                            (json.dumps(sorted({stem for stem, _ in streams})),)):
         items.setdefault((row["stem"], row["agent_id"]), []).append(row)
     return items
 
 
 def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report:
     """The Startup items of the Streams that made a Request in [lo, hi), costliest first."""
-    items = _stream_items(conn)
     links = usage_ledger.session_links(conn)
     first = {(r["stem"], r["agent"]): r for r in conn.execute(_FIRST_SQL)}
     aggs: dict[tuple[str, str], _Agg] = {}
     requests: dict[tuple[str, str], list] = {}
     for r in conn.execute(_REQUESTS_SQL, (lo, hi)):
         requests.setdefault((r["stem"], r["agent"]), []).append(r)
+    items = _stream_items(conn, requests)
     unaccounted = []
     starts: tuple[list[int], list[int]] = ([], [])  # per Stream: all its items' tokens, main then Subagent
     for key, reqs in requests.items():
@@ -323,7 +329,8 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
 
 
 _COSTS = ("cost_input", "cost_cache_write_5m", "cost_cache_write_1h", "cost_cache_read")
-_ALL_REQUESTS_SQL = _REQUESTS_SQL.replace("r.ts_epoch >= ? AND r.ts_epoch < ? AND", "")
+_SLICE_REQUESTS_SQL = _REQUESTS_SQL.replace("r.ts_epoch >= ? AND r.ts_epoch < ? AND",
+                                           "r.message_id IN (SELECT value FROM json_each(?)) AND")
 
 
 @dataclass(frozen=True)
@@ -337,15 +344,14 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
     """Each item's cost over the Requests in `slice_` (message id -> the Request's cost per Cost
     component column, as filters left it). A price is the narrowed cost over the Request's own
     tokens, so a filter on a Cost component or Cache event narrows an item's cost the same way."""
-    rows = _stream_items(conn)
     requests: dict[tuple[str, str], list] = {}
-    for r in conn.execute(_ALL_REQUESTS_SQL):
-        if r["message_id"] in slice_:
-            requests.setdefault((r["stem"], r["agent"]), []).append(r)
+    for r in conn.execute(_SLICE_REQUESTS_SQL, (json.dumps(list(slice_)),)):
+        requests.setdefault((r["stem"], r["agent"]), []).append(r)
+    items = _stream_items(conn, requests)
     priced_items: dict[tuple[str, str], list] = {}
     charged: dict[str, float] = {}
     for key, reqs in requests.items():
-        parts, _ = _live_parts(rows[key])
+        parts, _ = _live_parts(items[key])
         spans = _Spans(parts, reqs, lambda r: {**dict(r), **{c: slice_[r["message_id"]].get(c, 0.0) for c in _COSTS}})
         charged.update((r["message_id"], c) for r, c in zip(reqs, spans.charged))
         carried: dict[tuple[str, str], list] = {}  # item -> [cost, spans of its parts]
@@ -395,11 +401,11 @@ def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surchar
     [lo, hi). Priced exactly as `report` does. `surcharge(message_id, tokens, cost)` gives the extra
     dollars a Request would also save without them; it counts once per Request and is split across
     the items it carried by token share."""
-    items = _stream_items(conn)
     links = usage_ledger.session_links(conn)
     requests: dict[tuple[str, str], list] = {}
     for r in conn.execute(_CHARGE_SQL, (lo, hi)):
         requests.setdefault((r["stem"], r["agent"]), []).append(r)
+    items = _stream_items(conn, requests)
     by_request: dict[str, RequestCharge] = {}
     by_item: dict[tuple[str, str, str], ItemCharge] = {}
     for key, reqs in requests.items():

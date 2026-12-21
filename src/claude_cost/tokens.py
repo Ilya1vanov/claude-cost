@@ -2,6 +2,7 @@
 The only place that knows the rates and the tokenizer cutover. Every figure built on it is an
 Estimated figure."""
 import re
+from functools import lru_cache
 from typing import Literal
 
 Kind = Literal["startup", "result"]
@@ -19,6 +20,7 @@ def _version(model: str) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2) or 0)) if m else None
 
 
+@lru_cache(maxsize=256)  # asked once per item, for a handful of models
 def is_older(model: str) -> bool:
     v = _version(model)
     return v is not None and v < NEWER_FROM
