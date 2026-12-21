@@ -148,3 +148,12 @@ def test_items_the_filters_leave_no_cost_have_no_row(root, service_for):
     res, rows = _rows(service_for(root), component=["output"])
     assert set(rows) == {"(not startup context)"}
     assert rows["(not startup context)"].cost == pytest.approx(res.total_cost)
+
+
+def test_the_split_does_not_need_the_stored_parts(root, service_for):
+    _seed(root)
+    svc = service_for(root)
+    spec = ExploreSpec("startup_item", {"component": ("cache read",)})
+    before = [(r.value, r.cost, r.requests) for r in svc.explore(spec).rows]
+    svc._conn.execute("DELETE FROM startup_items")  # what load time used to price
+    assert [(r.value, r.cost, r.requests) for r in svc.explore(spec).rows] == before

@@ -1,13 +1,17 @@
-"""Startup ledger (#201, ADR-0015, ADR-0016): the one place that prices Startup items.
+"""Startup ledger (#201, ADR-0015, ADR-0016, ADR-0019): the one place that prices Startup items.
 
-It works per Stream and never builds a row per Request and item. For each Request of the Period it
-splits the Request's own tokens between the Stream's items at the front of the prompt (tools, system
-prompt) and the rest (reminders): the cache read covers the front first, what is written follows
-the read, the remainder was sent uncached. Each zone's cost per character is added up over the
-Stream's Requests in spans, one span per moment the item set changes; an item's cost is then its
-characters times the sums of the spans that carried it. Output is never charged.
+It works per Stream and never builds a row per Request and item. For each Request it splits the
+Request's own tokens between the Stream's items at the front of the prompt (tools, system prompt)
+and the rest (reminders): the cache read covers the front first, what is written follows the read,
+the remainder was sent uncached. Output is never charged.
 
-Ingest also stores the same pricing by segment (ADR-0019, `refresh`); `charge_items` reads it."""
+Ingest prices that once, for the Streams it changed (`refresh`), and stores it by segment: the
+items of one Stream and zone loaded and removed at the same moments share a segment, and each
+Request keeps its characters per zone and a running sum of the Stream's cost per character. The
+reads (`report`, `charge_items`) take a segment's cost per character over a Period from those sums.
+`price_slice` (Explore) prices a slice of Requests whose costs a filter narrowed, so it cannot use
+the stored rates: it takes each Request's stored characters per zone and prices them again, then
+sums a segment's rate over the slice's Requests. Only `refresh` reads the stored item parts."""
 from __future__ import annotations
 
 import bisect
@@ -24,17 +28,6 @@ from .tokens import chars_per_token, estimate_tokens
 KINDS = ("system", "tool", "mcp", "skill", "agent", "instructions", "reminders")
 DEFAULT_TOP = 30  # rows `claude-cost startup` shows unless told otherwise
 ZONES = ("front", "rest")
-
-_REQUESTS_SQL = f"""
-SELECT r.message_id, r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.ts_epoch, r.model,
-       r.input_tokens, r.cache_read_tokens, r.cache_write_5m_tokens, r.cache_write_1h_tokens,
-       r.cost_input, r.cost_cache_write_5m, r.cost_cache_write_1h, r.cost_cache_read,
-       {CONTEXT_SQL} AS context
-FROM requests r LEFT JOIN request_surface s ON s.message_id = r.message_id
-WHERE r.ts_epoch >= ? AND r.ts_epoch < ? AND {NOT_ADVISOR_SQL}
-  AND EXISTS (SELECT 1 FROM startup_items i WHERE i.stem = r.session_id
-              AND i.agent_id = COALESCE(s.agent_id, ''))
-ORDER BY r.session_id, COALESCE(s.agent_id, ''), r.ts_epoch"""
 
 # each given Stream's first Request, whatever the Period: tokens per start use its model, and Unaccounted
 # tokens its context. One that called the advisor reports the sum of two executor passes (#127),
@@ -175,31 +168,16 @@ def _sub(part: str) -> str | None:
     return part.partition(":")[2] or None
 
 
-def _prefix(values) -> list[float]:
-    """Running sums of `values`, starting at 0: entry j is the total of the values before j."""
-    out = [0.0]
-    for v in values:
-        out.append(out[-1] + v)
-    return out
-
-
 class _Spans:
     """One Stream's Requests priced span by span: a span lasts from one moment the item set changes
-    to the next. `before[z][j]` is the cost per character of zone z over the spans before j,
-    `last[j]` the time of the span's last Request (0 when it had none), `count[j]` its Requests
-    and `charged[i]` what Request i paid for the items, all together. `k[i]` is the span of
-    Request i (None before the first) and `costs[i]` its (front, rest) cost. `priced(request)` is
-    the mapping whose token and cost columns price a Request (the Request itself by default)."""
+    to the next. `cum[z][j]` is the characters of zone z loaded in span j. `k[i]` is the span of
+    Request i (None before the first) and `costs[i]` its (front, rest) cost."""
 
-    def __init__(self, parts, reqs, priced=lambda r: r):
+    def __init__(self, parts, reqs):
         self.marks = marks = sorted({p["ts_epoch"] for p in parts}
                                     | {p["end"] for p in parts if p["end"] != float("inf")})
         self.index = {m: j for j, m in enumerate(marks)}
         self.cum = {z: self.live(parts, z) for z in ZONES}
-        rate = {z: [0.0] * len(marks) for z in ZONES}
-        self.last = [0.0] * len(marks)
-        self.count = [0] * len(marks)
-        self.charged = [0.0] * len(reqs)
         self.k: list[int | None] = [None] * len(reqs)
         self.costs: list[tuple[float, float] | None] = [None] * len(reqs)
         for i, r in enumerate(reqs):
@@ -207,18 +185,7 @@ class _Spans:
             if k is None:
                 continue
             cpt = chars_per_token(r["model"], "startup")
-            front, rest = self.cum["front"][k], self.cum["rest"][k]
-            cost = self.costs[i] = _split(priced(r), front / cpt, rest / cpt)
-            for z, c, chars in zip(ZONES, cost, (front, rest)):
-                if chars:
-                    rate[z][k] += c / chars
-            self.charged[i] = sum(cost)
-            self.last[k] = r["ts_epoch"]
-            self.count[k] += 1
-        self.upto = [0]  # upto[j]: Requests in the spans before j
-        for n in self.count:
-            self.upto.append(self.upto[-1] + n)
-        self.before = {z: _prefix(rate[z]) for z in ZONES}
+            self.costs[i] = _split(r, self.cum["front"][k] / cpt, self.cum["rest"][k] / cpt)
 
     def live(self, parts, zone: str) -> list[int]:
         """Characters of `parts` in `zone` that are loaded in each span: each part adds its
@@ -239,14 +206,6 @@ class _Spans:
         """The span a Request at `ts` falls in; None before the first one."""
         k = bisect.bisect_right(self.marks, ts)
         return k - 1 if k else None
-
-    def span(self, part) -> tuple[int, int]:
-        """The spans [j0, j1) a part was loaded in."""
-        j0 = self.index[part["ts_epoch"]]
-        return j0, self.index[part["end"]] if part["end"] != float("inf") else len(self.marks)
-
-    def cost(self, part, j0: int, j1: int) -> float:
-        return part["chars"] * (self.before[part["zone"]][j1] - self.before[part["zone"]][j0])
 
 
 def _stream_items(conn: sqlite3.Connection, streams) -> dict[tuple[str, str], list]:
@@ -336,8 +295,19 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
 
 
 _COSTS = ("cost_input", "cost_cache_write_5m", "cost_cache_write_1h", "cost_cache_read")
-_SLICE_REQUESTS_SQL = _REQUESTS_SQL.replace("r.ts_epoch >= ? AND r.ts_epoch < ? AND",
-                                           "r.message_id IN (SELECT value FROM json_each(?)) AND")
+_SLICE_REQUESTS_SQL = f"""
+SELECT rr.stem, rr.agent_id, r.message_id, r.ts_epoch, rr.chars_front, rr.chars_rest, rr.chars_per_token,
+       r.input_tokens, r.cache_read_tokens, r.cache_write_5m_tokens, r.cache_write_1h_tokens,
+       {CONTEXT_SQL} AS context
+FROM json_each(?) j JOIN requests r ON r.message_id = j.value
+JOIN startup_request_rates rr ON rr.message_id = r.message_id
+WHERE {NOT_ADVISOR_SQL}
+ORDER BY rr.stem, rr.agent_id, r.ts_epoch"""
+_SLICE_SEGMENTS_SQL = """
+SELECT g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, ids.kind, ids.name, si.chars
+FROM startup_segments g JOIN startup_segment_items si ON si.segment = g.id
+JOIN startup_item_ids ids ON ids.id = si.item
+WHERE g.stem IN (SELECT value FROM json_each(?))"""
 
 
 @dataclass(frozen=True)
@@ -352,30 +322,52 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
     component column, as filters left it). A price is the narrowed cost over the Request's own
     tokens, so a filter on a Cost component or Cache event narrows an item's cost the same way."""
     requests: dict[tuple[str, str], list] = {}
-    for r in conn.execute(_SLICE_REQUESTS_SQL, (json.dumps(list(slice_)),)):
-        requests.setdefault((r["stem"], r["agent"]), []).append(r)
-    items = _stream_items(conn, requests)
+    cur = conn.cursor()
+    cur.row_factory = None  # a named row costs more to build and to read than the tuple
+    for stem, agent, *r in cur.execute(_SLICE_REQUESTS_SQL, (json.dumps(list(slice_)),)):
+        requests.setdefault((stem, agent), []).append(r)
+    segments: dict[tuple[str, str], dict[tuple, list]] = {}  # Stream -> (zone, from, until) -> its parts
+    for stem, agent, zone, start, end, kind, name, chars in conn.execute(
+            _SLICE_SEGMENTS_SQL, (json.dumps(sorted({stem for stem, _ in requests})),)):
+        if (stem, agent) in requests:
+            segments.setdefault((stem, agent), {}).setdefault((zone, start, end), []).append((kind, name, chars))
     priced_items: dict[tuple[str, str], list] = {}
     charged: dict[str, float] = {}
     for key, reqs in requests.items():
-        parts, _ = _live_parts(items[key])
-        spans = _Spans(parts, reqs, lambda r: {**dict(r), **{c: slice_[r["message_id"]].get(c, 0.0) for c in _COSTS}})
-        charged.update((r["message_id"], c) for r, c in zip(reqs, spans.charged))
-        carried: dict[tuple[str, str], list] = {}  # item -> [cost, spans of its parts]
-        for p in parts:
-            j0, j1 = spans.span(p)
-            if spans.upto[j1] == spans.upto[j0]:
-                continue  # no Request of the slice carried this part
-            acc = carried.setdefault((p["kind"], p["name"]), [0.0, []])
-            acc[0] += spans.cost(p, j0, j1)
-            acc[1].append((j0, j1))
+        times = [r[1] for r in reqs]
+        prefix = {z: [0.0] for z in ZONES}  # prefix[z][i]: the zone's rates of the first i Requests, summed
+        for mid, _, front, rest, cpt, input_, read, write_5m, write_1h, context in reqs:
+            narrowed = {"input_tokens": input_, "cache_read_tokens": read, "cache_write_5m_tokens": write_5m,
+                        "cache_write_1h_tokens": write_1h, "context": context,
+                        **{c: slice_[mid].get(c, 0.0) for c in _COSTS}}
+            cost = _split(narrowed, front / cpt, rest / cpt)
+            charged[mid] = sum(cost)
+            for z, c, chars in zip(ZONES, cost, (front, rest)):
+                prefix[z].append(prefix[z][-1] + (c / chars if chars else 0.0))
+        carried: dict[tuple[str, str], list] = {}  # item -> [cost, ranges of the slice's Requests]
+        for (zone, start, end), parts in segments.get(key, {}).items():
+            i0, i1 = bisect.bisect_left(times, start), bisect.bisect_left(times, end)
+            if i0 == i1:
+                continue  # no Request of the slice carried these parts
+            rate = prefix[zone][i1] - prefix[zone][i0]
+            for kind, name, chars in parts:
+                acc = carried.setdefault((kind, name), [0.0, []])
+                acc[0] += chars * rate
+                acc[1].append((i0, i1))
         for item, (cost, ranges) in carried.items():
-            # Requests that carried any part: the ranges' union, counted span by span
-            n = sum(spans.count[j] for j in {j for j0, j1 in ranges for j in range(j0, j1)})
             total = priced_items.setdefault(item, [0.0, 0])
             total[0] += cost
-            total[1] += n
+            total[1] += _covered(ranges)  # Requests that carried any part, each once
     return SlicePricing({k: (c, n) for k, (c, n) in priced_items.items()}, charged)
+
+
+def _covered(ranges: list[tuple[int, int]]) -> int:
+    """How many positions the half-open `ranges` cover together."""
+    n, end = 0, 0
+    for lo, hi in sorted(ranges):
+        n += max(0, hi - max(lo, end))
+        end = max(end, hi)
+    return n
 
 
 # --- the segment tables (ADR-0019): filled at ingest, read by `charge_items` -----------------------------
