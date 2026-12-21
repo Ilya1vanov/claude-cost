@@ -4,20 +4,27 @@ The Startup ledger and the Unused startup item Drain priced Startup items from t
 
 Ingest now stores that work, for the Streams it changed only, grouped by **segment**: within one Stream, the Startup item text in one zone of the prompt (front or rest) that is loaded and removed at the same moments. Every item in a segment was carried by the same Requests, so pricing happens once per segment rather than once per item. A Stream usually has a handful of segments and hundreds of items. Ingest stores:
 
-- each segment and its items with their characters;
-- each Request's cost per character in each zone;
-- each segment's summed rate per local day;
-- each item's uses per Project and local day.
+- each segment and its items with their characters, and the segment's cost per character over its whole loaded range;
+- each Request's characters per zone, and a running sum of its Stream's cost per character in each zone, in time order.
 
-A Period's figures are then sums over whole days. Two things are worked out per load because they depend on the whole Period: the Prompt tier surcharge, which depends on which items are unused across the Period, and the Project a Stream is charged to, which is the Project of its first Request in the Period. Every figure equals what the per-load computation gave.
+A segment's cost per character over a Period is then the running sum at the Period's end minus the sum at its start. A segment entirely inside the Period uses its stored total, and only segments cut by a Period edge need the two lookups. This is exact for any Period edges, and it does not depend on the timezone. The Startup ledger owns these tables: ingest calls it for the Streams it changed, and its read interfaces (`report`, `charge_items`, `price_slice`) don't change.
+
+Three things are worked out per load, because they depend on the Period or on filters:
+
+- the Prompt tier surcharge, which depends on which items are unused across the Period;
+- the Project a Stream is charged to, which is the Project of its first Request in the Period;
+- Explore's prices, which narrow each Request's cost by its filters and so compute rates from the stored characters per zone.
+
+Every figure equals what the per-load computation gave.
 
 ## Considered Options
 
 - **Keep pricing on every load and only cache results**: the first load of each Period stays slow, and every ingest with a change clears the cache.
 - **One row per Request and item**: simple to sum, but many times larger than the parts it replaces.
 - **Join each item's loaded range to the Requests at load time**: exact, but slower than pricing in Python, because the join still pairs every item with every Request that carried it.
+- **Per-segment sums per local day**: about as fast, but Periods could only start and end on whole local days, and a `timezone` change would have to rebuild the table.
 
 ## Consequences
 
-- A `timezone` change rebuilds the per-day tables at the next ingest.
 - Ingest does the pricing work for changed Streams, so an ingest with changes takes a little longer.
+- The store stays independent of the timezone: changing it rebuilds nothing.
