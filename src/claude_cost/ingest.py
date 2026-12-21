@@ -968,10 +968,15 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         for root, transcripts in found:
             for path, project, stem, sub in transcripts:
                 if sub is not None:  # Subagent metadata may be written after the transcript
+                    is_fork = 1 if sub.get("isFork") is True or sub.get("agentType") == "fork" else 0
+                    was = conn.execute("SELECT agent_id, is_fork FROM subagent_files WHERE path = ?",
+                                       (str(path),)).fetchone()
+                    if was is not None and tuple(was) != (sub["agent_id"], is_fork):
+                        # its Stream's facts (whether it is a fork) change though its transcript did not
+                        startup_streams.update({(stem, was[0]), (stem, sub["agent_id"])})
                     conn.execute(
                         "INSERT OR REPLACE INTO subagent_files VALUES (?,?,?,?,?,?,?)",
-                        (str(path), sub["agent_id"], _str(sub, "agentType"),
-                         1 if sub.get("isFork") is True or sub.get("agentType") == "fork" else 0,
+                        (str(path), sub["agent_id"], _str(sub, "agentType"), is_fork,
                          _str(sub, "toolUseId"), _str(sub, "parentAgentId"),
                          _str(sub, "description")))
                 row = conn.execute("SELECT offset FROM ingest_files WHERE path = ?",

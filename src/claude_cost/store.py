@@ -441,7 +441,9 @@ V14 = """
 -- Startup items pre-aggregated by segment (ADR-0019, #232); the Startup ledger owns and fills them.
 -- startup_item_ids: an integer id per Startup item, so grouping at load time is on integers.
 -- startup_streams: the Streams that have segments; multi_root: their Requests sit under more than
--- one Data root, so a root selection cannot use sums stored over the whole Stream.
+-- one Data root, so a root selection cannot use sums stored over the whole Stream. The Stream's
+-- facts, which no Period changes: its first Request (time, model), skipped (Unaccounted tokens leave
+-- it out), unaccounted (what its start leaves unexplained) and its first prompt's length.
 -- startup_segments: the parts of one Stream and zone loaded and removed at the same moments
 -- (loaded_until is infinity while loaded); whole_rate is the cost per character of its Requests.
 -- startup_segment_items: one row per part in a segment; sub names an MCP server's tool part.
@@ -452,6 +454,8 @@ CREATE TABLE IF NOT EXISTS startup_item_ids (
 );
 CREATE TABLE IF NOT EXISTS startup_streams (
   stem TEXT NOT NULL, agent_id TEXT NOT NULL, multi_root INTEGER NOT NULL,
+  first_ts REAL NOT NULL, first_model TEXT NOT NULL, skipped INTEGER NOT NULL, unaccounted INTEGER NOT NULL,
+  prompt_chars INTEGER NOT NULL,
   PRIMARY KEY (stem, agent_id)
 );
 CREATE TABLE IF NOT EXISTS startup_segments (
