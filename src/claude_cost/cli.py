@@ -1001,7 +1001,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                             help="sort order (default: numbers high to low, text A to Z)")
     p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations",
                          "claude-cost extensions show grilling",
-                         "claude-cost extensions show grilling --by model --json")
+                         "claude-cost extensions show grilling --by model --json",
+                         "claude-cost extensions show grilling --by session")
     add_show_args(p_ext_show, "an Extension: its name, or kind/name (skill, agent, mcp) when the name alone "
                               "matches more than one kind")
     p_ext_show.add_argument("--by", choices=nouns.ExtensionsReport.by, metavar="DIM",
@@ -1089,9 +1090,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                help="sort order (default: numbers high to low, text A to Z)")
     p_drains_show = add_cmd(
         p_drains_sub, "show", "one Drain or Opportunity: its figures, formula, detail and rows",
-        "claude-cost drains show cold-resume", "claude-cost drains show cold-resume --json",
-        "claude-cost drains show cold-resume --period month")
+        "claude-cost drains show cold-resume",
+        "claude-cost drains show cold-resume --since 2026-10-01 --until 2026-10-31",
+        "claude-cost drains show cold-resume --by project --json")
     add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)")
+    p_drains_show.add_argument("--by", choices=nouns.DrainsReport.by, metavar="DIM",
+                               help="split the finding's attributed spend: one row per value of a dimension, with "
+                                    "cost, requests and share: " + ", ".join(nouns.DrainsReport.by))
     prices_text = "the price table in effect ($ per million tokens), the web search fee and unpriced models"
     p_prices = add_cmd(sub, "prices", prices_text + ". Bare `prices` is deprecated: use `prices list`",
                        "claude-cost prices list", "claude-cost prices show claude-opus-5-5")
@@ -1265,7 +1270,7 @@ def _run_drains(args, config, now_fn, err, out, selected) -> int:
                   today=lambda svc: svc.today(now_fn()), preset=getattr(args, "period", None),
                   as_json=args.json, selected=selected, out=out, err=err, reporting=lambda: _reporting(err))
     if args.drains_action == "show":
-        return nouns.run_show(nouns.DrainsReport(), args.item, **common)
+        return nouns.run_show(nouns.DrainsReport(), args.item, since=args.since, until=args.until, by=args.by, **common)
     return nouns.run_list(nouns.DrainsReport(), kinds=None, sort=args.sort, order=args.order, top=args.top,
                           since=args.since, until=args.until, **common)
 

@@ -637,11 +637,23 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
 # `--by` values of `show` and the dimension each splits by
 ITEM_BREAKDOWNS = {"root": "data_root", "project": "project", "date": "date", "model": "model",
                    "subagent": "subagent_type", "branch": "git_branch", "surface": "surface",
-                   "component": "component"}
+                   "component": "component", "session": "session"}
+
+
+def _split(conn, local_day, filters: dict, by: str, labels: dict[str, str], findings=None
+           ) -> tuple[ExploreRow, ...]:
+    """The rows of a `show --by` split over the requests `filters` keep. `session` takes its rows
+    from the Sessions listing (value: the Session id), costliest first."""
+    if by != "session":
+        return run(conn, local_day, ExploreSpec(ITEM_BREAKDOWNS[by], filters), findings).rows
+    listed = sessions(conn, local_day, datetime.fromtimestamp, labels, ExploreSpec(filters=filters, sort="-cost"),
+                      findings)
+    return tuple(ExploreRow(r.session_id, r.cost, r.requests, r.share) for r in listed.rows)
 
 
 def item_breakdown(conn, local_day, period, roots, item: tuple[str, str], by: str,
-                   progress: Callable[[str, float | None], None] = quiet, startup_item: bool = False
+                   progress: Callable[[str, float | None], None] = quiet, startup_item: bool = False,
+                   labels: dict[str, str] | None = None
                    ) -> tuple[ExploreRow, ...]:
     """One item's cost and requests per value of `by` (a key of `ITEM_BREAKDOWNS`) over the Period's
     local days, the rows the Explore page shows for the same filters. `item` is `(kind, name)`;
@@ -657,7 +669,20 @@ def item_breakdown(conn, local_day, period, roots, item: tuple[str, str], by: st
         return _startup_item_breakdown(conn, local_day, dim, days, f"{kind}:{name}", progress)
     if kind not in EXTENSION_KINDS:
         raise ValueError(f"cannot break down a {kind!r} item")
-    return run(conn, local_day, ExploreSpec(dim, {"extension": (f"{kind}:{name}",), **days})).rows
+    filters = {"extension": (f"{kind}:{name}",), **days}
+    return _split(conn, local_day, filters, by, labels or {})
+
+
+def finding_breakdown(conn, local_day, finding, roots, by: str,
+                      progress: Callable[[str, float | None], None] = quiet, labels: dict[str, str] | None = None
+                      ) -> tuple[ExploreRow, ...]:
+    """The spend a Drain or Opportunity covers, per value of `by`: Explore's Drain (or Opportunity)
+    filter over the requests `finding` (already found for the Period) covers."""
+    progress("Splitting by " + by, None)
+    filters = {finding.kind: (finding.title,)}
+    if roots is not None:
+        filters["data_root"] = tuple(str(r) for r in roots)
+    return _split(conn, local_day, filters, by, labels or {}, lambda: [finding])
 
 
 def _startup_item_breakdown(conn, local_day, dim, filters, value, progress) -> tuple[ExploreRow, ...]:

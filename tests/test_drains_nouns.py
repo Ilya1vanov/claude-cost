@@ -119,3 +119,41 @@ def test_list_and_show_keep_the_per_detector_progress_line(env, argv):
     assert cli.main(argv, env=env, now=NOW, out=out, err=err, clock=Ticking()) == 0
     assert err.getvalue().count("claude-cost: finding Drains and Opportunities\n") == 1
     assert "finding Drains" not in out.getvalue()
+
+
+# --- show --by, --since / --until (#229) ---
+
+def test_show_by_project_splits_the_findings_attributed_spend(env):
+    code, out, _ = run(["drains", "show", "cold-resume", "--by", "project", "--json"], env)
+    rows = json.loads(out)
+    assert code == 0 and [r["project"] for r in rows] == ["p"]
+    assert rows[0]["cost"] == pytest.approx(1.20) and rows[0]["requests"] == 1 and rows[0]["share"] == 1.0
+    _, table, _ = run(["drains", "show", "cold-resume", "--by", "project"], env)
+    assert table.splitlines()[0].split() == ["project", "cost", "requests", "share"]
+
+
+def test_show_by_session_lists_the_sessions_behind_the_finding(env):
+    _, out, _ = run(["drains", "show", "cold-resume", "--by", "session", "--json"], env)
+    assert [r["session"] for r in json.loads(out)] == ["s1"]
+
+
+def test_show_by_keeps_the_resolver_error_and_rejects_an_unknown_dimension(env, capsys):
+    assert run(["drains", "show", "nope", "--by", "project"], env)[0] == 1
+    with pytest.raises(SystemExit) as e:
+        run(["drains", "show", "cold-resume", "--by", "weather"], env)
+    assert e.value.code == 2 and "session" in capsys.readouterr().err
+
+
+def test_show_takes_since_and_until(env):
+    code, out, err = run(["drains", "show", "cold-resume", "--since", "2026-10-01", "--until", "2026-10-29",
+                          "--json"], env)
+    assert code == 0 and json.loads(out)["attributed"] == 0
+    assert "Period: 2026-10-01 to 2026-10-29 (custom)" in err.splitlines()
+    code, out, _ = run(["drains", "show", "cold-resume", "--until", "2026-10-30", "--json"], env)
+    assert code == 0 and json.loads(out)["attributed"] == pytest.approx(1.20)
+
+
+@pytest.mark.parametrize("verb", [["list"], ["show", "cold-resume"]])
+def test_until_after_today_exits_2(env, verb):
+    code, out, err = run(["drains", *verb, "--until", "2026-10-31"], env)
+    assert code == 2 and out == "" and "--until 2026-10-31 is after today (2026-10-30)" in err
