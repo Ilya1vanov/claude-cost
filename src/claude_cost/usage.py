@@ -66,7 +66,7 @@ def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
         if r["kind"] == "skill":  # the Skill tool is a built-in tool, called once per skill
             usage.add("tool", "Skill", session(r["stem"]), r["n"], r["project"])
     # a typed command has no project of its own: it is the project of its transcript's Requests
-    # (grouped once: a MIN per command walks the project index until it meets the Session)
+    # (grouped once: a MIN per command would scan every Request for each command)
     for r in conn.execute("SELECT c.name, c.stem, COUNT(*) AS n, p.project FROM skill_commands c "
                           "LEFT JOIN (SELECT session_id, MIN(project) AS project FROM requests "
                           "GROUP BY session_id) p ON p.session_id = c.stem WHERE c.confirmed = 1 "
