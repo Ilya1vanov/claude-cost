@@ -189,10 +189,10 @@ def test_cli_lock_unlock_and_state_in_list_and_show(cenv):
     assert row["locked"] is True
     data = json.loads(run(["show", "PROJ-1", "--json"], cenv)[1])
     assert data["locked"] is True and [s["id"] for s in data["suggested"]] == ["p"]
-    assert "locked" in run(["list"], cenv)[1] and "locked" in run(["show", "PROJ-1"], cenv)[1]
+    assert "locked" in run(["list"], cenv)[1].splitlines()[1] and "locked" in run(["show", "PROJ-1"], cenv)[1]
     assert run(["unlock", "PROJ-1"], cenv)[0] == 0
     assert json.loads(run(["list", "--json"], cenv)[1])[0]["locked"] is False
-    assert "locked" not in run(["list"], cenv)[1]
+    assert "locked" not in run(["list"], cenv)[1].splitlines()[1]
     code, out, err = run(["lock", "Nope"], cenv)
     assert code != 0 and "Nope" in err
 
