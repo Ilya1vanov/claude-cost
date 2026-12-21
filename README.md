@@ -92,7 +92,7 @@ claude-cost spotlight include <spotlight> <spotlight>...   # Included spotlights
 claude-cost spotlight exclude <spotlight> <spotlight>...
 claude-cost spotlight delete <spotlight> [--yes] [--dry-run] [--json]   # the whole Spotlight; to unpick sessions, use `remove`
 # pick every session a search finds
-claude-cost spotlight search PROJ-12 --json | jq -r '.[].id' | xargs claude-cost spotlight add "Sprint 5"
+claude-cost spotlight search PROJ-12 --json | jq -r '.[].id' | xargs -r claude-cost spotlight add "Sprint 5"
 claude-cost spotlight lock|unlock|dismiss-key|restore-key|restore ...   # every changing spotlight command takes `--json` and prints the Spotlight id
 ```
 

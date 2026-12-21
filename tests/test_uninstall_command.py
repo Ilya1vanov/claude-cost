@@ -128,7 +128,7 @@ def test_uninstall_without_terminal_or_flag_changes_nothing_and_names_both_flags
     code, out, err, log, asked = run(["uninstall"], env, running=True, terminal=False)
     assert code == 2 and log == [] and asked == []
     assert err.count("\n") == 1 and err.startswith("claude-cost:")
-    assert "--purge" in err and "--keep-data" in err
+    assert "--purge" in err and "--keep-data" in err and "--dry-run" in err
     assert all(f.exists() for f in files)
 
 

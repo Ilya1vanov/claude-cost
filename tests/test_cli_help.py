@@ -189,6 +189,7 @@ def test_search_and_add_show_the_jq_xargs_pipe(capsys):
     for action in ("search", "add"):
         text = help_of(["spotlight", action], capsys)
         assert "search" in text and "--json" in text and "jq" in text and "xargs" in text and "spotlight add" in text, action
+        assert "xargs -r claude-cost spotlight add" in text, action
 
 
 @pytest.mark.parametrize("argv", [[], ["spotlight"], ["root"]])

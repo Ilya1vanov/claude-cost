@@ -2133,10 +2133,10 @@ class QueryService:
         if defn.kind != "auto":
             raise spotlights.SpotlightError(f"{defn.name!r} is not an Auto-spotlight")
         sid = self.graph.session_of(session_id)
-        if sid not in self._session_infos():
-            raise spotlights.SpotlightError(f"no Session with id {session_id!r}")
-        if sid not in defn.dismissed:  # nothing to undo
-            return
+        if sid not in defn.dismissed:  # a dismissal can always be undone, even once its Session left the store
+            if sid not in self._session_infos():
+                raise spotlights.SpotlightError(f"no Session with id {session_id!r}")
+            return  # nothing to undo
         with self._tx():
             self._conn.execute("DELETE FROM spotlight_dismissed WHERE key = ? AND session_id = ?",
                                (defn.key, sid))

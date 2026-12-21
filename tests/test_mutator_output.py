@@ -187,3 +187,93 @@ def test_cancelled_root_remove_says_so_on_stderr_only(two, flag):
     run(["root", "add", str(b.path), "--name", "side"], env)
     code, out, err = run(["root", "remove", "side", *flag], env, ask=lambda _: "n", is_terminal=lambda: True)
     assert (code, out) == (0, "") and any("Nothing removed" in l for l in err)
+
+
+# Fixes from verifying #237
+
+@pytest.fixture
+def stale(tmp_path, configure):
+    """A session in a second Data root is dismissed from PROJ-1, then that root is removed."""
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    a.write_transcript("p", "aaaa1111", [req("m1", "2026-10-29T01:00:00Z", output=M)],
+                       branch="proj-1", title="Ticket zero")
+    b.write_transcript("p", "bbbb2222", [req("m2", "2026-10-29T02:00:00Z", output=M)],
+                       branch="proj-1", title="Ticket one")
+    env = configure(a)
+    with open(os.path.join(env["CLAUDE_COST_CONFIG_DIR"], "config.toml"), "a") as f:
+        f.write('spotlight_key_pattern = "PROJ-\\\\d+"\n')
+    run(["root", "add", str(b.path), "--name", "side"], env)
+    assert sp(["remove", "auto:PROJ-1", "bbbb2222"], env)[0] == 0
+    assert run(["root", "remove", "side", "--yes"], env)[0] == 0
+    return env
+
+
+def test_restore_undoes_a_dismissal_of_a_session_no_longer_in_the_store(stale):
+    code, out, err = sp(["restore", "auto:PROJ-1", "bbbb2222"], stale)
+    assert (code, out) == (0, "auto:PROJ-1\n") and err and "Restored 1 session" in err[0]
+    assert sp(["restore", "auto:PROJ-1", "bbbb2222"], stale)[0] == 1  # undone, and the Session is gone
+    code, out, err = sp(["restore", "auto:PROJ-1", "nope9999"], stale)
+    assert code == 1 and out == "" and "no Session with id" in err[0]
+
+
+def test_dashboard_restore_undoes_a_stale_dismissal(stale):
+    from claude_cost.query import QueryService
+    from claude_cost.web import create_app
+    from claude_cost import store
+    path = cli.load_config(stale).store_path
+    client = create_app(lambda: QueryService(store.connect(path), "UTC", key_pattern=r"PROJ-\d+"),
+                        lambda: NOW).test_client()
+    assert client.post("/spotlights/auto:PROJ-1/restore", data={"session": "bbbb2222"}).status_code == 302
+    assert client.post("/spotlights/auto:PROJ-1/restore", data={"session": "nope9999"}).status_code == 400
+
+
+def test_restore_of_a_session_that_is_not_dismissed_says_nothing_changed(cenv):
+    code, out, err = sp(["restore", "auto:PROJ-1", "aaaa1111", "aaaa1111"], cenv)
+    assert (code, out) == (0, "auto:PROJ-1\n")
+    assert "Restored" not in err[0] and "1" not in err[0].split("(")[0].replace("PROJ-1", "")
+    sp(["remove", "auto:PROJ-1", "aaaa1111"], cenv)
+    code, out, err = sp(["restore", "auto:PROJ-1", "aaaa1111", "aaaa1111"], cenv)
+    assert out == "auto:PROJ-1\n" and err[0].startswith("Restored 1 session(s)")
+
+
+@pytest.mark.parametrize("argv", [["dismiss-key", "proj-1"], ["restore-key", "proj-1"]])
+def test_key_sentences_use_the_stored_key(cenv, argv):
+    sp(["dismiss-key", "PROJ-1"], cenv) if argv[0] == "restore-key" else None
+    code, out, err = sp(argv, cenv)
+    assert code == 0 and "key PROJ-1:" in err[0]
+
+
+def test_spotlight_changed_survives_a_vanished_spotlight():
+    class Svc:
+        def identify_spotlight(self, ref):
+            return None
+    out, err = io.StringIO(), io.StringIO()
+    args = type("A", (), {"json": False})()
+    cli._spotlight_changed(Svc(), None, "auto:PROJ-1", args, out, err, "Changed {name} ({id})")
+    assert out.getvalue() == "auto:PROJ-1\n" and "auto:PROJ-1" in err.getvalue()
+
+
+def test_root_add_repeat_says_it_is_reading_the_existing_root(two):
+    a, b, env = two
+    run(["root", "add", str(b.path), "--name", "side"], env)
+    code, out, err = run(["root", "add", str(b.path), "--name", "side"], env)
+    assert (code, out) == (0, "side\n")
+    assert any("already configured" in l and "again" in l for l in err) and not any("Added" in l for l in err)
+
+
+def test_root_add_repeat_compares_the_desktop_store_normalised(two, tmp_path):
+    a, b, env = two
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    run(["root", "add", str(b.path), "--name", "side", "--desktop-store", str(ds)], env)
+    code, out, _ = run(["root", "add", str(b.path), "--desktop-store", f"{tmp_path}/other/../ds"], env)
+    assert (code, out) == (0, "side\n")
+
+
+def test_the_delete_prompt_is_not_stdout_and_names_the_spotlight(cenv, capsys, monkeypatch):
+    sid = make(cenv, "Alpha")
+    monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+    code, out, _ = sp(["delete", sid], cenv, is_terminal=lambda: True)
+    captured = capsys.readouterr()
+    assert (code, out) == (0, "") and captured.out == ""
+    assert f"Delete Spotlight Alpha (id {sid})? [y/N] " in captured.err

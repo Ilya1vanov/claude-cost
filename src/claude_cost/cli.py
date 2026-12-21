@@ -451,6 +451,13 @@ def _spotlight_changed(svc, before, ref: str, args, out, err, sentence: str, del
     """Print the changed Spotlight's id (or its JSON object) on stdout and `sentence` on stderr.
     `sentence` may hold `{name}` and `{id}` (the Spotlight's name after the change and its id) and `fields`."""
     defn = before if deleted else svc.identify_spotlight(before.id if before else ref) or before
+    if defn is None:  # the change is committed but the Spotlight can no longer be read back
+        sp_id = ref
+        print(json.dumps({"id": sp_id}) if args.json else sp_id, file=out)
+        print(sentence.format(name=sp_id, id=sp_id, **{"key": sp_id, **fields}), file=err)
+        return
+    if "key" in fields and defn.key:  # echo the stored key, not what was typed
+        fields["key"] = defn.key
     print(json.dumps(_spotlight_object(defn)) if args.json else defn.id, file=out)
     print(sentence.format(name=defn.name, id=defn.id, **fields), file=err)
 
@@ -470,8 +477,14 @@ _SPOTLIGHT_EDITS = {
 }
 
 
+def _ask_on_stderr(prompt: str) -> str:
+    """The default `ask`: the prompt goes to stderr so it never lands in redirected stdout."""
+    print(prompt, end="", file=sys.stderr, flush=True)
+    return input()
+
+
 def cmd_spotlight(args, config: Config, now: datetime, out, err,
-                  selected: Sequence[DataRootInfo] | None = None, ask: Callable[[str], str] = input,
+                  selected: Sequence[DataRootInfo] | None = None, ask: Callable[[str], str] = _ask_on_stderr,
                   is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty(), clock=None) -> int:
     """`spotlight` group: each subcommand calls the QueryService operation the web uses, which
     validates names and Sessions and raises SpotlightError."""
@@ -514,7 +527,7 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
                 print(f"would delete Spotlight {args.name} (id {sp_id})", file=out)
             return 0
         if not args.yes:
-            answer = _confirm(ask, is_terminal, f"Delete Spotlight {args.name} (id {sp_id})? [y/N] ")
+            answer = _confirm(ask, is_terminal, f"Delete Spotlight {before.name} (id {sp_id})? [y/N] ")
             if answer == "no terminal":
                 print(f"claude-cost: no terminal to confirm on, so Spotlight {args.name} was not deleted. "
                       "Add --yes to delete it, or --dry-run to preview.", file=err)
@@ -541,7 +554,13 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
                     op(ref, item)
         else:
             op(ref)
-        _spotlight_changed(svc, before, ref, args, out, err, sentence, key=ref, n=len(items))
+        n = len(items)
+        if action == "restore":  # count the dismissals undone, not the ids given
+            after = svc.identify_spotlight(before.id if before else ref)
+            n = len(set(before.dismissed) - set(after.dismissed)) if before and after else n
+            if n == 0:
+                sentence = "Nothing to restore in Spotlight {name} ({id}): no such dismissed session"
+        _spotlight_changed(svc, before, ref, args, out, err, sentence, key=ref, n=n)
     return 0
 
 
@@ -831,7 +850,8 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
         answer = _confirm(ask, is_terminal, "Also delete your data (Spotlights, settings)? [y/N] ")
         if answer == "no terminal":
             print("claude-cost: no terminal to confirm on, so nothing was removed. "
-                  "Add --purge to also delete your data, or --keep-data to keep it.", file=err)
+                  "Add --purge to also delete your data, or --keep-data to keep it, "
+                  "or --dry-run to preview.", file=err)
             return 2
         if answer == "ended":
             print("Uninstall cancelled. Nothing was changed.", file=err)
@@ -870,16 +890,22 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
     return 0
 
 
+def _absolute(path) -> Path:
+    """A path the way `add_root` normalises a Data root's: `~` expanded, then absolute."""
+    return Path(os.path.abspath(Path(path).expanduser()))
+
+
 def _existing_root(config: Config, args) -> DataRootInfo | None:
     """The configured Data root `root add` names, so repeating the command reads it again.
     A different `--name` or `--desktop-store` is a conflict, not a repeat."""
-    path = Path(os.path.abspath(Path(args.path).expanduser()))
+    path = _absolute(args.path)
     found = next((r for r in config.roots if r.path == path), None)
     if found is None:
         return None
     if args.name is not None and args.name != found.name:
         raise root_ops.RootError(f"{path} is already the Data root {found.name!r}, not {args.name!r}")
-    if args.desktop_store is not None and Path(args.desktop_store).expanduser() != found.desktop_session_store:
+    if args.desktop_store is not None and _absolute(args.desktop_store) != (
+            _absolute(found.desktop_session_store) if found.desktop_session_store else None):
         raise root_ops.RootError(f"{path} is already a Data root ({found.name}) with a different --desktop-store")
     return found
 
@@ -911,11 +937,13 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
     home = config_mod.home(env)
     if args.root_action == "add":
         root = _existing_root(config, args)
+        repeat = root is not None
         if root is None:
             root = root_ops.add_root(config, home, args.path, args.name, args.desktop_store)
         new = load_config(env)  # the config as written, to ingest the new root with its Desktop store
         root = next((r for r in new.roots if r.path == root.path), root)
-        print(f"Added Data root {root.name} ({root.path}); reading it now", file=err)
+        print(f"Data root {root.name} is already configured; reading it again" if repeat
+              else f"Added Data root {root.name} ({root.path}); reading it now", file=err)
         try:
             _ingest(new, now, err, roots=[root.path], clock=clock)
         except (sqlite3.Error, OSError, store.StoreError) as e:  # the root stays configured
@@ -1024,7 +1052,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
          run_editor: Callable[[list[str]], object] = subprocess.run,
          releases: releases_mod.Releases | None = None,
          installer: Installer | None = None, dashboard: Dashboard | None = None,
-         ask: Callable[[str], str] = input, clock: Callable[[], float] | None = None,
+         ask: Callable[[str], str] = _ask_on_stderr, clock: Callable[[], float] | None = None,
          is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty()) -> int:
     """Entry point with injectable env/clock/server so tests never touch real state."""
     env = os.environ if env is None else env
@@ -1293,7 +1321,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                  "claude-cost spotlight search checkout", "claude-cost spotlight search PROJ-1 --json",
                  more="\n\nPick every match for a Spotlight (search --json prints a list of objects with an id):\n"
                       "  claude-cost spotlight search PROJ-1 --json | jq -r '.[].id' \\\n"
-                      "    | xargs claude-cost spotlight add Checkout")
+                      "    | xargs -r claude-cost spotlight add Checkout")
     sp.add_argument("text", help="a key or words to look for")
     add_root(sp)
     sp.add_argument("--json", action="store_true", help=json_help)
@@ -1314,7 +1342,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     pipe_more = {
         "add": "\n\nTo pick the sessions that `spotlight search --json` finds:\n"
                "  claude-cost spotlight search PROJ-1 --json | jq -r '.[].id' \\\n"
-               "    | xargs claude-cost spotlight add Checkout",
+               "    | xargs -r claude-cost spotlight add Checkout",
         "remove": "\n\nTo delete a whole Spotlight, use `spotlight delete`.",
         "restore": "",
     }
