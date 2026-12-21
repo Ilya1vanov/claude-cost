@@ -171,6 +171,7 @@ def test_list_keeps_the_cut_list_empty_period_and_unaccounted_notes_on_stderr(ro
     root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)],
                           extra_lines=[deferred_tools_line(T.format(0), names)])
     env = configure(root)
+    assert run(["ingest"], env)[0] == 0  # reads don't ingest
     code, out, err = run(["startup", "list", "--kind", "tool"], env)
     assert len(out.splitlines()) == 31 and "30 of 35" in err and "unaccounted tokens" in err
     code, out, err = run(["startup", "list", "--all", "--json"], env)

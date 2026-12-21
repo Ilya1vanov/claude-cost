@@ -154,10 +154,9 @@ class Ticking:
 def test_a_slow_ingest_through_the_cli_prints_its_steps_on_stderr_only(root, configure):
     root.write_transcript("p", "s1", [req("m1", "2026-10-29T10:01:00Z")])
     out, err = io.StringIO(), io.StringIO()
-    assert cli.main(["today", "--json"], env=configure(root), now=NOW, out=out, err=err, clock=Ticking()) == 0
+    assert cli.main(["ingest"], env=configure(root), now=NOW, out=out, err=err, clock=Ticking()) == 0
     assert "claude-cost: working out costs\n" in err.getvalue()
     assert "reading transcripts" in err.getvalue() and "costs" not in out.getvalue()
-    json.loads(out.getvalue())
 
 
 def test_a_slow_ingest_through_the_cli_is_erased_on_a_terminal(root, configure):

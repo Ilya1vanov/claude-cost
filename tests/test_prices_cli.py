@@ -7,12 +7,14 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import req
+from helpers import ingested_main, req
+
+LAST_INGEST = "Last ingest: 2026-10-30 12:00"
 
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), "".join(l + "\n" for l in err.getvalue().splitlines() if not l.startswith("warning:"))
 
 
@@ -35,7 +37,7 @@ def test_list_is_a_table_with_the_web_search_and_unpriced_lines_and_echoes_model
     assert any(l.startswith("claude-opus-5-5") and "(config)" in l for l in lines)
     assert any(l.startswith("web search: $") for l in lines)
     assert lines[-1] == "Unpriced models found: claude-mystery-9"
-    assert err.splitlines() == ["Sort: model asc", "Model: all"]
+    assert err.splitlines() == ["Sort: model asc", "Model: all", LAST_INGEST]
 
 
 def test_list_sorts_by_a_column_numbers_high_to_low_and_rejects_an_unknown_key(penv):
@@ -56,7 +58,7 @@ def test_list_json_keeps_the_shape_of_the_bare_command(penv):
 def test_show_prints_every_dated_row_of_one_model(penv):
     code, out, err = run(["prices", "show", "claude-opus-5-5"], penv)
     lines = out.splitlines()
-    assert code == 0 and err.splitlines() == ["Model: claude-opus-5-5"]
+    assert code == 0 and err.splitlines() == ["Model: claude-opus-5-5", LAST_INGEST]
     assert lines[0].split()[0] == "model" and len(lines) >= 2
     assert all(l.startswith("claude-opus-5-5") for l in lines[1:])
     code, out, _ = run(["prices", "show", "claude-opus-5-5", "--json"], penv)
