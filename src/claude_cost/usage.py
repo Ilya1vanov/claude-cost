@@ -66,23 +66,24 @@ def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
         if r["kind"] == "skill":  # the Skill tool is a built-in tool, called once per skill
             usage.add("tool", "Skill", session(r["stem"]), r["n"], r["project"])
     # a typed command has no project of its own: it is the project of its transcript's Requests
-    # (grouped once: a MIN per command would scan every Request for each command)
-    for r in conn.execute("SELECT c.name, c.stem, COUNT(*) AS n, p.project FROM skill_commands c "
-                          "LEFT JOIN (SELECT session_id, MIN(project) AS project FROM requests "
-                          "GROUP BY session_id) p ON p.session_id = c.stem WHERE c.confirmed = 1 "
+    for r in conn.execute("SELECT c.name, c.stem, COUNT(*) AS n, (SELECT MIN(project) FROM requests "
+                          "WHERE session_id = c.stem) AS project FROM skill_commands c WHERE c.confirmed = 1 "
                           "AND c.ts_epoch >= ? AND c.ts_epoch < ? GROUP BY c.name, c.stem", (lo, hi)):
         usage.add("skill", r["name"], session(r["stem"]), r["n"], r["project"])
     for r in conn.execute("SELECT DISTINCT a.skill, r.session_id AS stem, r.project FROM request_attribution a "
                           "JOIN requests r ON r.message_id = a.message_id "
                           "WHERE r.ts_epoch >= ? AND r.ts_epoch < ?", (lo, hi)):
         usage.add("skill", r["skill"], session(r["stem"]), 0, r["project"])
-    started = conn.execute(  # a Subagent starts at its first Request
-        # grouped once: joined per Subagent, it rescans its whole Session's Requests for each one
+    started = conn.execute(  # a Subagent starts at its first Request ever, so only those with a Request in the Period
+        # can start in it; grouped once per such Session, not joined per Subagent (it would rescan the Session)
         "SELECT t.stem, t.agent_type, f.first_ts, f.project FROM ("
         "SELECT r.session_id AS stem, a.agent_id, MIN(r.ts_epoch) AS first_ts, MIN(r.project) AS project "
         "FROM request_surface a JOIN requests r ON r.message_id = a.message_id "
-        "WHERE a.agent_id IS NOT NULL AND r.is_advisor = 0 GROUP BY r.session_id, a.agent_id) f "
-        f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = f.stem AND t.agent_id = f.agent_id")
+        "WHERE a.agent_id IS NOT NULL AND r.is_advisor = 0 AND r.session_id IN ("
+        "SELECT r.session_id FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+        "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? AND a.agent_id IS NOT NULL AND r.is_advisor = 0) "
+        "GROUP BY r.session_id, a.agent_id) f "
+        f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = f.stem AND t.agent_id = f.agent_id", (lo, hi))
     for r in started:
         if lo <= r["first_ts"] < hi:
             usage.add("agent", r["agent_type"], session(r["stem"]), 1, r["project"])
