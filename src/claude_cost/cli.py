@@ -441,6 +441,20 @@ def _print_session_search(found, as_json: bool, out) -> None:
         print(f"{c.session_id}  {_cost(c.cost)}  {c.label}{kind}", file=out)
 
 
+def _spotlight_object(defn, dry_run: bool = False) -> dict:
+    """The fields `spotlight list --json` shares with every changing command."""
+    return {"id": defn.id, "name": defn.name, "key": defn.key, "kind": defn.kind, "locked": defn.locked,
+            **({"dry_run": True} if dry_run else {})}
+
+
+def _spotlight_changed(svc, before, ref: str, args, out, err, sentence: str, deleted: bool = False) -> None:
+    """Print the changed Spotlight's id (or its JSON object) on stdout and `sentence` on stderr.
+    `sentence` may hold `{name}` and `{id}` for the Spotlight's name after the change and its id."""
+    defn = before if deleted else svc.identify_spotlight(before.id if before else ref) or before
+    print(json.dumps(_spotlight_object(defn)) if args.json else defn.id, file=out)
+    print(sentence.replace("{name}", defn.name).replace("{id}", defn.id), file=err)
+
+
 def cmd_spotlight(args, config: Config, now: datetime, out, err,
                   selected: Sequence[DataRootInfo] | None = None, ask: Callable[[str], str] = input,
                   is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty(), clock=None) -> int:
@@ -462,32 +476,32 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
         else:
             for k, i, n in rows:
                 print(f"{i}  {n}  key {k}" if n != k else f"{i}  {n}", file=out)
-    elif action == "dismiss-key":
-        svc.dismiss_key(args.key)
-    elif action == "restore-key":
-        svc.restore_key(args.key)
+    elif action in ("dismiss-key", "restore-key"):
+        before = svc.identify_spotlight(args.key)
+        (svc.dismiss_key if action == "dismiss-key" else svc.restore_key)(args.key)
+        verb = "Dismissed" if action == "dismiss-key" else "Restored"
+        _spotlight_changed(svc, before, args.key, args, out, err, f"{verb} key {args.key}: Spotlight {{name}} ({{id}})")
     elif action == "show":
         try:
             detail = svc.spotlight(args.name)
         except KeyError:
             raise SpotlightError(f"no Spotlight named {args.name!r}") from None
         _print_spotlight_detail(detail, args.json, out)
-    elif action == "rename":
-        svc.rename_spotlight(args.name, args.new_name)
-    elif action == "lock":
-        svc.lock_spotlight(args.name)
-    elif action == "unlock":
-        svc.unlock_spotlight(args.name)
     elif action == "suggestions":
         _print_suggestions(svc.suggestions(), args.json, out)
     elif action == "search":
         _print_session_search(svc.search_sessions(args.text, ""), args.json, out)
     elif action == "create":
-        print(svc.create_spotlight(args.name, args.session, args.include), file=out)
+        sp_id = svc.create_spotlight(args.name, args.session, args.include)
+        _spotlight_changed(svc, None, sp_id, args, out, err, "Created Spotlight {name} (id {id})")
     elif action == "delete":
         sp_id = svc.resolve_spotlight(args.name)  # an unknown Spotlight fails before any flag matters
+        before = svc.identify_spotlight(sp_id)
         if args.dry_run:
-            print(f"would delete Spotlight {args.name} (id {sp_id})", file=out)
+            if args.json:
+                print(json.dumps(_spotlight_object(before, dry_run=True)), file=out)
+            else:
+                print(f"would delete Spotlight {args.name} (id {sp_id})", file=out)
             return 0
         if not args.yes:
             answer = _confirm(ask, is_terminal, f"Delete Spotlight {args.name} (id {sp_id})? [y/N] ")
@@ -496,27 +510,35 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
                       "Add --yes to delete it, or --dry-run to preview.", file=err)
                 return 2
             if answer in ("no", "ended"):
-                print("Cancelled. Nothing was changed.", file=out)
+                print("Cancelled. Nothing was changed.", file=err)
                 return 0
         svc.delete_spotlight(args.name)
-    elif action == "add":
-        svc.add_sessions(args.name, args.session, create=False)
-    elif action == "remove":
-        with svc.atomic():
-            for session_id in args.session:
-                svc.remove_session(args.name, session_id)
-    elif action == "restore":
-        with svc.atomic():
-            for session_id in args.session:
-                svc.restore_session(args.name, session_id)
-    elif action == "include":
-        with svc.atomic():
-            for other in args.other:
-                svc.include_spotlight(args.name, other)
-    elif action == "exclude":
-        with svc.atomic():
-            for other in args.other:
-                svc.exclude_spotlight(args.name, other)
+        _spotlight_changed(svc, before, sp_id, args, out, err, "Deleted Spotlight {name} (id {id})", deleted=True)
+    else:  # rename, lock, unlock, add, remove, restore, include, exclude
+        before = svc.identify_spotlight(args.name)
+        if action == "rename":
+            svc.rename_spotlight(args.name, args.new_name)
+            sentence = "Renamed Spotlight {id} to {name}"
+        elif action in ("lock", "unlock"):
+            (svc.lock_spotlight if action == "lock" else svc.unlock_spotlight)(args.name)
+            sentence = ("Locked" if action == "lock" else "Unlocked") + " Spotlight {name} ({id})"
+        elif action == "add":
+            svc.add_sessions(args.name, args.session, create=False)
+            sentence = f"Picked {len(args.session)} session(s) in Spotlight {{name}} ({{id}})"
+        else:
+            items = args.other if action in ("include", "exclude") else args.session
+            op = {"remove": svc.remove_session, "restore": svc.restore_session,
+                  "include": svc.include_spotlight, "exclude": svc.exclude_spotlight}[action]
+            with svc.atomic():
+                for item in items:
+                    op(args.name, item)
+            sentence = {"remove": "Removed {n} session(s) from", "restore": "Restored {n} session(s) in",
+                        "include": "Spotlight {name} now includes {n} Spotlight(s)",
+                        "exclude": "Spotlight {name} no longer includes {n} Spotlight(s)"}[action]
+            sentence = sentence.replace("{n}", str(len(items)))
+            if action in ("remove", "restore"):
+                sentence += " Spotlight {name} ({id})"
+        _spotlight_changed(svc, before, args.name, args, out, err, sentence)
     return 0
 
 
@@ -843,6 +865,11 @@ def _existing_root(config: Config, args) -> DataRootInfo | None:
     return found
 
 
+def _print_root(root: DataRootInfo, as_json: bool, out) -> None:
+    """What a changing `root` command prints on stdout: the root's name, or its `root list --json` object."""
+    print(json.dumps(root.to_json()) if as_json else root.name, file=out)
+
+
 def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err,
              ask: Callable[[str], str], is_terminal: Callable[[], bool], clock=None) -> int:
     """`root list` shows every Data root; `add`, `rename` and `remove` change them (root_ops)."""
@@ -852,21 +879,27 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
         if root is None:
             root = root_ops.add_root(config, home, args.path, args.name, args.desktop_store)
         new = load_config(env)  # the config as written, to ingest the new root with its Desktop store
-        print(f"Added Data root {root.name} ({root.path}); reading it now", file=out)
+        root = next((r for r in new.roots if r.path == root.path), root)
+        print(f"Added Data root {root.name} ({root.path}); reading it now", file=err)
         try:
             _ingest(new, now, err, roots=[root.path], clock=clock)
         except (sqlite3.Error, OSError, store.StoreError) as e:  # the root stays configured
             raise root_ops.read_failed(root, e, "run `claude-cost ingest` to retry") from e
+        _print_root(root, args.json, out)
         return 0
     if args.root_action == "rename":
         root = root_ops.rename_root(config, home, args.root, args.new_name)
-        print(f"Renamed Data root {args.root} to {root.name}", file=out)
+        print(f"Renamed Data root {args.root} to {root.name}", file=err)
+        _print_root(root, args.json, out)
         return 0
     if args.root_action == "remove":
         target, count = root_ops.plan_removal(config, home, args.root)
         shown = "an unknown number of" if count is None else count  # the store could not be read to count
         if args.dry_run:
-            print(f"would remove Data root {target.name} ({target.path}) and {shown} requests", file=out)
+            if args.json:
+                print(json.dumps({**target.to_json(), "dry_run": True, "requests": count}), file=out)
+            else:
+                print(f"would remove Data root {target.name} ({target.path}) and {shown} requests", file=out)
             return 0
         if not args.yes:
             answer = _confirm(ask, is_terminal, f"Remove Data root {target.name} ({target.path}) and delete "
@@ -876,10 +909,11 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
                       "Add --yes to remove, or --dry-run to preview.", file=err)
                 return 2
             if answer != "yes":
-                print("Nothing removed.", file=out)
+                print("Nothing removed.", file=err)
                 return 0
         root = root_ops.remove_root(config, home, args.root)
-        print(f"Removed Data root {root.name} ({root.path}) and its data from the store", file=out)
+        print(f"Removed Data root {root.name} ({root.path}) and its data from the store", file=err)
+        _print_root(target, args.json, out)
         return 0
     if args.json:
         print(json.dumps([r.to_json() for r in config.roots], indent=2), file=out)
@@ -999,6 +1033,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         group = subs.add_parser(name, help=text, description=text)
         return group, group.add_subparsers(dest=dest)
     json_help = "print JSON on stdout instead of text"
+    changed_json_help = json_help + ": one object with id, name, key, kind, locked (default: the id)"
+    root_json_help = json_help + ": the object `root list --json` prints (default: the name)"
     for name, text, examples in (
             ("today", "print today's spend (stderr echoes `Period:` and `Data roots:`)",
              ("claude-cost today", "claude-cost today --json")),
@@ -1178,8 +1214,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_root(sp)
     for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
                              ("restore-key", "show a Dismissed key's Auto-spotlight again, with everything it had (does nothing if not dismissed)")):
-        add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1") \
-            .add_argument("key", help="the key of an Auto-spotlight")
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1")
+        sp.add_argument("key", help="the key of an Auto-spotlight")
+        sp.add_argument("--json", action="store_true", help=changed_json_help)
     sp = add_cmd(spot_sub, "show", "one Spotlight: included Spotlights and sessions",
                  "claude-cost spotlight show Checkout", "claude-cost spotlight show Checkout --json")
     sp.add_argument("name", help="id, key or unique name")
@@ -1189,11 +1226,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                  "claude-cost spotlight rename Checkout Payments")
     sp.add_argument("name", help="id, key or unique name")
     sp.add_argument("new_name", help="the new name")
+    sp.add_argument("--json", action="store_true", help=changed_json_help)
     for action, helptext in (("lock", "lock an Auto-spotlight: its Key matches become Picked sessions and "
                                       "sessions carrying its key are only suggested"),
                              ("unlock", "unlock an Auto-spotlight: Key matches join automatically again")):
-        add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1") \
-            .add_argument("name", help="id or key of an Auto-spotlight")
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1")
+        sp.add_argument("name", help="id or key of an Auto-spotlight")
+        sp.add_argument("--json", action="store_true", help=changed_json_help)
     sp = add_cmd(spot_sub, "suggestions", "every pending Suggested session, grouped by key",
                  "claude-cost spotlight suggestions", "claude-cost spotlight suggestions --json")
     add_root(sp)
@@ -1209,36 +1248,43 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp.add_argument("name", help="the new Spotlight's name (duplicates are allowed)")
     sp.add_argument("--session", action="append", default=[], help="Picked session id (repeatable)")
     sp.add_argument("--include", action="append", default=[], help="Spotlight to include (repeatable)")
+    sp.add_argument("--json", action="store_true", help=changed_json_help)
     sp = add_cmd(spot_sub, "delete", "delete a Spotlight",
                  "claude-cost spotlight delete Checkout --dry-run", "claude-cost spotlight delete Checkout --yes")
     sp.add_argument("name", help="id, key or unique name")
     sp.add_argument("--yes", action="store_true", help="delete without asking")
     sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and change nothing")
+    sp.add_argument("--json", action="store_true", help=changed_json_help)
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
                              ("restore", "restore Dismissed sessions of an Auto-spotlight (does nothing if not dismissed)")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout 1a2b3c4d 5e6f7a8b")
         sp.add_argument("name", help="id, key or unique name of the Spotlight")
         sp.add_argument("session", nargs="+", help="session id (one or more)")
+        sp.add_argument("--json", action="store_true", help=changed_json_help)
     for action, helptext in (("include", "include Spotlights"), ("exclude", "stop including Spotlights")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout Payments")
         sp.add_argument("name", help="id, key or unique name of the including Spotlight")
         sp.add_argument("other", nargs="+", help="id, key or unique name of a Spotlight (one or more)")
+        sp.add_argument("--json", action="store_true", help=changed_json_help)
     root, root_sub = add_group(sub, "root", "list, add, rename and remove Data roots", "root_action")
     sp = add_cmd(root_sub, "add", "add a Data root and read it (an existing one is read again)",
                  "claude-cost root add ~/.claude-work --name work")
     sp.add_argument("path", help="the Data root's folder (a Claude config folder)")
     sp.add_argument("--name", help="a unique name (default: the account email, then the folder name)")
     sp.add_argument("--desktop-store", help="Desktop session store folder of this root")
+    sp.add_argument("--json", action="store_true", help=root_json_help)
     sp = add_cmd(root_sub, "rename", "change a Data root's name; its data stays",
                  "claude-cost root rename work office")
     sp.add_argument("root", help="name or path")
     sp.add_argument("new_name", help="the new name")
+    sp.add_argument("--json", action="store_true", help=root_json_help)
     sp = add_cmd(root_sub, "remove", "remove a Data root and delete its requests from the store",
                  "claude-cost root remove work --dry-run", "claude-cost root remove work --yes")
     sp.add_argument("root", help="name or path")
     sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     sp.add_argument("--dry-run", action="store_true", help="print what would be removed and change nothing")
+    sp.add_argument("--json", action="store_true", help=root_json_help + "; with --dry-run it adds dry_run and requests")
     add_cmd(root_sub, "list", "every Data root: name, path, account and Desktop session store",
             "claude-cost root list", "claude-cost root list --json") \
         .add_argument("--json", action="store_true", help=json_help)

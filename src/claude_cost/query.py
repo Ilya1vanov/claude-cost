@@ -1652,6 +1652,21 @@ class QueryService:
         when there is none or a name is ambiguous (the message lists the candidate ids)."""
         return self._need(ref).id
 
+    def identify_spotlight(self, ref: str) -> spotlights.Definition | None:
+        """Who a reference means, for a command to name what it changed: the Spotlight, or the
+        Auto-spotlight of a Dismissed or carried key that is hidden or not created yet. None when
+        `ref` is neither. SpotlightError when a name is ambiguous."""
+        defn = self._find(ref)
+        if defn is not None:
+            return defn
+        key = ref.strip()
+        key = (key[len(spotlights.AUTO_PREFIX):] if key.startswith(spotlights.AUTO_PREFIX) else key).upper()
+        if key not in self.dismissed_keys() and key not in self._carrier_index():
+            return None
+        state = self._conn.execute("SELECT name, locked FROM auto_spotlights WHERE key = ?", (key,)).fetchone()
+        return spotlights.Definition(spotlights.auto_id(key), state["name"] if state else key, "auto", key,
+                                     locked=bool(state and state["locked"]))
+
     def _request_rows(self) -> list:
         return self._conn.execute(
             f"SELECT {SESSION_ID_SQL} AS sid, a.agent_id AS agent, "
