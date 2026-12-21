@@ -29,6 +29,7 @@ from .tooltips import TOOLTIPS
 DASHBOARD_DAYS = 30
 MAX_DAILY_COST_DAYS = 400  # longest span /api/daily-cost will serve
 CHART_ROWS = 25  # Breakdown and Sessions charts show the top groups; the table shows up to explore.ROW_CAP and the CSV all
+FINDING_ROWS = 100  # rows each table on a finding's page shows; its totals cover everything
 
 
 PERIOD_LABELS = {"last7": "Last 7 days", "week": "Calendar week", "month": "Calendar month"}
@@ -358,7 +359,7 @@ def create_app(service_factory: Callable[..., QueryService],
             f = service_factory().finding(finding_id, since)
         except KeyError:
             abort(404)
-        return render_template("finding.html", f=f, since=since, note=NOT_ADDITIVE_NOTE)
+        return render_template("finding.html", f=f, since=since, note=NOT_ADDITIVE_NOTE, top=FINDING_ROWS)
 
     def _since_arg():
         try:

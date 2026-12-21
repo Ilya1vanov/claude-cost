@@ -177,6 +177,7 @@ def test_the_page_says_not_estimated_where_a_fork_has_no_figure(root, service_fo
     assert [r[-1] for r in rows["sessions"] if r[0] == "s2"] == ["not estimated"]
     assert [r[-1] for r in rows["sessions"] if r[0] == "s1"] == ["$0.00–$0.24"]
     assert [r[-1] for r in rows["requests"] if r[0] == "f-a"] == ["not estimated"]
+    assert [(r[0], r[-1]) for r in rows["subagents"]] == [("wide1", "$0.00–$0.24"), ("fork1", "not estimated")]
 
 
 def test_a_subagent_whose_first_request_precedes_the_period_has_no_write(root, service_for):

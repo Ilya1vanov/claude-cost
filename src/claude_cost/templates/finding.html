@@ -1,5 +1,9 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
+{# "Top 100 of 2,431 by avoidable spend" under the heading of a cut table. #}
+{% macro cut_note(rows) %}{% if rows|length > top %}<p class="sub">Top {{ top }} of {{ "{:,}".format(rows|length) }} by {{ "avoidable" if f.formula else "attributed" }} spend</p>{% endif %}{% endmacro %}
+{# Avoidable spend of a Session or Subagent row. #}
+{% macro row_avoidable(x) %}{% if x.avoidable is none %}not estimated{% else %}{{ avoidable(x.avoidable, x.avoidable_high, f.estimated) }}{% endif %}{% endmacro %}
 {% block title %}{{ f.title }} · claude-cost{% endblock %}
 {% block content %}
   <div class="crumbs"><a href="{{ url_for('findings', since=since.isoformat() if since) }}">All findings</a><span class="sep">/</span>{{ f.title }}</div>
@@ -31,28 +35,31 @@
 
   <section class="card">
     <h2>Sessions covered</h2>
+    {{ cut_note(f.sessions) }}
     <div class="table-wrap"><table id="sessions">
       <tr><th>Session</th><th class="num">Requests</th><th class="num">Attributed</th>{% if f.formula %}<th class="num">Avoidable</th>{% endif %}</tr>
-      {% for s in f.sessions %}<tr><td>{{ session_label(s.session_id) }}</td><td class="num">{{ s.requests }}</td>
-        <td class="num">${{ "%.2f"|format(s.attributed) }}</td>{% if f.formula %}<td class="num">{% if s.avoidable is none %}not estimated{% else %}{{ avoidable(s.avoidable, s.avoidable_high, f.estimated) }}{% endif %}</td>{% endif %}</tr>
+      {% for s in f.sessions[:top] %}<tr><td>{{ session_label(s.session_id) }}</td><td class="num">{{ s.requests }}</td>
+        <td class="num">${{ "%.2f"|format(s.attributed) }}</td>{% if f.formula %}<td class="num">{{ row_avoidable(s) }}</td>{% endif %}</tr>
       {% else %}<tr><td colspan="4" class="empty">None</td></tr>{% endfor %}
     </table></div>
   </section>
   {% if f.subagents %}
   <section class="card">
     <h2>Subagents covered</h2>
+    {{ cut_note(f.subagents) }}
     <div class="table-wrap"><table id="subagents">
-      <tr><th>Subagent</th><th>Session</th><th>Subagent type</th><th class="num">Requests</th><th class="num">Attributed</th></tr>
-      {% for a in f.subagents %}<tr><td>{{ ui.sid(a.agent_id) }}</td><td>{{ session_label(a.session_id) }}</td><td>{{ a.agent_type or "" }}</td>
-        <td class="num">{{ a.requests }}</td><td class="num">${{ "%.2f"|format(a.attributed) }}</td></tr>
+      <tr><th>Subagent</th><th>Session</th><th>Subagent type</th><th class="num">Requests</th><th class="num">Attributed</th>{% if f.formula %}<th class="num">Avoidable</th>{% endif %}</tr>
+      {% for a in f.subagents[:top] %}<tr><td>{{ ui.sid(a.agent_id) }}</td><td>{{ session_label(a.session_id) }}</td><td>{{ a.agent_type or "" }}</td>
+        <td class="num">{{ a.requests }}</td><td class="num">${{ "%.2f"|format(a.attributed) }}</td>{% if f.formula %}<td class="num">{{ row_avoidable(a) }}</td>{% endif %}</tr>
       {% endfor %}
     </table></div>
   </section>{% endif %}
   <section class="card">
     <h2>Requests covered</h2>
+    {{ cut_note(f.requests) }}
     <div class="table-wrap"><table id="requests">
       <tr><th>Request</th><th>Session</th><th>Model</th><th class="num">Cost</th>{% if f.formula %}<th class="num">Avoidable (before $0 floor)</th>{% endif %}</tr>
-      {% for r in f.requests %}<tr><td>{{ ui.sid(r.message_id, 14) }}</td><td>{{ session_label(r.session_id) }}</td><td>{{ r.model }}</td>
+      {% for r in f.requests[:top] %}<tr><td>{{ ui.sid(r.message_id, 14) }}</td><td>{{ session_label(r.session_id) }}</td><td>{{ r.model }}</td>
         <td class="num">${{ "%.2f"|format(r.cost) }}</td>{% if f.formula %}<td class="num">{% if r.avoidable is none %}not estimated{% elif r.avoidable_high is none %}{{ "~$" if f.estimated }}{{ "%.2f"|format(r.avoidable) }}{% else %}{{ avoidable(r.avoidable, r.avoidable_high, f.estimated) }}{% endif %}</td>{% endif %}</tr>
       {% endfor %}
     </table></div>

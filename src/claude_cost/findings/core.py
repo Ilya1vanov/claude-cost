@@ -165,6 +165,8 @@ class SubagentCoverage:
     agent_type: str | None
     attributed: float
     requests: int
+    avoidable: float | None = None  # clamped at 0; None = no covered request has a figure
+    avoidable_high: float | None = None  # upper bound; None = none
 
 
 @dataclass(frozen=True)
@@ -280,6 +282,13 @@ def load_rows(conn: sqlite3.Connection, tz: tzinfo | None, lo: float | None,
         for x in found]
 
 
+def _rank(avoidable: float | None, high: float | None, attributed: float, id_: str) -> tuple:
+    """Sort key of a finding's rows, highest first: Avoidable spend by its lower bound (ADR-0006),
+    then its upper bound, then Attributed spend, then id. No figure counts as $0."""
+    low = avoidable or 0.0
+    return -low, -(low if high is None else high), -attributed, id_
+
+
 def build_finding(d: FindingDef, det: Detection, rows: Mapping[str, RequestRow]) -> Finding:
     """Attributed = measured cost of covered requests; avoidable = max(0, sum), a lower bound."""
     covered = [(rows[c.message_id], c) for c in det.covered]
@@ -304,19 +313,21 @@ def build_finding(d: FindingDef, det: Detection, rows: Mapping[str, RequestRow])
     sessions = tuple(sorted(
         (SessionCoverage(sid, sum(r.cost for r, _ in rc), low([c for _, c in rc]),
                          len(rc), high([c for _, c in rc])) for sid, rc in by_session.items()),
-        key=lambda s: (-s.attributed, s.session_id)))
-    requests = tuple(CoveredRequest(r.message_id, r.session_id, r.project, r.ts, r.model, r.cost,
-                                    c.avoidable if has_avoidable else None, r.agent_id,
-                                    high([c]))
-                     for r, c in sorted(covered, key=lambda rc: (rc[0].ts, rc[0].message_id)))
-    agents: dict[str, list[RequestRow]] = {}
-    for r, _ in covered:
+        key=lambda s: _rank(s.avoidable, s.avoidable_high, s.attributed, s.session_id)))
+    requests = tuple(sorted(
+        (CoveredRequest(r.message_id, r.session_id, r.project, r.ts, r.model, r.cost,
+                        c.avoidable if has_avoidable else None, r.agent_id, high([c]))
+         for r, c in covered),
+        key=lambda r: _rank(r.avoidable, r.avoidable_high, r.cost, r.message_id)))
+    agents: dict[str, list] = {}
+    for r, c in covered:
         if r.agent_id:
-            agents.setdefault(r.agent_id, []).append(r)
+            agents.setdefault(r.agent_id, []).append((r, c))
     subagents = tuple(sorted(
-        (SubagentCoverage(a, rs[0].session_id, rs[0].agent_type, sum(r.cost for r in rs), len(rs))
-         for a, rs in agents.items()),
-        key=lambda s: (-s.attributed, s.agent_id)))
+        (SubagentCoverage(a, rc[0][0].session_id, rc[0][0].agent_type, sum(r.cost for r, _ in rc), len(rc),
+                          low([c for _, c in rc]), high([c for _, c in rc]))
+         for a, rc in agents.items()),
+        key=lambda s: _rank(s.avoidable, s.avoidable_high, s.attributed, s.agent_id)))
     return Finding(
         d.id, d.kind, d.title, d.description, det.formula or d.formula, det.detail,
         sum(r.cost for r, _ in covered),

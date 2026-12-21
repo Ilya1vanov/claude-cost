@@ -10,7 +10,7 @@ from claude_cost.query import QueryService
 from claude_cost.web import create_app
 
 from conftest import NOW
-from helpers import req
+from helpers import page_rows, req
 
 # model claude-opus-5-5: write 1h $8/M; claude-fable-5: input $10/M, output $50/M
 
@@ -425,3 +425,69 @@ def test_a_findings_page_runs_only_its_own_detector(root, service_for, monkeypat
     assert ran == ["cold-resume"]
     assert client.get("/findings/nope").status_code == 404
     assert ran == ["cold-resume"]
+
+
+def test_rows_rank_by_avoidable_spend_before_attributed(root, service_for):
+    for sid, tokens, output in (("s1", 110_000, 1_000_000), ("s2", 200_000, 0)):
+        root.write_transcript("p", sid, [
+            req(f"{sid}-first", "2026-10-30T07:00:00Z", write_1h=20_000),
+            req(f"{sid}-resume", "2026-10-30T10:00:00Z", write_1h=tokens, output=output)])
+    f = service_for(root).finding("cold-resume")
+    assert f.sessions[0].attributed < f.sessions[1].attributed
+    assert [s.session_id for s in f.sessions] == ["s2", "s1"]
+    assert [r.message_id for r in f.requests] == ["s2-resume", "s1-resume"]
+
+
+def test_rows_with_the_same_lower_bound_rank_by_the_upper_bound(root, service_for):
+    """Wide subagent's lower bound is always $0, so only the upper bound tells its rows apart."""
+    root.write_transcript("p", "s1", [req("main", "2026-10-30T10:00:00Z", input=1_000)])
+    for agent, tokens, output, meta in (
+            ("fork", 300_000, 1_000_000, {"agentType": "fork", "isFork": True}),
+            ("narrower", 60_000, 1_000_000, {"agentType": "general-purpose"}),
+            ("wider", 100_000, 0, {"agentType": "general-purpose"})):
+        root.write_subagent_transcript("p", "s1", agent, [
+            req(f"m-{agent}", "2026-10-30T10:01:00Z", input=tokens, output=output)], meta=meta)
+    f = service_for(root).finding("wide-subagent")
+    assert [a.agent_id for a in f.subagents] == ["wider", "narrower", "fork"]
+    assert [r.message_id for r in f.requests] == ["m-wider", "m-narrower", "m-fork"]
+
+
+def test_rows_of_a_finding_without_an_estimate_rank_by_attributed_spend_then_id(root, service_for):
+    root.write_transcript("p", "s1", [req("main", "2026-10-30T10:00:00Z", input=1_000)])
+    for agent, minute, tokens in (("b", 1, 2_000), ("a", 2, 2_000), ("c", 3, 9_000)):
+        root.write_subagent_transcript("p", "s1", agent, [
+            req(f"m-{agent}", f"2026-10-30T10:0{minute}:00Z", input=tokens)],
+            meta={"agentType": "fork", "isFork": True})
+    f = service_for(root).finding("fork-subagent")
+    assert [a.agent_id for a in f.subagents] == ["c", "a", "b"]
+    assert [r.message_id for r in f.requests] == ["m-c", "m-a", "m-b"]
+
+
+def _page(root, service_for, finding_id):
+    client = create_app(lambda: service_for(root), lambda: NOW).test_client()
+    return client.get(f"/findings/{finding_id}").get_data(as_text=True)
+
+
+def test_a_findings_page_shows_the_top_100_of_each_table_and_totals_everything(root, service_for):
+    for n in range(101):  # fork n costs more the higher n is; n = 0 is the one left out
+        root.write_transcript("p", f"s{n:03}", [req(f"main{n:03}", "2026-10-30T10:00:00Z", input=1_000)])
+        root.write_subagent_transcript("p", f"s{n:03}", f"a{n:03}", [
+            req(f"m{n:03}", "2026-10-30T10:01:00Z", output=1_000 * (n + 1))],
+            meta={"agentType": "fork", "isFork": True})
+    page = _page(root, service_for, "fork-subagent")
+    rows = page_rows(page)
+    for table, prefix in (("sessions", "s"), ("subagents", "a"), ("requests", "m")):
+        assert [r[0] for r in rows[table]] == [f"{prefix}{n:03}" for n in range(100, 0, -1)], table
+    assert page.count("Top 100 of 101 by attributed spend") == 3
+    assert "101 requests in 101 sessions" in page
+
+
+def test_only_a_cut_table_says_so(root, service_for):
+    def fable(count):
+        root.write_transcript("p", "s1", [
+            req(f"m{n:03}", "2026-10-30T10:00:00Z", model="claude-fable-5", output=1_000) for n in range(count)])
+        return _page(root, service_for, "fable-usage")
+    assert "Top 100" not in fable(100)
+    page = fable(101)
+    assert page.count("Top 100 of 101 by avoidable spend") == 1  # requests, not the one session
+    assert len(page_rows(page)["requests"]) == 100

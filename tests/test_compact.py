@@ -72,10 +72,10 @@ def test_oversized_context_drain_is_reads_above_threshold_minus_one_compaction(r
                                        for k, c in enumerate([100_000, 150_000, 600_000, 900_000, 1_200_000])])
     f = {f.id: f for f in service_for(root).findings()}["oversized-context"]
     big = [r for r in f.requests if r.session_id == "big"]
-    assert [r.message_id for r in big] == ["b1", "b2", "b3", "b4"]  # above T=130K
+    assert [r.message_id for r in big] == ["b4", "b3", "b2", "b1"]  # above T=130K, highest first
     assert [round(r.avoidable, 6) for r in big] == [
-        round(20_000 * 0.2e-6 - 0.28, 6),  # first one also pays for the compaction
-        round(470_000 * 0.2e-6, 6), round(770_000 * 0.2e-6, 6), round(1_070_000 * 0.2e-6, 6)]
+        round(1_070_000 * 0.2e-6, 6), round(770_000 * 0.2e-6, 6), round(470_000 * 0.2e-6, 6),
+        round(20_000 * 0.2e-6 - 0.28, 6)]  # the stream's first one also pays for the compaction
     [s] = [s for s in f.sessions if s.session_id == "big"]
     assert s.avoidable == pytest.approx(0.004 - 0.28 + 0.094 + 0.154 + 0.214)
     assert f.kind == "drain" and f.formula
