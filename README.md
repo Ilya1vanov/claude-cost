@@ -76,7 +76,7 @@ claude-cost root remove <root> [--yes] [--dry-run]  # also deletes its requests 
 claude-cost ingest --root <root>        # read only these roots (repeatable)
 
 # Spotlights from Bash (any Claude session can drive these; no LLM or Jira inside claude-cost)
-claude-cost spotlight list [--json]
+claude-cost spotlight list [--sort KEY] [--order asc|desc] [--json]   # aligned table; KEY is a column (id, name, key, kind, locked, total, sessions, includes; default total, high to low); stderr echoes `Period: all time`, `Sort:` and `Data roots:`; `--dismissed` lists Dismissed keys instead
 claude-cost spotlight show "Sprint 5" [--json]
 claude-cost spotlight rename "Sprint 5" "Sprint 6"     # any Spotlight; names need not be unique
 claude-cost spotlight search PROJ-12 [--json]        # same ranking as the web picker; prints full session ids

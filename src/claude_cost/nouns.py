@@ -36,7 +36,7 @@ class Column:
 class Scope:
     """Everything a command line chose, read once: the same value drives the query and the stderr lines,
     so what is printed cannot drift from what was counted."""
-    period: Period
+    period: Period | None           # None: the noun counts all time
     preset: str
     kinds: tuple[str, ...] | None   # None: the noun has no kinds
     all_kinds: tuple[str, ...]
@@ -45,7 +45,8 @@ class Scope:
     roots: tuple[str, ...]          # names of the Data roots counted
 
     def header_lines(self) -> list[str]:
-        lines = [f"Period: {self.period.start} to {self.period.end} ({self.preset})"]
+        lines = ["Period: all time" if self.period is None
+                 else f"Period: {self.period.start} to {self.period.end} ({self.preset})"]
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
         lines.append(f"Sort: {self.sort} {self.order}")
@@ -60,6 +61,37 @@ class Report(Protocol):
     default_sort: str
 
     def rows(self, svc, scope: Scope) -> list: ...
+
+
+def _date(d: date | None) -> str | None:
+    return d.isoformat() if d else None
+
+
+class SpotlightsReport:
+    noun = "spotlight"
+    kinds = ()
+    all_time = True                 # Spotlight totals are lifetime: no Period
+    default_sort = "total"
+    columns = (
+        Column("id", "id", TEXT, lambda r: r.id),
+        Column("name", "name", TEXT, lambda r: r.name),
+        Column("key", "key", TEXT, lambda r: r.key or "—"),
+        Column("kind", "kind", TEXT, lambda r: r.kind, 6),
+        Column("locked", "locked", NUMBER, lambda r: "locked" if r.locked else "", 6),
+        Column("total", "total", NUMBER, lambda r: f"${r.total:.2f}", 10),
+        Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions)),
+        Column("includes", "includes", NUMBER, lambda r: str(r.includes)),
+    )
+
+    def rows(self, svc, scope: Scope) -> list:
+        return svc.spotlights()
+
+    @staticmethod
+    def row_json(s) -> dict:
+        return {"id": s.id, "name": s.name, "key": s.key, "kind": s.kind, "locked": s.locked,
+                "total": round(s.total, 4), "requests": s.requests, "sessions": s.sessions,
+                "includes": s.includes, "first_activity": _date(s.first_activity),
+                "last_activity": _date(s.last_activity)}
 
 
 class ExtensionsReport:
@@ -197,7 +229,7 @@ def run_list(report: Report, *, open_service: Callable[[], Any], today: Callable
         return 2
     col = next(c for c in report.columns if c.name == sort)
     svc = open_service()
-    period, _, _ = resolve_periods(preset, today(svc))
+    period = None if getattr(report, "all_time", False) else resolve_periods(preset, today(svc))[0]
     scope = Scope(period, preset, (kinds or report.kinds) if report.kinds else None, report.kinds, sort,
                   order or col.natural, tuple(r.name for r in selected))
     for line in scope.header_lines():
@@ -211,7 +243,8 @@ def run_list(report: Report, *, open_service: Callable[[], Any], today: Callable
         print(line, file=err)
     if as_json:
         print(report.to_json(svc, scope, all_rows, rows) if hasattr(report, "to_json")
-              else json.dumps([dataclasses.asdict(r) for r in rows], indent=2), file=out)
+              else json.dumps([getattr(report, "row_json", dataclasses.asdict)(r) for r in rows], indent=2),
+              file=out)
     elif rows or not hasattr(report, "notes"):
         print(format_table(report, rows), file=out)
     if not as_json:
