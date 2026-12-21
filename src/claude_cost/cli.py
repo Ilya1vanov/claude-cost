@@ -1060,12 +1060,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost startup show mcp/gh --by project --json")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
                                   "instructions, reminders) when the name alone matches more than one kind")
-<<<<<<< HEAD
     p_startup_show.add_argument("--by", choices=nouns.StartupReport.by, metavar="DIM",
                                 help="one row per value of a dimension, with its Startup context cost, requests "
                                      "and share of the item's cost (a slow Breakdown shows progress): "
                                      + ", ".join(nouns.StartupReport.by))
-=======
     p_drains_list = add_cmd(
         p_drains_sub, "list", "one table of Drains then Opportunities, without their details; "
         "all time unless you choose a Period. Avoidable spend overlaps between findings: never add it up",
@@ -1094,7 +1092,6 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains show cold-resume", "claude-cost drains show cold-resume --json",
         "claude-cost drains show cold-resume --period month")
     add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)")
->>>>>>> feat/214-cli-nouns
     prices_text = "the price table in effect ($ per million tokens), the web search fee and unpriced models"
     p_prices = add_cmd(sub, "prices", prices_text + ". Bare `prices` is deprecated: use `prices list`",
                        "claude-cost prices list", "claude-cost prices show claude-opus-5-5")
