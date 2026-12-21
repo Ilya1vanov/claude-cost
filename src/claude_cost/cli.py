@@ -376,25 +376,7 @@ def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False) -
     return 0
 
 
-def _date(d: date | None) -> str | None:
-    return d.isoformat() if d else None
-
-
-def _summary_json(s) -> dict:
-    return {"id": s.id, "name": s.name, "key": s.key, "kind": s.kind, "locked": s.locked, "total": round(s.total, 4), "requests": s.requests,
-            "sessions": s.sessions, "includes": s.includes,
-            "first_activity": _date(s.first_activity), "last_activity": _date(s.last_activity)}
-
-
-def _print_spotlight_list(summaries, as_json: bool, out) -> None:
-    if as_json:
-        print(json.dumps([_summary_json(s) for s in summaries], indent=2), file=out)
-        return
-    for s in summaries:
-        includes = f"  includes {s.includes}" if s.includes else ""
-        key = f"  key {s.key}" if s.key and s.key != s.name else ""
-        lock = "  locked" if s.locked else ""
-        print(f"{s.id}  {s.name}{key}  {s.kind}{lock}  {_cost(s.total)}  {s.sessions} sessions{includes}", file=out)
+_summary_json = nouns.SpotlightsReport.row_json
 
 
 def _print_spotlight_detail(detail, as_json: bool, out) -> None:
@@ -462,8 +444,7 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
         svc = _open(config, selected, schema=True)  # migrates an older store; still no ingest
     else:
         svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
-    if action in ("list", "show", "suggestions", "search") and not args.json \
-            and not (action == "list" and args.dismissed):  # Dismissed keys are not per root
+    if action in ("show", "suggestions", "search") and not args.json:  # Dismissed keys are not per root
         _print_roots_line(config, selected, err)
     if action == "list" and args.dismissed:
         rows = svc.dismissed_key_rows()
@@ -472,8 +453,6 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
         else:
             for k, i, n in rows:
                 print(f"{i}  {n}  key {k}" if n != k else f"{i}  {n}", file=out)
-    elif action == "list":
-        _print_spotlight_list(svc.spotlights(), args.json, out)
     elif action == "dismiss-key":
         svc.dismiss_key(args.key)
     elif action == "restore-key":
@@ -1049,9 +1028,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                          help="none: don't open a browser (also BROWSER=none)")
     spot, spot_sub = add_group(sub, "spotlight", "list, show, create and edit Spotlights", "spotlight_action")
     sp = add_cmd(spot_sub, "list", "every Spotlight with its total",
-                 "claude-cost spotlight list", "claude-cost spotlight list --json", "claude-cost spotlight list --dismissed")
+                 "claude-cost spotlight list", "claude-cost spotlight list --sort name --order asc",
+                 "claude-cost spotlight list --dismissed")
     sp.add_argument("--json", action="store_true", help=json_help)
     sp.add_argument("--dismissed", action="store_true", help="list Dismissed keys instead")
+    sp_keys = [c.name for c in nouns.SpotlightsReport.columns]
+    sp.add_argument("--sort", metavar="KEY", help="sort by a column: " + ", ".join(sp_keys)
+                    + " (default total)")
+    sp.add_argument("--order", choices=("asc", "desc"),
+                    help="sort order (default: numbers high to low, text A to Z)")
     add_root(sp)
     for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
                              ("restore-key", "show a Dismissed key's Auto-spotlight again, with everything it had")):
@@ -1226,6 +1211,12 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command == "spotlight":
         try:
             selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
+            if args.spotlight_action == "list" and not args.dismissed:
+                return nouns.run_list(
+                    nouns.SpotlightsReport(), open_service=lambda: _service(config, now_fn(), err, selected),
+                    today=lambda svc: svc.today(now_fn()), preset=DEFAULT_PERIOD_MODE, kinds=None,
+                    sort=args.sort, order=args.order, top=None, as_json=args.json, selected=selected,
+                    out=out, err=err)
             return cmd_spotlight(args, config, now_fn(), out, err, selected, ask, is_terminal)
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
