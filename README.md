@@ -56,8 +56,8 @@ claude-cost compact [--json]  # the learned Compact threshold per model
 claude-cost prices [--json]   # the price table in effect and unpriced models
 claude-cost config [--json]   # every setting; `config get KEY [--json]` one setting (typed JSON values)
 claude-cost today --root <name|path>  # only these Data roots (repeatable); also on week, drains, compact,
-                                      # extensions, skills and spotlight list/show/suggestions/search; with 2+ roots, a `Data roots:` line
-                                      # on stderr names the roots counted (stdout is unchanged)
+                                      # extensions, skills and spotlight list/show/suggestions/search; `today`, `week` and `compact` echo their filters on stderr
+                                      # (`Period:`, then `Data roots:` even with one root); stdout is unchanged
 claude-cost extensions list [--kind skill,agent,mcp] [--period last7|week|month] [--sort KEY] [--order asc|desc] [--top N] [--json]  # spend by skill, agent and MCP server (MCP cost is an estimate, shown with a leading `~`): cost, share, invocations, average per invocation. KEY is a column name (kind, name, cost, requests, share, invocations, avg/invocation; default cost); numbers sort high to low and text A to Z unless `--order` says otherwise, before `--top`. stderr echoes `Period:`, `Kinds:`, `Sort:` and `Data roots:`, defaults included; stdout is only the table (or the JSON list)
 claude-cost extensions show NAME [--period last7|week|month] [--root R] [--json]  # one Extension as a `field: value` block (`--json`: one object, a `list` row's fields). NAME is `kind/name` (`skill/review`, `agent/review`, `mcp/gh`); the prefix counts only when it names a kind, so `plugin:skill` works bare. Matching is exact and case-sensitive; a bare name used by more than one kind exits 2 and lists the `kind/name` forms, no match exits 1 and lists similar names
 claude-cost extensions  # deprecated bare form of `extensions list`, removed in the next major release

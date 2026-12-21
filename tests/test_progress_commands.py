@@ -55,6 +55,16 @@ def test_reports_show_a_spinner_on_a_terminal_and_a_line_otherwise(seeded, argv,
     assert f"{step} - 3s\r\x1b[K" in err and "\r" not in out  # shown, then erased before any note
 
 
+@pytest.mark.parametrize("argv, line", [(["startup", "list"], "claude-cost: working out Startup costs\n"),
+                                        (["extensions", "list"], "claude-cost: ranking Extensions\n")])
+def test_list_shows_the_same_spinner_as_the_bare_command(seeded, argv, line):
+    _, out, err = run(argv, seeded)
+    assert line in err and "Startup costs" not in out and "Ranking" not in out
+    _, out, err = run(argv, seeded, Terminal())
+    step = "Working out Startup costs" if argv[0] == "startup" else "Ranking Extensions"
+    assert f"{step} - 3s\r\x1b[K" in err and "\r" not in out
+
+
 def test_update_shows_its_install_and_data_steps_on_stderr_only(env, monkeypatch):
     monkeypatch.setattr(cli, "_version", lambda: "0.1.0")
     log = []
