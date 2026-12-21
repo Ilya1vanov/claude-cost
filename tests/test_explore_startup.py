@@ -157,3 +157,10 @@ def test_the_split_does_not_need_the_stored_parts(root, service_for):
     before = [(r.value, r.cost, r.requests) for r in svc.explore(spec).rows]
     svc._conn.execute("DELETE FROM startup_items")  # what load time used to price
     assert [(r.value, r.cost, r.requests) for r in svc.explore(spec).rows] == before
+
+
+def test_the_split_leaves_no_transaction_open_to_block_an_ingest(root, service_for):
+    _seed(root)
+    svc = service_for(root)
+    _rows(svc)
+    assert not svc._conn.in_transaction

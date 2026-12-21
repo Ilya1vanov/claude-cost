@@ -311,7 +311,7 @@ SELECT ids.kind, ids.name, SUM(cost), SUM(n) FROM (
     SELECT si.item, si.chars * s.rate AS cost, s.first, s.last,
            COALESCE(MAX(s.last) OVER (PARTITION BY s.stream, si.item ORDER BY s.first, s.last
                                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS seen
-    FROM _slice_segments s JOIN startup_segment_items si ON si.segment = s.id)
+    FROM _slice_segments s CROSS JOIN startup_segment_items si ON si.segment = s.id)
   GROUP BY item) per
 JOIN startup_item_ids ids ON ids.id = per.item GROUP BY per.item"""
 
@@ -354,13 +354,15 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
             i0, i1 = bisect.bisect_left(times, start), bisect.bisect_left(times, end)
             if i0 < i1:  # else no Request of the slice carried these parts
                 spans.append((seg, stream, i0, i1, prefix[zone][i1] - prefix[zone][i0]))
-    conn.execute("CREATE TEMP TABLE _slice_segments (id INTEGER PRIMARY KEY, stream INTEGER, first INTEGER, "
-                 "last INTEGER, rate REAL)")
     try:
-        conn.executemany("INSERT INTO _slice_segments VALUES (?,?,?,?,?)", spans)
+        # filled by CREATE, not INSERT: an INSERT would leave a transaction open, which locks out an ingest
+        conn.execute("CREATE TEMP TABLE _slice_segments AS SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS id, "
+                     "CAST(json_extract(value, '$[1]') AS INTEGER) AS stream, CAST(json_extract(value, '$[2]') AS INTEGER) AS first, "
+                     "CAST(json_extract(value, '$[3]') AS INTEGER) AS last, CAST(json_extract(value, '$[4]') AS REAL) AS rate "
+                     "FROM json_each(?)", (json.dumps(spans),))
         priced = {(kind, name): (cost, n) for kind, name, cost, n in conn.execute(_SLICE_ITEMS_SQL)}
     finally:
-        conn.execute("DROP TABLE temp._slice_segments")
+        conn.execute("DROP TABLE IF EXISTS temp._slice_segments")
     return SlicePricing(priced, charged)
 
 
