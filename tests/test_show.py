@@ -1,0 +1,156 @@
+"""`extensions show` and `startup show` (#220): one item, found by the shared name resolver."""
+import io
+import json
+
+import pytest
+
+from claude_cost import cli, nouns
+from conftest import NOW
+from helpers import (agent_listing_line, instructions_line, mcp_listing_line, prompt_snapshot_line,
+                     req, skill_listing_line)
+
+T = "2026-10-29T10:0{}:00Z"
+M = 1_000_000
+
+
+def run(argv, env):
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+@pytest.fixture
+def env(root, configure):
+    root.write_transcript("p", "s1", [
+        req("m1", T.format(1), output=M, skills=("review",), attribution_skill="review", write_5m=12_000),
+        req("m2", T.format(2), output=M, skills=("list",), attribution_skill="list"),
+        req("m3", T.format(3), output=M, skills=("plug:fix",), attribution_skill="plug:fix")],
+        extra_lines=[
+            prompt_snapshot_line(T.format(0), system=("x" * 4_000,),
+                                 tools=[{"name": "mcp__gh__a", "description": "d" * 300, "server": "gh"}],
+                                 uuid="full"),
+            mcp_listing_line(T.format(0), {"gh": "i" * 100}),
+            skill_listing_line(T.format(0), {"review": "r", "list": "l", "plug:fix": "f"}),
+            agent_listing_line(T.format(0), {"review": "r"}),
+            instructions_line(T.format(0), {"/repo/CLAUDE.md": "x" * 280})])
+    root.write_subagent_transcript("p", "s1", "a1", [req("m4", T.format(4), output=M)],
+                                   meta={"agentType": "review"})
+    return configure(root)
+
+
+def fields(out):
+    return dict(line.split(": ", 1) for line in out.splitlines() if ": " in line)
+
+
+# --- extensions show ---
+
+def test_extensions_show_prints_a_field_block_for_a_qualified_name(env):
+    code, out, err = run(["extensions", "show", "agent/review"], env)
+    assert code == 0
+    assert fields(out)["kind"] == "agent" and fields(out)["name"] == "review"
+    assert {"cost", "requests", "share", "invocations", "avg/invocation"} <= set(fields(out))
+    assert "Period: 2026-10-24 to 2026-10-30 (last7)" in err.splitlines()
+    assert "Data roots: claude" in err.splitlines()
+
+
+def test_extensions_show_json_is_one_object_with_a_list_rows_fields(env):
+    code, out, _ = run(["extensions", "show", "skill/review", "--json"], env)
+    _, listing, _ = run(["extensions", "list", "--json"], env)
+    row = next(r for r in json.loads(listing) if (r["kind"], r["name"]) == ("skill", "review"))
+    assert code == 0 and json.loads(out) == row
+
+
+def test_a_bare_name_is_exact_and_case_sensitive(env):
+    assert run(["extensions", "show", "plug:fix"], env)[0] == 0
+    code, out, err = run(["extensions", "show", "Plug:fix"], env)
+    assert (code, out) == (1, "") and "plug:fix" in err
+
+
+def test_a_bare_name_in_more_than_one_kind_exits_2_and_lists_the_qualified_names(env):
+    code, out, err = run(["extensions", "show", "review"], env)
+    assert (code, out) == (2, "")
+    assert "skill/review" in err and "agent/review" in err
+
+
+def test_an_item_named_list_is_reached_with_its_kind(env):
+    code, out, _ = run(["extensions", "show", "skill/list"], env)
+    assert code == 0 and fields(out)["name"] == "list"
+
+
+def test_no_match_exits_1_and_lists_similar_names(env):
+    code, out, err = run(["extensions", "show", "reviw"], env)
+    assert (code, out) == (1, "")
+    assert "skill/review" in err
+
+
+def test_period_and_root_apply_to_show(env):
+    code, _, err = run(["extensions", "show", "skill/review", "--period", "month", "--root", "claude"], env)
+    assert code == 0 and "Period: 2026-10-01 to 2026-10-30 (month)" in err.splitlines()
+
+
+def test_options_before_the_name_still_apply(env):
+    code, _, err = run(["extensions", "--period", "month", "show", "skill/review"], env)
+    assert code == 0 and "(month)" in err
+
+
+# --- startup show ---
+
+def test_startup_show_prints_a_field_block(env):
+    code, out, err = run(["startup", "show", "system prompt"], env)
+    assert code == 0 and fields(out)["kind"] == "system"
+    assert fields(out)["tokens"].startswith("~") and fields(out)["cost"].startswith("~$")
+    assert "Period: 2026-10-24 to 2026-10-30 (last7)" in err.splitlines()
+
+
+def test_an_instruction_file_works_bare_and_qualified(env):
+    for name in ("/repo/CLAUDE.md", "instructions//repo/CLAUDE.md"):
+        code, out, _ = run(["startup", "show", name], env)
+        assert code == 0 and fields(out)["name"] == "/repo/CLAUDE.md"
+
+
+def test_startup_names_shared_by_two_kinds_exit_2(env):
+    code, _, err = run(["startup", "show", "review"], env)
+    assert code == 2 and "skill/review" in err and "agent/review" in err
+    assert run(["startup", "show", "skill/review"], env)[0] == 0
+
+
+def test_an_mcp_server_shows_its_parts_after_the_block(env):
+    code, out, _ = run(["startup", "show", "mcp/gh"], env)
+    lines = out.splitlines()
+    assert code == 0
+    header = next(i for i, l in enumerate(lines) if l.split()[:3] == ["part", "tokens", "cost"])
+    assert [l.split()[0] for l in lines[header + 1:]] == ["instructions", "a"]
+    assert fields("\n".join(lines[:header]))["kind"] == "mcp"
+
+
+def test_startup_show_json_is_one_object(env):
+    code, out, _ = run(["startup", "show", "mcp/gh", "--json"], env)
+    _, listing, _ = run(["startup", "list", "--json", "--kind", "mcp"], env)
+    assert code == 0 and json.loads(out) == json.loads(listing)["items"][0]
+    assert [t["name"] for t in json.loads(out)["tools"]] == ["a"]
+
+
+def test_startup_show_misses(env):
+    code, out, err = run(["startup", "show", "nope"], env)
+    assert (code, out) == (1, "")
+
+
+# --- the resolver, on its own ---
+
+CANDIDATES = [("skill", "review"), ("agent", "review"), ("skill", "list"), ("instructions", "/a/CLAUDE.md"),
+              ("skill", "plug:fix")]
+KINDS = ("skill", "agent", "instructions")
+
+
+def test_resolve_cases():
+    pick = lambda t: nouns.resolve(t, CANDIDATES, KINDS)
+    assert pick("skill/list") == ("skill", "list")
+    assert pick("/a/CLAUDE.md") == ("instructions", "/a/CLAUDE.md")
+    assert pick("instructions//a/CLAUDE.md") == ("instructions", "/a/CLAUDE.md")
+    assert pick("plug:fix") == ("skill", "plug:fix")
+    assert pick("review").exit_code == 2 and pick("nope").exit_code == 1
+
+
+def test_resolve_without_kinds_matches_bare_ids():
+    assert nouns.resolve("cold-resume", [("", "cold-resume"), ("", "x/y")], ()) == ("", "cold-resume")
+    assert nouns.resolve("x/y", [("", "x/y")], ()) == ("", "x/y")

@@ -931,6 +931,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return subs.add_parser(name, help=text, description=text, formatter_class=argparse.RawDescriptionHelpFormatter,
                                epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
 
+    def add_show_args(p, item_help):
+        """`show`'s options, unset by default so `<noun> --period month show x` keeps what the parent read."""
+        p.add_argument("item", help=item_help)
+        p.add_argument("--period", choices=PERIOD_MODES, default=argparse.SUPPRESS, help=period_help)
+        p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
+        p.add_argument("--root", action="append", default=argparse.SUPPRESS, help=root_help)
+
     def add_group(subs, name, text, dest):
         group = subs.add_parser(name, help=text, description=text)
         return group, group.add_subparsers(dest=dest)
@@ -981,6 +988,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                             + " (default cost); sorting happens before --top")
     p_ext_list.add_argument("--order", choices=("asc", "desc"),
                             help="sort order (default: numbers high to low, text A to Z)")
+    p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations",
+                         "claude-cost extensions show grilling", "claude-cost extensions show agent/review --json",
+                         "claude-cost extensions show mcp/gh --period month")
+    add_show_args(p_ext_show, "an Extension: its name, or kind/name (skill, agent, mcp) when the name alone "
+                              "matches more than one kind")
     startup_text = ("what each session and Subagent starts with: system prompt, tools, MCP servers (one row each, with its "
         "tools in --json), skills, agents, instruction files and reminders, with tokens per start and "
         "Startup context cost, then the Unaccounted tokens no item explains. "
@@ -1024,6 +1036,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                 + " (default cost); sorting happens before --top")
     p_startup_list.add_argument("--order", choices=("asc", "desc"),
                                 help="sort order (default: numbers high to low, text A to Z)")
+    p_startup_show = add_cmd(
+        p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools",
+        "claude-cost startup show 'system prompt'", "claude-cost startup show mcp/gh --json",
+        "claude-cost startup show instructions//abs/path/CLAUDE.md --period month")
+    add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
+                                  "instructions, reminders) when the name alone matches more than one kind")
     add_cmd(sub, "prices", "list the price table in effect and unpriced models",
             "claude-cost prices", "claude-cost prices --json").add_argument("--json", action="store_true",
                                                                            help=json_help)
@@ -1207,6 +1225,11 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                                                                     args.json)
     if args.command == "startup":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
+        if args.startup_action == "show":
+            return nouns.run_show(
+                nouns.StartupReport(), args.item, open_service=lambda: _service(config, now_fn(), err, selected),
+                today=lambda svc: svc.today(now_fn()), preset=args.period, as_json=args.json, selected=selected,
+                out=out, err=err)
         if args.startup_action == "list":
             return nouns.run_list(
                 nouns.StartupReport(), open_service=lambda: _service(config, now_fn(), err, selected),
@@ -1219,6 +1242,11 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                            args.kind, selected)
     if args.command == "extensions":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
+        if args.extensions_action == "show":
+            return nouns.run_show(
+                nouns.ExtensionsReport(), args.item, open_service=lambda: _service(config, now_fn(), err, selected),
+                today=lambda svc: svc.today(now_fn()), preset=args.period, as_json=args.json, selected=selected,
+                out=out, err=err)
         if args.extensions_action == "list":
             return nouns.run_list(
                 nouns.ExtensionsReport(), open_service=lambda: _service(config, now_fn(), err, selected),
