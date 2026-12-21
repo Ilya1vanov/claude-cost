@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import ingested_main
 from claude_cost import cli, store
 from claude_cost.query import QueryService
 from claude_cost.releases import Release, update_checker
@@ -34,7 +35,7 @@ def installed_version(monkeypatch):
 
 def run(argv, env, releases):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err, releases=releases)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err, releases=releases)
     return code, out.getvalue(), err.getvalue()
 
 

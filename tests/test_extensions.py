@@ -9,7 +9,7 @@ import pytest
 from claude_cost import cli
 from claude_cost.query import Period
 from conftest import NOW
-from helpers import req
+from helpers import ingested_main, req
 
 M = 1_000_000  # output tokens: $20 on the test model
 T = "2026-10-29T10:0{}:00Z"
@@ -92,7 +92,7 @@ def test_rows_sort_by_cost_then_limit_applies(root, service_for):
 
 def _run(argv, env, command="extensions"):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main([command, *argv], env=env, now=NOW, out=out, err=err)
+    code = ingested_main([command, *argv], env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 

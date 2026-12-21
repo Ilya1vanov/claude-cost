@@ -10,7 +10,7 @@ from claude_cost.query import QueryService
 from claude_cost.web import create_app
 
 from conftest import NOW
-from helpers import page_rows, req
+from helpers import ingested_main, page_rows, req
 
 # model claude-opus-5-5: write 1h $8/M; claude-fable-5: input $10/M, output $50/M
 
@@ -107,7 +107,7 @@ def test_findings_are_listed_drains_first_with_unique_ids(root, service_for):
 def test_cli_drains_prints_findings_not_additive_no_total(root, configure):
     _cold_session(root)
     out = io.StringIO()
-    assert cli.main(["drains"], env=configure(root), now=NOW, out=out) == 0
+    assert ingested_main(["drains"], env=configure(root), now=NOW, out=out) == 0
     text = out.getvalue()
     assert "Cold resume: attributed $1.20, avoidable $1.04" in text
     assert "Fable usage" in text and "not additive" in text
@@ -118,18 +118,18 @@ def test_cli_drains_since_and_bad_since(root, configure):
     _cold_session(root)
     env = configure(root)
     out = io.StringIO()
-    assert cli.main(["drains", "--since", "2026-10-31"], env=env, now=NOW, out=out) == 0
+    assert ingested_main(["drains", "--since", "2026-10-31"], env=env, now=NOW, out=out) == 0
     assert "Cold resume: attributed $0.00" in out.getvalue()
     err = io.StringIO()
-    assert cli.main(["drains", "--since", "soon"], env=env, now=NOW, out=io.StringIO(), err=err) == 2
+    assert ingested_main(["drains", "--since", "soon"], env=env, now=NOW, out=io.StringIO(), err=err) == 2
 
 
 def test_cli_config_threshold_applies(root, configure):
     _cold_session(root)
     env = configure(root)
-    assert cli.main(["config", "set", "cold_resume_min_context", "200000"], env=env, out=io.StringIO()) == 0
+    assert ingested_main(["config", "set", "cold_resume_min_context", "200000"], env=env, out=io.StringIO()) == 0
     out = io.StringIO()
-    cli.main(["drains"], env=env, now=NOW, out=out)
+    ingested_main(["drains"], env=env, now=NOW, out=out)
     assert "Cold resume: attributed $0.00" in out.getvalue()
 
 
@@ -337,8 +337,9 @@ def test_findings_on_a_store_from_before_the_change_work_after_the_cli_ingests(r
         conn.execute("DELETE FROM meta WHERE key = 'median_first_context'")
         conn.execute("PRAGMA user_version = 0")  # unversioned: opening it migrates
     conn.close()
+    assert ingested_main(["ingest"], env=env, now=NOW, out=io.StringIO(), err=io.StringIO()) == 0
     out = io.StringIO()
-    assert cli.main(["drains"], env=env, now=NOW, out=out, err=io.StringIO()) == 0
+    assert ingested_main(["drains"], env=env, now=NOW, out=out, err=io.StringIO()) == 0
     assert "Cold resume: attributed $1.20, avoidable $1.04" in out.getvalue()
     check = store.connect(tmp_path / "data" / "store.sqlite", schema=False)
     assert check.execute("SELECT COUNT(*) FROM request_stream").fetchone()[0] == 2

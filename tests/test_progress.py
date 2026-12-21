@@ -7,7 +7,7 @@ import pytest
 from claude_cost import cli, ingest, store
 from claude_cost.progress import Progress
 from conftest import NOW
-from helpers import req
+from helpers import ingested_main, req
 
 
 class Terminal(io.StringIO):
@@ -83,5 +83,5 @@ def test_ingest_reports_the_share_of_new_bytes_read(root, tmp_path):
 def test_a_command_keeps_stdout_clean_and_a_quick_ingest_silent_on_a_terminal(root, configure):
     root.write_transcript("p", "s1", [req("m1", "2026-10-29T10:01:00Z")])
     out, err = io.StringIO(), Terminal()
-    assert cli.main(["today"], env=configure(root), now=NOW, out=out, err=err) == 0
+    assert ingested_main(["today"], env=configure(root), now=NOW, out=out, err=err) == 0
     assert out.getvalue().startswith("Today") and "Reading" not in err.getvalue()

@@ -10,7 +10,7 @@ import pytest
 from claude_cost import cli
 from claude_cost.query import Period
 from conftest import NOW
-from helpers import DataRoot, mcp_result_line, req, skill_body_line, slash_command_line, tool_use_line
+from helpers import ingested_main, DataRoot, mcp_result_line, req, skill_body_line, slash_command_line, tool_use_line
 
 T = "2026-10-29T10:0{}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -63,7 +63,7 @@ def test_a_typed_name_is_not_qualified_by_a_skill_of_an_unselected_root(tmp_path
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 

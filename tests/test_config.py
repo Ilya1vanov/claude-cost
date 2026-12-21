@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import ingested_main
 from claude_cost import cli
 from claude_cost.config import ConfigError, load_config
 
@@ -14,7 +15,7 @@ from conftest import NOW
 
 def run(argv, env, **kw):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err, **kw)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err, **kw)
     return code, out.getvalue(), err.getvalue()
 
 

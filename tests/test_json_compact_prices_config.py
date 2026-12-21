@@ -7,12 +7,12 @@ import pytest
 
 from claude_cost import cli, config
 from conftest import NOW
-from helpers import compact_line, req
+from helpers import ingested_main, compact_line, req
 
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 

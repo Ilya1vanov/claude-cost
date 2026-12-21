@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from helpers import ingested_main
 from claude_cost import cli
 
 from conftest import NOW
@@ -12,7 +13,7 @@ from conftest import NOW
 
 def run(argv, env, **kw):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err, **kw)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err, **kw)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -43,6 +44,7 @@ def test_unwritable_store_is_one_line_exit_1(env, root, monkeypatch):
     def boom(*a, **k):
         raise PermissionError(13, "Permission denied", "store.db")
 
+    run(["ingest"], env)
     monkeypatch.setattr(cli.store, "connect", boom)
     code, _, err = run(["today"], env)
     assert code == 1

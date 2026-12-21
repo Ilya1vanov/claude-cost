@@ -7,7 +7,7 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import DataRoot, req
+from helpers import ingested_main, DataRoot, req
 
 M = 1_000_000  # $20 on opus-5-5
 KEY = r"PROJ-\d+"
@@ -81,7 +81,7 @@ def cenv(two, configure):
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(["spotlight", *argv], env=env, now=NOW, out=out, err=err)
+    code = ingested_main(["spotlight", *argv], env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
