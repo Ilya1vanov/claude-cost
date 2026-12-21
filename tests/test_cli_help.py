@@ -171,3 +171,13 @@ def test_top_reports_non_integer_and_zero(capsys):
             cli.main(["extensions", "--top", value])
         assert e.value.code == 2
         assert message in capsys.readouterr().err
+
+
+def test_every_yes_flag_has_the_same_help(capsys):
+    seen = []
+    for path in leaf_commands(capsys):
+        text = help_of(path, capsys)
+        if "--yes" in text:
+            seen.append(path)
+            assert re.search(r"--yes\s+don't ask for confirmation\n", text), path
+    assert len(seen) >= 3

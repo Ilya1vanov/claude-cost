@@ -59,7 +59,8 @@ def test_default_answer_keeps_data_and_prints_locations(env):
     assert code == 0
     assert asked == ["Also delete your data (Spotlights, settings)? [y/N] "]
     assert all(f.exists() for f in files)
-    assert str(config.store_path.parent) in out and str(config.config_path) in out
+    assert out == ""
+    assert str(config.store_path.parent) in err and str(config.config_path) in err
 
 
 def test_yes_answer_deletes_data(env):
@@ -119,7 +120,7 @@ def test_failed_uninstall_restarts_the_dashboard_that_was_running(env, monkeypat
 def test_uninstall_treats_ended_input_as_cancelled(env, ended):
     code, out, err, log, _ = run(["uninstall"], env, running=True, answer=ended)
     assert code == 0 and log == []
-    assert "Nothing was changed." in out and "Traceback" not in err
+    assert out == "" and "Nothing was changed." in err and "Traceback" not in err
 
 
 def test_uninstall_without_terminal_or_flag_changes_nothing_and_names_both_flags(env):
@@ -136,7 +137,7 @@ def test_uninstall_keep_data_removes_tool_keeps_data_without_asking(env):
     code, out, err, log, asked = run(["uninstall", "--keep-data"], env, terminal=False)
     assert code == 0 and asked == [] and log == [("uninstall",)]
     assert all(f.exists() for f in files)
-    assert str(config.store_path.parent) in out
+    assert out == "" and str(config.store_path.parent) in err
 
 
 def test_uninstall_purge_without_terminal_deletes(env):
@@ -151,3 +152,42 @@ def test_purge_and_keep_data_together_is_a_usage_error(env):
         run(["uninstall", "--purge", "--keep-data"], env)
     assert e.value.code == 2
     assert config.store_path.exists()
+
+
+# --dry-run (ADR-0013, ADR-0017)
+
+def _snapshot(files):
+    return [(f, f.read_bytes() if f.exists() else None) for f in files]
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_uninstall_dry_run_lists_both_outcomes_and_changes_nothing(env, terminal):
+    config, files = data_files(env)
+    from claude_cost import config as config_mod
+    config_mod.ensure_config_file(config.config_path, env)  # the first run writes it; a dry run must not touch it
+    before = _snapshot(files)
+    code, out, err, log, asked = run(["uninstall", "--dry-run"], env, running=True, terminal=terminal)
+    assert code == 0 and err == "" and log == [] and asked == []
+    assert str(config.store_path) in out and "--purge" in out and "--keep-data" in out
+    assert _snapshot(files) == before
+
+
+def test_uninstall_dry_run_wins_over_purge_and_shows_only_that_outcome(env):
+    config, files = data_files(env)
+    code, out, err, log, _ = run(["uninstall", "--dry-run", "--purge"], env)
+    assert code == 0 and log == [] and all(f.exists() for f in files)
+    assert str(config.store_path) in out and "keep" not in out.lower()
+
+
+def test_uninstall_dry_run_keep_data_shows_only_the_kept_outcome(env):
+    config, files = data_files(env)
+    code, out, err, log, _ = run(["uninstall", "--dry-run", "--keep-data"], env)
+    assert code == 0 and log == [] and "would keep" in out.lower() and "remove your data" not in out
+
+
+def test_uninstall_stdout_is_empty_and_it_has_no_yes(env, capsys):
+    code, out, err, *_ = run(["uninstall", "--purge"], env)
+    assert code == 0 and out == "" and "Removed claude-cost and your data." in err
+    with pytest.raises(SystemExit) as e:
+        cli.main(["uninstall", "--yes"])
+    assert e.value.code == 2

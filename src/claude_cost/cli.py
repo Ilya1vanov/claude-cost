@@ -677,7 +677,7 @@ def _confirm(ask: Callable[[str], str], is_terminal: Callable[[], bool], prompt:
     return "yes" if reply.strip().lower() in ("y", "yes") else "no"
 
 
-def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
+def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool, dry_run: bool = False,
                releases: releases_mod.Releases, installer: Installer, dashboard: Dashboard,
                probe_server: Callable[[str], str | None], ask: Callable[[str], str],
                is_terminal: Callable[[], bool], clock=None) -> int:
@@ -698,26 +698,37 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
               "Nothing was changed.", file=err)
         return 1
     if not releases_mod.is_newer(release, current):
-        print(f"claude-cost {current} is up to date.", file=out)
+        if dry_run:
+            print(f"claude-cost {current} is up to date. Nothing to update.", file=out)
+        else:
+            print(f"claude-cost {current} is up to date.", file=err)
+            print(current, file=out)
         return 0
-    print(f"claude-cost {release.version} is available (you have {current}).", file=out)
+    if not (dry_run or yes or is_terminal()):
+        print("claude-cost: no terminal to confirm on, so nothing was updated. Add --yes to update.", file=err)
+        return 2
+    shown = out if dry_run else err
+    print(f"claude-cost {release.version} is available (you have {current}).", file=shown)
     if release.notes.strip():
-        print(f"\n{release.notes.strip()}\n", file=out)
+        print(f"\n{release.notes.strip()}\n", file=shown)
+    if dry_run:
+        print(f"Would update claude-cost {current} to {release.version}:", file=out)
+        for step in ("stop the dashboard, if it is running", "back up your data, if there is a store",
+                     f"install claude-cost {release.version}", "upgrade your data",
+                     "restart the dashboard, if it was running"):
+            print(f"  {step}", file=out)
+        return 0
     if not yes:
         answer = _confirm(ask, is_terminal, "Update now? [y/N] ")
-        if answer == "no terminal":
-            print("claude-cost: no terminal to confirm on, so nothing was updated. Add --yes to update.",
-                  file=err)
-            return 2
         if answer in ("no", "ended"):
-            print("Update cancelled. Nothing was changed.", file=out)
+            print("Update cancelled. Nothing was changed.", file=err)
             return 0
 
     running = probe_server(f"http://{HOST}:{config.port}/") == HEALTH
 
     def restart() -> None:
         if running:
-            print("Restarting the dashboard...", file=out)
+            print("Restarting the dashboard...", file=err)
             try:
                 dashboard.start()
             except InstallError as e:
@@ -725,21 +736,21 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
 
     try:
         if running:
-            print("Stopping the dashboard...", file=out)
+            print("Stopping the dashboard...", file=err)
             dashboard.stop(config.port)
     except InstallError as e:
         print(f"claude-cost: {e}. Nothing changed.", file=err)
         return 1
     try:
         if config.store_path.exists():
-            print("Backing up your data...", file=out)
+            print("Backing up your data...", file=err)
             store.backup(config.store_path, current)
     except (OSError, sqlite3.Error) as e:
         print(f"claude-cost: {e}. Nothing changed.", file=err)
         restart()
         return 1
 
-    print(f"Installing claude-cost {release.version}...", file=out)
+    print(f"Installing claude-cost {release.version}...", file=err)
     try:
         with _reporting(err, clock) as progress:
             progress("Downloading and installing")
@@ -748,7 +759,7 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
         print(f"claude-cost: the install failed: {e}\nNothing changed: you are still on {current}.", file=err)
         restart()
         return 1
-    print("Upgrading your data...", file=out)
+    print("Upgrading your data...", file=err)
     try:
         with _reporting(err, clock) as progress:
             progress("Upgrading your data")
@@ -764,11 +775,12 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
         restart()
         return 1
     restart()
-    print(f"Updated to {release.version}.", file=out)
+    print(f"Updated to {release.version}.", file=err)
+    print(release.version, file=out)
     return 0
 
 
-def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, installer: Installer,
+def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, dry_run: bool = False, installer: Installer,
                   dashboard: Dashboard, probe_server: Callable[[str], str | None],
                   ask: Callable[[str], str], is_terminal: Callable[[], bool]) -> int:
     from .web import HEALTH
@@ -781,6 +793,9 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
     data = [store_file, *store_file.parent.glob(f"{store_file.name}-*"),
             *store_file.parent.glob(f"{store_file.name}.*.bak"),
             store_file.parent / releases_mod.CACHE_FILE, config.config_path]
+    if dry_run:
+        _uninstall_preview(out, store_file, data, config.config_path, purge, keep_data)
+        return 0
     if purge or keep_data:
         delete = purge
     else:
@@ -790,22 +805,22 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
                   "Add --purge to also delete your data, or --keep-data to keep it.", file=err)
             return 2
         if answer == "ended":
-            print("Uninstall cancelled. Nothing was changed.", file=out)
+            print("Uninstall cancelled. Nothing was changed.", file=err)
             return 0
         delete = answer == "yes"
     running = probe_server(f"http://{HOST}:{config.port}/") == HEALTH
     stopped = False
     try:
         if running:
-            print("Stopping the dashboard...", file=out)
+            print("Stopping the dashboard...", file=err)
             dashboard.stop(config.port)
             stopped = True
-        print("Removing claude-cost...", file=out)
+        print("Removing claude-cost...", file=err)
         installer.uninstall()
     except InstallError as e:
         print(f"claude-cost: {e}. Nothing was deleted.", file=err)
         if stopped:
-            print("Restarting the dashboard...", file=out)
+            print("Restarting the dashboard...", file=err)
             try:
                 dashboard.start()
             except InstallError as again:
@@ -818,12 +833,28 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
             store_file.parent.rmdir()
         except OSError:
             pass  # not empty: it holds something that is not ours
-        print("Removed claude-cost and your data.", file=out)
+        print("Removed claude-cost and your data.", file=err)
     else:
-        print("Removed claude-cost. Your data was kept:", file=out)
-        print(f"  Store and update-check cache: {store_file.parent}", file=out)
-        print(f"  Settings: {config.config_path}", file=out)
+        print("Removed claude-cost. Your data was kept:", file=err)
+        print(f"  Store and update-check cache: {store_file.parent}", file=err)
+        print(f"  Settings: {config.config_path}", file=err)
     return 0
+
+
+def _uninstall_preview(out, store_file: Path, data: list[Path], config_path: Path, purge: bool,
+                       keep_data: bool) -> None:
+    """The `uninstall --dry-run` preview: both outcomes, or only the one `--purge`/`--keep-data` chose."""
+    present = [str(path) for path in data if path.exists()]
+    print("Would remove claude-cost (uv tool uninstall).", file=out)
+    if not keep_data:
+        print("With --purge, also would remove your data:" if not purge else "Would also remove your data:",
+              file=out)
+        for path in present or ["(no data files found)"]:
+            print(f"  {path}", file=out)
+    if not purge:
+        print("With --keep-data, would keep your data:" if not keep_data else "Would keep your data:", file=out)
+        print(f"  Store and update-check cache: {store_file.parent}", file=out)
+        print(f"  Settings: {config_path}", file=out)
 
 
 def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err,
@@ -1122,14 +1153,18 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
     p_ingest.add_argument("--rebuild", action="store_true",
                           help="re-read every transcript that still exists and recompute all requests")
-    p_update = add_cmd(sub, "update", "install the latest Release", "claude-cost update", "claude-cost update --yes")
+    p_update = add_cmd(sub, "update", "install the latest Release", "claude-cost update", "claude-cost update --dry-run", "claude-cost update --yes")
     p_update.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    p_update.add_argument("--dry-run", action="store_true",
+                          help="print the latest Release, its notes and the steps, and change nothing")
     p_uninstall = add_cmd(sub, "uninstall", "remove claude-cost (never uv)",
-                          "claude-cost uninstall", "claude-cost uninstall --keep-data", "claude-cost uninstall --purge")
+                          "claude-cost uninstall --dry-run", "claude-cost uninstall --keep-data", "claude-cost uninstall --purge")
     uninstall_data = p_uninstall.add_mutually_exclusive_group()
     uninstall_data.add_argument("--purge", action="store_true", help="also delete your data, without asking")
     uninstall_data.add_argument("--keep-data", action="store_true",
                                 help="keep your data (Spotlights, settings), without asking")
+    p_uninstall.add_argument("--dry-run", action="store_true",
+                             help="print what would be removed and kept, and change nothing")
     add_cmd(sub, "migrate", "bring the store up to date with this version", "claude-cost migrate")
     p_serve = add_cmd(sub, "serve", "start the web dashboard on 127.0.0.1",
                       "claude-cost serve", "claude-cost serve --browser none")
@@ -1179,7 +1214,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp = add_cmd(spot_sub, "delete", "delete a Spotlight",
                  "claude-cost spotlight delete Checkout --dry-run", "claude-cost spotlight delete Checkout --yes")
     sp.add_argument("name", help="id, key or unique name")
-    sp.add_argument("--yes", action="store_true", help="delete without asking")
+    sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and change nothing")
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
@@ -1278,11 +1313,12 @@ def _run_drains(args, config, now_fn, err, out, selected, clock) -> int:
 def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, focus_tab,
               probe_server, update_available, releases, installer, dashboard, ask, is_terminal, clock) -> int:
     if args.command == "update":
-        return cmd_update(config, env, out, err, yes=args.yes, releases=releases or releases_mod.github_latest,
+        return cmd_update(config, env, out, err, yes=args.yes, dry_run=args.dry_run, releases=releases or releases_mod.github_latest,
                           installer=installer or UvToolInstaller(), dashboard=dashboard or Dashboard(),
                           probe_server=probe_server or _probe_server, ask=ask, is_terminal=is_terminal, clock=clock)
     if args.command == "uninstall":
-        return cmd_uninstall(config, out, err, purge=args.purge, keep_data=args.keep_data, installer=installer or UvToolInstaller(),
+        return cmd_uninstall(config, out, err, purge=args.purge, keep_data=args.keep_data, dry_run=args.dry_run,
+                             installer=installer or UvToolInstaller(),
                              dashboard=dashboard or Dashboard(), probe_server=probe_server or _probe_server,
                              ask=ask, is_terminal=is_terminal)
     if args.command == "migrate":
