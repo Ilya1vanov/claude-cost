@@ -1,7 +1,7 @@
 """Computed results (ADR-0019): the results of the slowest queries, kept in the store so the next
 identical query reads them instead of computing them again.
 
-A result is stored as JSON (never pickle: a store file must not be able to run code) under a key
+A result is stored as zlib-compressed JSON (never pickle: a store file must not be able to run code) under a key
 that names the query and everything besides the data that can change it. It is valid only for the
 data it was computed from: `clear`, called in the same transaction as every change to that data,
 empties the table and moves the stamp. A reader notes the stamp before it computes and saves its
@@ -18,6 +18,7 @@ import importlib
 from importlib import metadata
 import json
 import sqlite3
+import zlib
 from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
@@ -27,6 +28,7 @@ LIMIT_BYTES = 64 * 1024 * 1024  # of stored results; the least recently used go 
 LOCK_WAIT_SECONDS = 0.05  # the longest a read waits on a lock held by an ingest
 
 T = TypeVar("T")
+_MISS = object()  # no stored value: none, or one that cannot be read
 
 
 def clear(conn: sqlite3.Connection) -> None:
@@ -47,13 +49,16 @@ def key(method: str, args: list, inputs: dict) -> str:
 
 def fetch(conn: sqlite3.Connection, key: str, compute: Callable[[], T]) -> T:
     """The stored result for `key`, else `compute()`, which is then stored. `conn` is any connection
-    to the store; it is only used to find the file, and is never written."""
+    to the store; it is only used to find the file, and is never written. Inside a transaction of
+    `conn` its snapshot may be older than the stamp read here, so the result is computed and not kept."""
     path = _path(conn)
-    stamp = None if path is None else _read(path, key)
-    if isinstance(stamp, tuple):  # (value,): a hit
-        return stamp[0]
+    if path is None or conn.in_transaction:
+        return compute()
+    stamp, stored = _read(path, key)
+    if stored is not _MISS:
+        return stored
     value = compute()
-    if path is not None and stamp is not None:
+    if stamp is not None:
         _save(path, key, stamp, value)
     return value
 
@@ -70,9 +75,9 @@ def _open(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path, timeout=LOCK_WAIT_SECONDS, isolation_level=None)
 
 
-def _read(path: Path, key: str):
-    """`(value,)` for a stored result that is current; else the stamp to compute under, or None
-    when the store cannot be read now (then nothing is saved either)."""
+def _read(path: Path, key: str) -> tuple[int | None, Any]:
+    """(stamp, stored value): the stamp to compute under and the value if one is stored and current,
+    else `_MISS`. The stamp is None when the store cannot be read now (then nothing is saved either)."""
     try:
         conn = _open(path)
         try:
@@ -80,21 +85,21 @@ def _read(path: Path, key: str):
             row = conn.execute("SELECT value FROM computed_results WHERE key = ? AND stamp = ?",
                                (key, stamp)).fetchone()
             if row is None:
-                return stamp
+                return stamp, _MISS
             try:
                 value = decode(row[0])
             except Exception:  # unreadable: a miss, and the computed result replaces it
-                return stamp
+                return stamp, _MISS
             try:
                 conn.execute("UPDATE computed_results SET last_used = "
                              "(SELECT COALESCE(MAX(last_used), 0) + 1 FROM computed_results) WHERE key = ?", (key,))
             except sqlite3.Error:  # locked by an ingest: the result is served anyway
                 pass
-            return (value,)
+            return stamp, value
         finally:
             conn.close()
     except sqlite3.Error:
-        return None
+        return None, _MISS
 
 
 def _save(path: Path, key: str, stamp: int, value: object) -> None:
@@ -197,8 +202,8 @@ def _dec(v: Any) -> Any:
 
 
 def encode(value: object) -> bytes:
-    return json.dumps(_enc(value), separators=(",", ":")).encode()
+    return zlib.compress(json.dumps(_enc(value), separators=(",", ":")).encode(), 1)
 
 
 def decode(blob: bytes) -> object:
-    return _dec(json.loads(blob))
+    return _dec(json.loads(zlib.decompress(blob)))

@@ -423,6 +423,47 @@ def test_the_least_recently_used_go_first_and_the_limit_counts_stored_bytes(db, 
     assert len(big) == 100_000 and [r[0] for r in rows(db)] == ["a", "c"]  # not stored, nothing evicted
 
 
+def test_a_stored_result_is_compressed_and_size_counts_the_compressed_bytes(db):
+    store.connect(db).close()
+    conn = sqlite3.connect(db)
+    value = ["a long line of the same words " * 50] * 100
+    assert computed_results.fetch(conn, "k", lambda: value) == value
+    (stored, size), = sqlite3.connect(db).execute("SELECT value, size FROM computed_results").fetchall()
+    assert size == len(stored) < len(json.dumps(value)) / 10
+    assert computed_results.fetch(conn, "k", lambda: pytest.fail("stored")) == value
+
+
+def test_an_uncompressed_or_corrupt_stored_result_is_a_miss(db):
+    store.connect(db).close()
+    conn = sqlite3.connect(db)
+    assert computed_results.fetch(conn, "k", lambda: [1]) == [1]
+    raw = sqlite3.connect(db)
+    for bad in (json.dumps([2]).encode(), computed_results.encode([2])[:-4]):
+        raw.execute("UPDATE computed_results SET value = ?", (bad,))
+        raw.commit()
+        assert computed_results.fetch(conn, "k", lambda: [3]) == [3]  # computed again, and replaces it
+        assert computed_results.fetch(conn, "k", lambda: pytest.fail("replaced")) == [3]
+    raw.close()
+
+
+def test_a_caller_inside_a_transaction_computes_and_saves_nothing(db):
+    store.connect(db).close()
+    sqlite3.connect(db).execute("PRAGMA journal_mode = WAL").close()  # a snapshot can then go stale
+    conn = sqlite3.connect(db)
+    conn.execute("BEGIN")  # its snapshot may be older than the stamp a fresh connection reads
+    conn.execute("SELECT 1 FROM computed_results").fetchall()
+    assert conn.in_transaction
+    other = sqlite3.connect(db)
+    other.execute("UPDATE computed_results_stamp SET stamp = stamp + 1")  # an ingest lands meanwhile
+    other.commit()
+    other.close()
+    assert computed_results.fetch(conn, "k", lambda: [1]) == [1]
+    assert rows(db) == []
+    conn.rollback()
+    assert computed_results.fetch(conn, "k", lambda: [1]) == [1]
+    assert len(rows(db)) == 1  # outside a transaction it is saved as before
+
+
 # --- what is never stored ---
 
 def test_a_spotlight_query_is_never_stored(root, db):
