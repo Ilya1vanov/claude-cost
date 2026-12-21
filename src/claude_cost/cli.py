@@ -1054,7 +1054,6 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost startup show instructions//abs/path/CLAUDE.md --period month")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
                                   "instructions, reminders) when the name alone matches more than one kind")
-    keep = argparse.SUPPRESS
     p_drains_list = add_cmd(
         p_drains_sub, "list", "one table of Drains then Opportunities, without their details; "
         "all time unless you choose a Period. Avoidable spend overlaps between findings: never add it up",
