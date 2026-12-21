@@ -953,11 +953,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p = add_cmd(sub, name, text, *examples)
         add_root(p)
         p.add_argument("--json", action="store_true", help=json_help)
-    p_drains = add_cmd(sub, "drains", "list findings: Drains and Opportunities",
-                       "claude-cost drains", "claude-cost drains --since 7d --json")
+    drains_text = "Drains and Opportunities (all time unless you choose a Period)"
+    p_drains = add_cmd(sub, "drains", drains_text + ". Bare `drains` is deprecated: use `drains list` or `drains show`",
+                       "claude-cost drains list", "claude-cost drains show cold-resume")
     p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
     add_root(p_drains)
     p_drains.add_argument("--json", action="store_true", help=json_help)
+    p_drains_sub = p_drains.add_subparsers(dest="drains_action", title="subcommands")
     p_compact = add_cmd(sub, "compact", "show the learned Compact threshold per model (stderr echoes `Period: all time` and `Data roots:`)",
                         "claude-cost compact", "claude-cost compact --json")
     p_compact.add_argument("--json", action="store_true", help=json_help)
@@ -1057,6 +1059,34 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost startup show instructions//abs/path/CLAUDE.md --period month")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
                                   "instructions, reminders) when the name alone matches more than one kind")
+    p_drains_list = add_cmd(
+        p_drains_sub, "list", "one table of Drains then Opportunities, without their details; "
+        "all time unless you choose a Period. Avoidable spend overlaps between findings: never add it up",
+        "claude-cost drains list --sort avoidable --top 5",
+        "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
+        "claude-cost drains list --until 2026-10-31")
+    p_drains_list.add_argument("--period", choices=PERIOD_MODES, default=keep,
+                               help="a Period preset, as on the dashboard (default: all time)")
+    drains_since_help = ("a custom Period from this date (2026-10-01) or N days back (7d) through today, or "
+                         "--until; not with --period")
+    p_drains_list.add_argument("--since", metavar="DATE|Nd", default=keep, help=drains_since_help)
+    p_drains_list.add_argument("--until", metavar="DATE",
+                               help="count up to this date (2026-10-31), included; alone it means all time up to "
+                                    "that day")
+    p_drains_list.add_argument("--top", type=_positive_int, metavar="N", help="only the first N rows, after sorting")
+    p_drains_list.add_argument("--json", action="store_true", default=keep, help=json_help)
+    p_drains_list.add_argument("--root", action="append", default=keep, help=root_help)
+    drains_keys = [c.name for c in nouns.DrainsReport.columns]
+    p_drains_list.add_argument("--sort", metavar="KEY", help="sort by a column: " + ", ".join(drains_keys)
+                               + " (default: Drains then Opportunities, in detector order; avoidable ranks by its "
+                               "lower bound); sorting happens before --top")
+    p_drains_list.add_argument("--order", choices=("asc", "desc"),
+                               help="sort order (default: numbers high to low, text A to Z)")
+    p_drains_show = add_cmd(
+        p_drains_sub, "show", "one Drain or Opportunity: its figures, formula, detail and rows",
+        "claude-cost drains show cold-resume", "claude-cost drains show cold-resume --json",
+        "claude-cost drains show cold-resume --period month")
+    add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)")
     prices_text = "the price table in effect ($ per million tokens), the web search fee and unpriced models"
     p_prices = add_cmd(sub, "prices", prices_text + ". Bare `prices` is deprecated: use `prices list`",
                        "claude-cost prices list", "claude-cost prices show claude-opus-5-5")
@@ -1225,6 +1255,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     return code
 
 
+def _run_drains(args, config, now_fn, err, out, selected) -> int:
+    common = dict(open_service=lambda progress: _service(config, now_fn(), err, selected, progress),
+                  today=lambda svc: svc.today(now_fn()), preset=getattr(args, "period", None),
+                  as_json=args.json, selected=selected, out=out, err=err, reporting=lambda: _reporting(err))
+    if args.drains_action == "show":
+        return nouns.run_show(nouns.DrainsReport(), args.item, **common)
+    return nouns.run_list(nouns.DrainsReport(), kinds=None, sort=args.sort, order=args.order, top=args.top,
+                          since=args.since, until=args.until, **common)
+
+
 def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, focus_tab,
               probe_server, update_available, releases, installer, dashboard, ask, is_terminal) -> int:
     if args.command == "update":
@@ -1244,6 +1284,11 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         if args.command == "compact":
             return cmd_compact(config, now_fn(), out, err, selected, args.json)
         if args.command == "drains":
+            if args.drains_action:
+                return _run_drains(args, config, now_fn, err, out, selected)
+            print("claude-cost: `claude-cost drains` without a subcommand is deprecated; "
+                  "use `claude-cost drains list` or `claude-cost drains show <id>`. "
+                  "It will be removed in the next major release.", file=err)
             try:
                 return cmd_drains(config, now_fn(), out, err, args.since, selected, args.json)
             except ConfigError as e:

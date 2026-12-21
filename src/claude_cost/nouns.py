@@ -14,6 +14,7 @@ from typing import Any, Callable, Protocol, Sequence
 from . import explore, localtime, pricing
 from .progress import quiet
 from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, Period, resolve_periods
+from .findings.core import DRAIN, OPPORTUNITY, format_avoidable
 from .roots import DataRootInfo
 from .startup import DEFAULT_TOP as STARTUP_TOP
 from .startup import KINDS as STARTUP_KINDS
@@ -55,10 +56,17 @@ class Scope:
     model: str | None = None        # "all" or an id; None: the noun has no model filter
     today: date | None = None
     dated: bool = True              # False: no Period line (`prices` has no Period at all)
+    until: date | None = None       # all time up to this day (`drains --until` alone); period is None
+
+    @property
+    def bounds(self) -> tuple[date | None, date | None]:
+        """(first day, last day) counted; None is open: all time has neither."""
+        return (self.period.start, self.period.end) if self.period else (None, self.until)
 
     def header_lines(self) -> list[str]:
-        lines = [] if not self.dated else ["Period: all time" if self.period is None
-                 else f"Period: {self.period.start} to {self.period.end} ({self.preset})"]
+        lines = [] if not self.dated else [
+            f"Period: {self.period.start} to {self.period.end} ({self.preset})" if self.period
+            else f"Period: up to {self.until} ({self.preset})" if self.until else "Period: all time"]
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
         if self.sort:
@@ -134,6 +142,79 @@ class ExtensionsReport:
     @staticmethod
     def ident(r) -> tuple[str, str]:
         return r.kind, r.name
+
+
+@dataclass
+class DrainLine:
+    """One finding as a `drains list` row: its figures, with requests and sessions counted."""
+    id: str
+    kind: str
+    title: str
+    attributed: float
+    avoidable: float | None         # the lower bound: what `--sort avoidable` ranks by (ADR-0006)
+    avoidable_high: float | None
+    estimated: bool
+    requests: int
+    sessions: int
+    finding: Any = dataclasses.field(repr=False, default=None)
+
+
+def drain_json(f) -> dict:
+    """A finding as JSON: avoidable stays a low-high range, never totalled."""
+    return {"id": f.id, "kind": f.kind, "title": f.title, "attributed": f.attributed,
+            "avoidable_low": f.avoidable,
+            "avoidable_high": None if f.avoidable is None else
+            (f.avoidable if f.avoidable_high is None else f.avoidable_high),
+            "estimated": f.estimated, "requests": len(f.requests), "sessions": len(f.sessions),
+            "formula": f.formula, "detail": f.detail}
+
+
+def finding_detail(f) -> list[str]:
+    """A finding's formula, detail and table rows, as the bare `drains` prints them."""
+    lines = [f.formula + (f" [{f.detail}]" if f.detail else "")] if f.formula else []
+    if f.table:  # one line per row; a collapsible cell shows its summary
+        lines += ["  ".join(c if isinstance(c, str) else c.summary for c in row) for row in f.table.rows]
+    return lines
+
+
+class DrainsReport:
+    noun = "drains"
+    kinds = ()
+    all_time_default = True         # no `--period`, `--since` or `--until`: every request
+    default_sort = "kind"           # Drains before Opportunities; the stable sort keeps detector order
+    columns = (
+        Column("id", "id", TEXT, lambda r: r.id),
+        Column("kind", "kind", TEXT, lambda r: r.kind, 11),
+        Column("title", "title", TEXT, lambda r: r.title),
+        Column("attributed", "attributed", NUMBER, lambda r: f"${r.attributed:.2f}", 10),
+        Column("avoidable", "avoidable", NUMBER,
+               lambda r: "n/a" if r.avoidable is None else format_avoidable(r.avoidable, r.avoidable_high, r.estimated),
+               9),
+        Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
+        Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions)),
+    )
+
+    def rows(self, svc, scope: Scope, progress) -> list[DrainLine]:
+        since, until = scope.bounds
+        found = svc.findings(since, until, progress=progress)
+        return [DrainLine(f.id, f.kind, f.title, f.attributed, f.avoidable, f.avoidable_high, f.estimated,
+                          len(f.requests), len(f.sessions), f)
+                for kind in (DRAIN, OPPORTUNITY) for f in found if f.kind == kind]
+
+    @staticmethod
+    def ident(r) -> tuple[str, str]:
+        return "", r.id
+
+    @staticmethod
+    def row_json(r) -> dict:
+        return {k: v for k, v in drain_json(r.finding).items() if k not in ("formula", "detail")}
+
+    @staticmethod
+    def item_json(svc, r) -> dict:
+        return drain_json(r.finding)
+
+    def detail(self, svc, scope: Scope, r) -> list[str]:
+        return finding_detail(r.finding)
 
 
 class PricesReport:
@@ -299,14 +380,14 @@ def parse_until(text: str) -> date:
 
 
 def check_period_options(noun: str, preset: str | None, since: str | None, until: str | None,
-                         verb: str = "list") -> None:
+                         verb: str = "list", until_alone: bool = False) -> None:
     """The checks that need no data. `preset` is None when `--period` was not given. A noun whose
-    `--until` may stand alone (drains) skips the `--until` check by not calling this."""
+    `--until` may stand alone (drains) passes `until_alone`."""
     example = f"claude-cost {noun} {verb} --since 2026-10-01 --until 2026-10-31"
     if preset is not None and (since is not None or until is not None):
         raise PeriodError(f"--period cannot be combined with --since or --until; "
                           f"use one or the other. Example: {example}")
-    if until is not None and since is None:
+    if until is not None and since is None and not until_alone:
         raise PeriodError(f"--until needs --since. Example: {example}")
 
 
@@ -356,6 +437,12 @@ def format_table(report: Report, rows: Sequence) -> str:
     return "\n".join([fmt([c.name for c in report.columns])] + [fmt(row) for row in cells])
 
 
+def open_ended(report: Report, preset: str | None, since: str | None) -> bool:
+    """True when a noun that counts all time by default was given no preset and no `--since`: it counts
+    everything, up to `--until` if given."""
+    return getattr(report, "all_time_default", False) and preset is None and since is None
+
+
 def _roots(report, selected: Sequence[DataRootInfo]) -> tuple[str, ...]:
     return tuple(r.name for r in selected) if getattr(report, "roots", True) else ()
 
@@ -379,13 +466,20 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Calla
     all_time = getattr(report, "all_time", False)
     try:
         if not all_time:
-            check_period_options(report.noun, preset, since, until)
+            check_period_options(report.noun, preset, since, until,
+                                 until_alone=getattr(report, "all_time_default", False))
         with reporting() as progress:
             svc = open_service(progress)
-            period, preset = ((None, preset) if all_time
-                              else resolve_period_options(preset, since, until, today(svc)))
+            end = None
+            if open_ended(report, preset, since):
+                period, preset = None, "custom" if until is not None else "all time"
+                end = parse_until(until) if until is not None else None
+            else:
+                period, preset = ((None, preset) if all_time
+                                  else resolve_period_options(preset, since, until, today(svc)))
             scope = Scope(period, preset, (kinds or report.kinds) if report.kinds else None, report.kinds, sort,
-                          order or col.natural, _roots(report, selected), **_prices_scope(report, "all", svc, today))
+                          order or col.natural, _roots(report, selected), until=end,
+                          **_prices_scope(report, "all", svc, today))
             for line in scope.header_lines():
                 print(line, file=err)
             all_rows = report.rows(svc, scope, progress)
@@ -460,13 +554,19 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
     all_time = getattr(report, "all_time", False)
     try:
         if not all_time:
-            check_period_options(report.noun, preset, since, until, "show")
+            check_period_options(report.noun, preset, since, until, "show",
+                                 until_alone=getattr(report, "all_time_default", False))
         with reporting() as progress:
             svc = open_service(progress)
-            period, preset = ((None, preset or DEFAULT_PERIOD_MODE) if all_time
-                              else resolve_period_options(preset, since, until, today(svc)))
+            end = None
+            if open_ended(report, preset, since):
+                period, preset = None, "custom" if until is not None else "all time"
+                end = parse_until(until) if until is not None else None
+            else:
+                period, preset = ((None, preset or DEFAULT_PERIOD_MODE) if all_time
+                                  else resolve_period_options(preset, since, until, today(svc)))
             scope = Scope(period, preset, report.kinds or None, report.kinds, None, None,
-                          _roots(report, selected), **_prices_scope(report, item, svc, today))
+                          _roots(report, selected), until=end, **_prices_scope(report, item, svc, today))
             for line in scope.header_lines():
                 print(line, file=err)
             rows = report.rows(svc, scope, progress)
