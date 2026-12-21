@@ -3,12 +3,14 @@ filter lines on stderr, the text table and `--json`). A noun supplies a `Report`
 (ADR-0017). Only `list`, for `extensions` and `startup` so far; later nouns and `show` build on the same shapes."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Protocol, Sequence
 
+from .progress import quiet
 from .query import EXTENSION_KINDS, Period, resolve_periods
 from .roots import DataRootInfo
 from .startup import DEFAULT_TOP as STARTUP_TOP
@@ -60,7 +62,7 @@ class Report(Protocol):
     columns: tuple[Column, ...]
     default_sort: str
 
-    def rows(self, svc, scope: Scope) -> list: ...
+    def rows(self, svc, scope: Scope, progress) -> list: ...
 
 
 def _date(d: date | None) -> str | None:
@@ -83,7 +85,7 @@ class SpotlightsReport:
         Column("includes", "includes", NUMBER, lambda r: str(r.includes)),
     )
 
-    def rows(self, svc, scope: Scope) -> list:
+    def rows(self, svc, scope: Scope, progress) -> list:
         return svc.spotlights()
 
     @staticmethod
@@ -111,8 +113,8 @@ class ExtensionsReport:
                else f"{'~' if r.kind == 'mcp' else ''}${r.avg_per_invocation:.2f}"),
     )
 
-    def rows(self, svc, scope: Scope) -> list:
-        return svc.top_extensions(scope.period, scope.kinds, None)
+    def rows(self, svc, scope: Scope, progress) -> list:
+        return svc.top_extensions(scope.period, scope.kinds, None, progress)
 
 
 def fmt_tokens(n: int) -> str:
@@ -172,8 +174,8 @@ class StartupReport:
         Column("last loaded", "last_loaded", NUMBER, lambda r: r.day, left=True),
     )
 
-    def rows(self, svc, scope: Scope) -> StartupRows:
-        ledger = svc.startup(scope.period, scope.kinds)
+    def rows(self, svc, scope: Scope, progress) -> StartupRows:
+        ledger = svc.startup(scope.period, scope.kinds, progress)
         rows = StartupRows(
             StartupLine(**{f.name: getattr(r, f.name) for f in dataclasses.fields(ItemRow)},
                         day=svc.local_time(r.last_loaded).date().isoformat()) for r in ledger.rows)
@@ -219,22 +221,24 @@ def format_table(report: Report, rows: Sequence) -> str:
     return "\n".join([fmt([c.name for c in report.columns])] + [fmt(row) for row in cells])
 
 
-def run_list(report: Report, *, open_service: Callable[[], Any], today: Callable[[Any], date], preset: str,
+def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Callable[[Any], date], preset: str,
              kinds: tuple[str, ...] | None, sort: str | None, order: str | None, top: int | None,
-             as_json: bool, selected: Sequence[DataRootInfo], out, err, show_all: bool = False) -> int:
+             as_json: bool, selected: Sequence[DataRootInfo], out, err, show_all: bool = False,
+             reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet)) -> int:
     """`<noun> list`. An unknown sort key exits 2 before anything is read."""
     sort = sort or report.default_sort
     if sort not in sort_keys(report):
         print(f"claude-cost: unknown sort key {sort!r}; choose from {', '.join(sort_keys(report))}", file=err)
         return 2
     col = next(c for c in report.columns if c.name == sort)
-    svc = open_service()
-    period = None if getattr(report, "all_time", False) else resolve_periods(preset, today(svc))[0]
-    scope = Scope(period, preset, (kinds or report.kinds) if report.kinds else None, report.kinds, sort,
-                  order or col.natural, tuple(r.name for r in selected))
-    for line in scope.header_lines():
-        print(line, file=err)
-    all_rows = report.rows(svc, scope)
+    with reporting() as progress:
+        svc = open_service(progress)
+        period = None if getattr(report, "all_time", False) else resolve_periods(preset, today(svc))[0]
+        scope = Scope(period, preset, (kinds or report.kinds) if report.kinds else None, report.kinds, sort,
+                      order or col.natural, tuple(r.name for r in selected))
+        for line in scope.header_lines():
+            print(line, file=err)
+        all_rows = report.rows(svc, scope, progress)
     rows = sort_rows(report, all_rows, scope.sort, scope.order)
     limit = None if show_all else top or getattr(report, "default_top", None)
     if limit:

@@ -1209,10 +1209,10 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.startup_action == "list":
             return nouns.run_list(
-                nouns.StartupReport(), open_service=lambda: _service(config, now_fn(), err, selected),
+                nouns.StartupReport(), open_service=lambda progress: _service(config, now_fn(), err, selected, progress),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
-                show_all=args.all)
+                show_all=args.all, reporting=lambda: _reporting(err))
         print("claude-cost: `claude-cost startup` without a subcommand is deprecated; "
               "use `claude-cost startup list`. It will be removed in the next major release.", file=err)
         return cmd_startup(config, now_fn(), out, err, args.period, args.top, args.all, args.json,
@@ -1221,9 +1221,10 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.extensions_action == "list":
             return nouns.run_list(
-                nouns.ExtensionsReport(), open_service=lambda: _service(config, now_fn(), err, selected),
+                nouns.ExtensionsReport(), open_service=lambda progress: _service(config, now_fn(), err, selected, progress),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, kinds=args.kind, sort=args.sort,
-                order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err)
+                order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
+                reporting=lambda: _reporting(err))
         print("claude-cost: `claude-cost extensions` without a subcommand is deprecated; "
               "use `claude-cost extensions list`. It will be removed in the next major release.", file=err)
         return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, args.kind, selected)
@@ -1240,10 +1241,10 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
             if args.spotlight_action == "list" and not args.dismissed:
                 return nouns.run_list(
-                    nouns.SpotlightsReport(), open_service=lambda: _service(config, now_fn(), err, selected),
+                    nouns.SpotlightsReport(), open_service=lambda progress: _service(config, now_fn(), err, selected, progress),
                     today=lambda svc: svc.today(now_fn()), preset=DEFAULT_PERIOD_MODE, kinds=None,
                     sort=args.sort, order=args.order, top=None, as_json=args.json, selected=selected,
-                    out=out, err=err)
+                    out=out, err=err, reporting=lambda: _reporting(err))
             return cmd_spotlight(args, config, now_fn(), out, err, selected, ask, is_terminal)
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
