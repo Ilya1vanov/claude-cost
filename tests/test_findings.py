@@ -1,10 +1,11 @@
 """Seam 1: findings (Drains and Opportunities) through the query service; seam 2: CLI and pages."""
 import io
+from dataclasses import replace
 from datetime import date
 
 import pytest
 
-from claude_cost import cli, ingest, pricing, store
+from claude_cost import cli, findings, ingest, pricing, store
 from claude_cost.query import QueryService
 from claude_cost.web import create_app
 
@@ -407,3 +408,20 @@ def test_ingest_classifies_only_the_streams_that_gained_requests(root, tmp_path)
     ingest.ingest(conn, [root.path])
     gaps = dict(conn.execute("SELECT message_id, gap FROM request_stream").fetchall())
     assert gaps["q1"] == 12345 and gaps["n1"] == 300
+
+
+# --- a finding's own page: only its detector, at most 100 rows, one order ---
+
+def test_a_findings_page_runs_only_its_own_detector(root, service_for, monkeypatch):
+    _cold_session(root)
+    ran = []
+
+    def spied(d):
+        return replace(d, detect=lambda ctx: ran.append(d.id) or d.detect(ctx))
+    defs = [spied(d) for d in findings.all_findings()]
+    monkeypatch.setattr(findings, "all_findings", lambda: defs)
+    client = create_app(lambda: service_for(root), lambda: NOW).test_client()
+    assert "$1.04" in client.get("/findings/cold-resume").get_data(as_text=True)
+    assert ran == ["cold-resume"]
+    assert client.get("/findings/nope").status_code == 404
+    assert ran == ["cold-resume"]

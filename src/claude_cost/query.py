@@ -1345,11 +1345,14 @@ class QueryService:
                  until: date | None = None) -> list[findings_mod.Finding]:
         """Every Drain, then every Opportunity, over requests from local day `since` through
         `until` (all history when None). Findings overlap: never sum their avoidable figures."""
+        return self._detect(findings_mod.all_findings(), since, until)
+
+    def _detect(self, defs, since: date | None, until: date | None = None) -> list[findings_mod.Finding]:
+        """The findings of `defs` alone: no other detector runs."""
         lo = day_start(since, self._tz) if since else None
         hi = day_end(until, self._tz) if until else None
         rows = findings_mod.load_rows(self._conn, self._tz, lo, hi)
         by_id = {r.message_id: r for r in rows}
-        defs = findings_mod.all_findings()
         ctx = findings_mod.FindingContext(rows, self._thresholds, findings_mod.all_thresholds(),
                                           self._table, self._conn,
                                           self.compact_thresholds(), self._compare_model,
@@ -1367,9 +1370,9 @@ class QueryService:
         return sorted(hits, key=lambda f: (-f.attributed, f.id))[:top_n]
 
     def finding(self, finding_id: str, since: date | None = None) -> findings_mod.Finding:
-        for f in self.findings(since):
-            if f.id == finding_id:
-                return f
+        for d in findings_mod.all_findings():
+            if d.id == finding_id:
+                return self._detect([d], since)[0]
         raise KeyError(finding_id)
 
     def first_request_day(self) -> date | None:
