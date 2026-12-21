@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Protocol, Sequence
 
-from . import localtime
+from . import explore, localtime
 from .progress import quiet
 from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, Period, resolve_periods
 from .roots import DataRootInfo
@@ -108,6 +108,7 @@ class ExtensionsReport:
     noun = "extensions"
     kinds = EXTENSION_KINDS
     default_sort = "cost"
+    by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
     columns = (
         Column("kind", "kind", TEXT, lambda r: r.kind, 5),
         Column("name", "name", TEXT, lambda r: r.name),
@@ -242,10 +243,11 @@ def parse_until(text: str) -> date:
         raise PeriodError(f"--until must be a date like 2026-10-31, got {text!r}") from None
 
 
-def check_period_options(noun: str, preset: str | None, since: str | None, until: str | None) -> None:
+def check_period_options(noun: str, preset: str | None, since: str | None, until: str | None,
+                         verb: str = "list") -> None:
     """The checks that need no data. `preset` is None when `--period` was not given. A noun whose
     `--until` may stand alone (drains) skips the `--until` check by not calling this."""
-    example = f"claude-cost {noun} list --since 2026-10-01 --until 2026-10-31"
+    example = f"claude-cost {noun} {verb} --since 2026-10-01 --until 2026-10-31"
     if preset is not None and (since is not None or until is not None):
         raise PeriodError(f"--period cannot be combined with --since or --until; "
                           f"use one or the other. Example: {example}")
@@ -372,23 +374,52 @@ def resolve(text: str, candidates: Sequence[tuple[str, str]], kinds: Sequence[st
     return Miss(1, f"no item named {text!r}" + (f"; similar: {', '.join(near)}" if near else ""))
 
 
+def breakdown_columns(by: str, kind: str) -> Any:
+    """The columns of `show --by`: the split value, then cost, requests and share of the item's cost."""
+    return type("Breakdown", (), {"columns": (
+        Column(by, "value", TEXT, lambda r: r.value),
+        Column("cost", "cost", NUMBER, lambda r: f"{'~' if kind == 'mcp' else ''}${r.cost:.2f}", 10),
+        Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
+        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))})
+
+
 def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Callable[[Any], date], preset: str | None,
              as_json: bool, selected: Sequence[DataRootInfo], out, err,
-             reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet)) -> int:
-    """`<noun> show <item>`: one item as a `field: value` block, plus the noun's detail, or one JSON object."""
-    preset = preset or DEFAULT_PERIOD_MODE  # None: `--period` not given (#219)
-    with reporting() as progress:
-        svc = open_service(progress)
-        period = None if getattr(report, "all_time", False) else resolve_periods(preset, today(svc))[0]
-        scope = Scope(period, preset, report.kinds or None, report.kinds, None, None,
-                      tuple(r.name for r in selected))
-        for line in scope.header_lines():
-            print(line, file=err)
-        rows = report.rows(svc, scope, progress)
-    found = resolve(item, [report.ident(r) for r in rows], report.kinds)
+             reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
+             since: str | None = None, until: str | None = None, by: str | None = None) -> int:
+    """`<noun> show <item>`: one item as a `field: value` block, plus the noun's detail, or one JSON object.
+    With `by`, one row per value of that dimension instead (cost, requests, share)."""
+    all_time = getattr(report, "all_time", False)
+    try:
+        if not all_time:
+            check_period_options(report.noun, preset, since, until, "show")
+        with reporting() as progress:
+            svc = open_service(progress)
+            period, preset = ((None, preset or DEFAULT_PERIOD_MODE) if all_time
+                              else resolve_period_options(preset, since, until, today(svc)))
+            scope = Scope(period, preset, report.kinds or None, report.kinds, None, None,
+                          tuple(r.name for r in selected))
+            for line in scope.header_lines():
+                print(line, file=err)
+            rows = report.rows(svc, scope, progress)
+            found = resolve(item, [report.ident(r) for r in rows], report.kinds)
+            if not isinstance(found, Miss) and by:
+                split = svc.item_breakdown(period, found, by, progress)
+    except PeriodError as e:
+        print(f"claude-cost: {e}", file=err)
+        return 2
     if isinstance(found, Miss):
         print(f"claude-cost: {found.message}", file=err)
         return found.exit_code
+    if by:
+        if as_json:
+            print(json.dumps([{by: r.value, "cost": round(r.cost, 4), "requests": r.requests,
+                               "share": round(r.share, 4)} for r in split], indent=2), file=out)
+        elif split:
+            print(format_table(breakdown_columns(by, found[0]), split), file=out)
+        else:
+            print(f"claude-cost: no spend for {found[0]}/{found[1]} in {period.start} to {period.end}", file=err)
+        return 0
     row = next(r for r in rows if report.ident(r) == found)
     if as_json:
         print(json.dumps(report.item_json(svc, row) if hasattr(report, "item_json")

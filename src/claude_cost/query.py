@@ -2183,6 +2183,11 @@ class QueryService:
         return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels(),
                            invocations=events)
 
+    def item_breakdown(self, p: Period, item: tuple[str, str], by: str,
+                       progress: Callable[[str, float | None], None] = quiet) -> tuple[explore.ExploreRow, ...]:
+        """One item split by a dimension (see `explore.item_breakdown`), over the selected Data roots."""
+        return explore.item_breakdown(self._conn, self._local_day, p, self._roots, item, by, progress)
+
     def sessions(self, spec: explore.ExploreSpec) -> explore.SessionsResult:
         """One row per logical Session over the requests the filters keep (the group-by is ignored)."""
         return explore.sessions(self._conn, self._local_day, self.local_time,

@@ -154,3 +154,82 @@ def test_resolve_cases():
 def test_resolve_without_kinds_matches_bare_ids():
     assert nouns.resolve("cold-resume", [("", "cold-resume"), ("", "x/y")], ()) == ("", "cold-resume")
     assert nouns.resolve("x/y", [("", "x/y")], ()) == ("", "x/y")
+
+
+# --- extensions show --by (#227) ---
+
+BY = ["root", "project", "date", "model", "subagent", "branch", "surface", "component"]
+
+
+def breakdown(out, by):
+    lines = out.splitlines()
+    assert lines[0].split()[0] == by
+    return lines
+
+
+@pytest.mark.parametrize("by", BY)
+def test_by_prints_one_row_per_value_with_cost_requests_and_share(env, by):
+    code, out, err = run(["extensions", "show", "skill/review", "--by", by], env)
+    assert code == 0
+    assert breakdown(out, by)[0].split() == [by, "cost", "requests", "share"]
+    assert len(out.splitlines()) >= 2
+
+
+def test_by_model_rows_add_up_to_the_items_cost(env):
+    _, shown, _ = run(["extensions", "show", "skill/review", "--json"], env)
+    code, out, _ = run(["extensions", "show", "skill/review", "--by", "model", "--json"], env)
+    rows = json.loads(out)
+    assert code == 0 and all(set(r) == {"model", "cost", "requests", "share"} for r in rows)
+    assert sum(r["cost"] for r in rows) == pytest.approx(json.loads(shown)["cost"], abs=1e-3)
+    assert sum(r["requests"] for r in rows) == json.loads(shown)["requests"]
+
+
+def test_by_date_splits_per_local_day(env):
+    _, out, _ = run(["extensions", "show", "agent/review", "--by", "date", "--json"], env)
+    assert [r["date"] for r in json.loads(out)] == ["2026-10-29"]
+
+
+def test_by_matches_the_explore_page_for_the_same_filters(env, root, service_for):
+    from claude_cost import explore
+    page = {r.value: (r.cost, r.requests) for r in service_for(root).explore(explore.ExploreSpec(
+        "project", {"extension": ("skill:review",), "date": ("2026-10-24..2026-10-30",)})).rows}
+    _, out, _ = run(["extensions", "show", "skill/review", "--by", "project", "--json"], env)
+    got = {r["project"]: (r["cost"], r["requests"]) for r in json.loads(out)}
+    assert got.keys() == page.keys() and got
+    assert all(got[k] == (pytest.approx(page[k][0], abs=1e-4), page[k][1]) for k in got)
+
+
+def test_an_unknown_by_exits_2_and_lists_the_values(env, capsys):
+    with pytest.raises(SystemExit) as e:
+        run(["extensions", "show", "skill/review", "--by", "weather"], env)
+    captured = capsys.readouterr()
+    assert e.value.code == 2 and captured.out == ""
+    assert all(v in captured.err for v in BY)
+
+
+def test_by_is_rejected_on_list(env, capsys):
+    with pytest.raises(SystemExit) as e:
+        run(["extensions", "list", "--by", "model"], env)
+    captured = capsys.readouterr()
+    assert e.value.code == 2 and captured.out == "" and "--by" in captured.err
+
+
+def test_by_keeps_the_name_resolver_errors(env):
+    code, _, err = run(["extensions", "show", "nope", "--by", "model"], env)
+    assert code == 1 and "no item named 'nope'" in err
+
+
+# --- show --since / --until (#220) ---
+
+@pytest.mark.parametrize("noun,item", [("extensions", "skill/review"), ("startup", "system prompt")])
+def test_show_takes_a_custom_period(env, noun, item):
+    code, _, err = run([noun, "show", item, "--since", "2026-10-20", "--until", "2026-10-30"], env)
+    assert code == 0 and "Period: 2026-10-20 to 2026-10-30 (custom)" in err.splitlines()
+
+
+@pytest.mark.parametrize("noun,item", [("extensions", "skill/review"), ("startup", "system prompt")])
+def test_show_period_errors_name_show(env, noun, item):
+    code, out, err = run([noun, "show", item, "--period", "week", "--since", "7d"], env)
+    assert code == 2 and out == "" and f"Example: claude-cost {noun} show --since" in err
+    code, _, err = run([noun, "show", item, "--until", "2026-10-15"], env)
+    assert code == 2 and f"claude-cost {noun} show --since" in err
