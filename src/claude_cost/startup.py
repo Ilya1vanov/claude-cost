@@ -517,10 +517,11 @@ CASE WHEN g.multi_root THEN COALESCE((
         - COALESCE({_RUNNING_SUM.format(x="MAX(g.loaded_from, :lo)")}, 0.0) END"""
 _FIRST_PROJECTS_SQL = """
 SELECT stem, agent_id, project FROM (
-  SELECT rr.stem, rr.agent_id, r.project, ROW_NUMBER() OVER (
-           PARTITION BY rr.stem, rr.agent_id ORDER BY rr.ts_epoch, rr.message_id) AS n
-  FROM requests r JOIN startup_request_rates rr ON rr.message_id = r.message_id
-  WHERE r.ts_epoch >= ? AND r.ts_epoch < ?) WHERE n = 1"""
+  SELECT st.stem, st.agent_id, (
+    SELECT r.project FROM startup_request_rates rr JOIN requests r ON r.message_id = rr.message_id
+    WHERE rr.stem = st.stem AND rr.agent_id = st.agent_id AND rr.ts_epoch >= :lo AND rr.ts_epoch < :hi
+      AND r.ts_epoch >= :lo AND r.ts_epoch < :hi
+    ORDER BY rr.ts_epoch, rr.message_id LIMIT 1) AS project FROM startup_streams st) WHERE project IS NOT NULL"""
 _CARRIED_SQL = """
 CREATE TEMP TABLE _report_segments AS
 SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, g.whole_rate, g.multi_root, g.model,
@@ -573,7 +574,33 @@ WHERE st.multi_root = 0 AND st.skipped = 0 AND st.first_ts >= :lo AND st.first_t
 
 
 _REPORT_TABLES = ("_report_segments", "_report_rated", "_report_cpt", "_report_live", "_report_parts")
-_TEMP_TABLES = ("_charge_streams", "_charge_wanted", "_charge_parts", "_charge_segments", "_charge_rated", "_charge_plus")
+_TEMP_TABLES = ("_charge_streams", "_charge_wanted", "_charge_segments", "_charge_rated", "_charge_plus")
+# a segment's wanted characters: its items that `_charge_wanted` holds, keyed project number * :n + item
+_MINE_SQL = ("(SELECT SUM(si.chars) FROM startup_segment_items si CROSS JOIN _charge_wanted w "
+             "ON w.k = cs.pid * :n + si.item WHERE si.segment = g.id)")
+_SEGMENTS_SQL = f"""
+CREATE TEMP TABLE _charge_segments AS
+SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, g.whole_rate, st.multi_root, cs.pid, cs.sid,
+       {_MINE_SQL} AS mine
+FROM _charge_streams cs CROSS JOIN startup_segments g ON g.stem = cs.stem AND g.agent_id = cs.agent_id
+JOIN startup_streams st ON st.stem = g.stem AND st.agent_id = g.agent_id
+WHERE g.loaded_until > :lo AND g.loaded_from < :hi"""
+# one row per Request of the Period that a wanted segment covers: its wanted characters per zone
+_COVERAGE_SQL = """
+SELECT rr.message_id, rr.stem, rr.agent_id, rr.ts_epoch,
+       SUM(CASE g.zone WHEN 'front' THEN g.mine ELSE 0 END), SUM(CASE g.zone WHEN 'rest' THEN g.mine ELSE 0 END),
+       rr.rate_front, rr.rate_rest, rr.chars_per_token, rr.scale
+FROM startup_request_rates rr CROSS JOIN _charge_rated g ON g.stem = rr.stem
+  AND g.agent_id = rr.agent_id AND rr.ts_epoch >= g.loaded_from AND rr.ts_epoch < g.loaded_until
+JOIN requests r ON r.message_id = rr.message_id
+WHERE rr.ts_epoch >= :lo AND rr.ts_epoch < :hi
+GROUP BY rr.stem, rr.agent_id, rr.ts_epoch, rr.message_id"""
+# per (project number, item, session number): the items' cost and surcharge, keyed (pid * :n + item) * :s + sid
+_ITEM_COSTS_SQL = """
+SELECT (g.pid * :n + si.item) * :s + g.sid, SUM(si.chars * g.rate), SUM(si.chars * COALESCE(p.plus, 0.0))
+FROM _charge_rated g CROSS JOIN startup_segment_items si ON si.segment = g.id
+LEFT JOIN _charge_plus p ON p.segment = g.id
+GROUP BY 1"""
 
 
 def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surcharge=None) -> Charges:
@@ -582,87 +609,63 @@ def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surchar
     tokens, cost)` gives the extra dollars a Request would also save without them; it counts once per
     Request and is split across the items it carried by token share. `wanted` must be pure."""
     kinds = json.dumps(list(usage_ledger.KINDS))
+    kind_of = {r[0]: (r[1], r[2]) for r in conn.execute(  # item id -> (kind, name)
+        "SELECT id, kind, name FROM startup_item_ids WHERE kind IN (SELECT value FROM json_each(?))", (kinds,))}
+    n = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM startup_item_ids").fetchone()[0]  # item ids are below n
     # each Stream is charged to the Project of its first Request in the Period
-    streams = [tuple(r) for r in conn.execute(_FIRST_PROJECTS_SQL, (lo, hi))]
+    first = conn.execute(_FIRST_PROJECTS_SQL, {"lo": lo, "hi": hi}).fetchall()
+    session_of = dict(conn.execute("SELECT stem, logical_session_id FROM session_links"))
+    pids = {p: i for i, p in enumerate(sorted({r[2] for r in first}))}
+    sids: dict[str, int] = {}  # session -> number
+    streams = [(stem, agent, pids[project], sids.setdefault(session_of.get(stem, stem), len(sids)))
+               for stem, agent, project in first]
+    session_names = list(sids)
+    want = {pid * n + item for project, pid in pids.items() for item, (kind, name) in kind_of.items()
+            if wanted(project, kind, name)}
+    by_item: dict[tuple[str, str, str], ItemCharge] = {}
+    by_request: dict[str, RequestCharge] = {}
     try:
         conn.execute("CREATE TEMP TABLE _charge_streams AS SELECT CAST(json_extract(value, '$[0]') AS TEXT) AS stem, "
-                     "CAST(json_extract(value, '$[1]') AS TEXT) AS agent_id, CAST(json_extract(value, '$[2]') AS TEXT) AS project "
-                     "FROM json_each(?)", (json.dumps(streams),))
+                     "CAST(json_extract(value, '$[1]') AS TEXT) AS agent_id, CAST(json_extract(value, '$[2]') AS INTEGER) AS pid, "
+                     "CAST(json_extract(value, '$[3]') AS INTEGER) AS sid FROM json_each(?)", (json.dumps(streams),))
         conn.execute("CREATE INDEX temp._charge_streams_stream ON _charge_streams (stem, agent_id)")
-        kind_of = {}  # item id -> (kind, name)
-        pairs = [(r[0], r[1]) for r in conn.execute(
-            "SELECT DISTINCT cs.project, si.item FROM _charge_streams cs "  # CROSS: from the Streams on, never a scan of every item
-            "CROSS JOIN startup_segments g ON g.stem = cs.stem AND g.agent_id = cs.agent_id "
-            "CROSS JOIN startup_segment_items si ON si.segment = g.id "
-            "CROSS JOIN startup_item_ids ids ON ids.id = si.item WHERE ids.kind IN (SELECT value FROM json_each(?))",
-            (kinds,))]
-        for item, kind, name in conn.execute(
-                "SELECT id, kind, name FROM startup_item_ids WHERE kind IN (SELECT value FROM json_each(?))", (kinds,)):
-            kind_of[item] = (kind, name)
-        chosen = [(project, item) for project, item in pairs if item in kind_of and wanted(project, *kind_of[item])]
-        conn.execute("CREATE TEMP TABLE _charge_wanted AS SELECT CAST(json_extract(value, '$[0]') AS TEXT) AS project, "
-                     "CAST(json_extract(value, '$[1]') AS INTEGER) AS item FROM json_each(?)", (json.dumps(chosen),))
-        conn.execute("CREATE INDEX temp._charge_wanted_item ON _charge_wanted (project, item)")
-        # the wanted parts of the segments the Period reaches, and each segment's wanted characters
-        conn.execute(
-            "CREATE TEMP TABLE _charge_parts AS SELECT g.id AS segment, cs.project, si.item, si.chars "
-            "FROM _charge_streams cs CROSS JOIN startup_segments g ON g.stem = cs.stem AND g.agent_id = cs.agent_id "
-            "CROSS JOIN startup_segment_items si ON si.segment = g.id "
-            "CROSS JOIN _charge_wanted w ON w.project = cs.project AND w.item = si.item "
-            "WHERE g.loaded_until > :lo AND g.loaded_from < :hi", {"lo": lo, "hi": hi})
-        conn.execute("CREATE INDEX temp._charge_parts_segment ON _charge_parts (segment)")
-        conn.execute(
-            "CREATE TEMP TABLE _charge_segments AS SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, "
-            "g.loaded_until, g.whole_rate, st.multi_root, p.project, p.mine "
-            "FROM (SELECT segment, project, SUM(chars) AS mine FROM _charge_parts GROUP BY segment "
-            "HAVING mine > 0) p JOIN startup_segments g ON g.id = p.segment "
-            "JOIN startup_streams st ON st.stem = g.stem AND st.agent_id = g.agent_id")
+        conn.execute("CREATE TEMP TABLE _charge_wanted AS SELECT CAST(value AS INTEGER) AS k FROM json_each(?)",
+                     (json.dumps(list(want)),))
+        conn.execute("CREATE UNIQUE INDEX temp._charge_wanted_key ON _charge_wanted (k)")
+        # the segments the Period reaches that hold wanted parts, with their cost per character
+        conn.execute(_SEGMENTS_SQL, {"lo": lo, "hi": hi, "n": n})
         conn.execute(f"CREATE TEMP TABLE _charge_rated AS SELECT g.*, {_SEGMENT_RATE_SQL} AS rate "
-                     "FROM _charge_segments g", {"lo": lo, "hi": hi})
+                     "FROM _charge_segments g WHERE g.mine > 0", {"lo": lo, "hi": hi})
         conn.execute("CREATE INDEX temp._charge_rated_stream ON _charge_rated (stem, agent_id)")
-        live: dict[tuple[str, str], list] = {}  # Stream -> its segments with wanted characters
-        for g in conn.execute("SELECT id, stem, agent_id, loaded_from, loaded_until, zone, mine FROM _charge_rated"):
-            live.setdefault((g[1], g[2]), []).append(g)
-        by_request: dict[str, RequestCharge] = {}
         plus_per_char: dict[int, float] = {}  # segment id -> surcharge per wanted character
-        # a Request's wanted characters per zone are those of the segments live at its time
-        requests = []
-        for stem, agent in live:
-            requests.extend(conn.execute(
-                "SELECT rr.message_id, rr.stem, rr.agent_id, rr.ts_epoch, "
-                "SUM(CASE g.zone WHEN 'front' THEN g.mine ELSE 0 END), "
-                "SUM(CASE g.zone WHEN 'rest' THEN g.mine ELSE 0 END), "
-                "rr.rate_front, rr.rate_rest, rr.chars_per_token, rr.scale "
-                "FROM startup_request_rates rr CROSS JOIN _charge_rated g ON g.stem = rr.stem "
-                "AND g.agent_id = rr.agent_id AND rr.ts_epoch >= g.loaded_from AND rr.ts_epoch < g.loaded_until "
-                "JOIN requests r ON r.message_id = rr.message_id "
-                "WHERE rr.stem = :stem AND rr.agent_id = :agent AND rr.ts_epoch >= :lo AND rr.ts_epoch < :hi "
-                "GROUP BY rr.ts_epoch, rr.message_id", {"stem": stem, "agent": agent, "lo": lo, "hi": hi}))
-        for (mid, stem, agent, ts, mf, mr, rf, rr, cpt, scale) in requests:
+        for mid, stem, agent, ts, mf, mr, rf, rr, cpt, scale in conn.execute(_COVERAGE_SQL, {"lo": lo, "hi": hi}):
             cost = rf * mf + rr * mr
             tokens = (mf + mr) / cpt * scale
             plus = surcharge(mid, tokens, cost) if surcharge else 0.0
             by_request[mid] = RequestCharge(tokens, cost, plus)
             if plus:
-                for g in live[stem, agent]:
-                    if g[3] <= ts < g[4]:
-                        plus_per_char[g[0]] = plus_per_char.get(g[0], 0.0) + plus / (mf + mr)
+                for (segment,) in conn.execute("SELECT id FROM _charge_rated WHERE stem = ? AND agent_id = ? "
+                                               "AND loaded_from <= ? AND ? < loaded_until", (stem, agent, ts, ts)):
+                    plus_per_char[segment] = plus_per_char.get(segment, 0.0) + plus / (mf + mr)
         conn.execute("CREATE TEMP TABLE _charge_plus AS SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS segment, "
                      "CAST(json_extract(value, '$[1]') AS REAL) AS plus FROM json_each(?)", (json.dumps(list(plus_per_char.items())),))
         conn.execute("CREATE INDEX temp._charge_plus_segment ON _charge_plus (segment)")
-        by_item: dict[tuple[str, str, str], ItemCharge] = {}
+        charged: dict[tuple[int, int], list] = {}  # (project number, item) -> [cost, surcharge, sessions]
         # a Session counts for an item when some Request of it carried a part of the item
-        for project, item, cost, plus, sessions in conn.execute(
-                "SELECT g.project, si.item, SUM(si.chars * g.rate), SUM(si.chars * COALESCE(p.plus, 0.0)), "
-                "json_group_array(DISTINCT CASE WHEN si.chars * g.rate != 0 "
-                "OR si.chars * COALESCE(p.plus, 0.0) != 0 THEN COALESCE(sl.logical_session_id, g.stem) END) "
-                "FROM _charge_rated g JOIN _charge_parts si ON si.segment = g.id "
-                "LEFT JOIN _charge_plus p ON p.segment = g.id LEFT JOIN session_links sl ON sl.stem = g.stem "
-                "GROUP BY g.project, si.item"):
-            sessions = set(json.loads(sessions)) - {None}
-            if sessions:  # else no Request of the Period carried this item
-                by_item[project, *kind_of[item]] = ItemCharge(cost, plus, sessions)
+        for key, cost, plus in conn.execute(_ITEM_COSTS_SQL, {"n": n, "s": len(session_names)}):
+            rest, sid = divmod(key, len(session_names))
+            if rest not in want:
+                continue
+            entry = charged.setdefault(divmod(rest, n), [0.0, 0.0, set()])
+            entry[0] += cost
+            entry[1] += plus
+            if cost != 0 or plus != 0:
+                entry[2].add(session_names[sid])
     finally:
         for table in _TEMP_TABLES:
             conn.execute(f"DROP TABLE IF EXISTS temp.{table}")
+    projects = list(pids)
+    for (pid, item), (cost, plus, sessions) in charged.items():
+        if sessions:  # else no Request of the Period carried this item
+            by_item[projects[pid], *kind_of[item]] = ItemCharge(cost, plus, sessions)
     return Charges(by_request, by_item)

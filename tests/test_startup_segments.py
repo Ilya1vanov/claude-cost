@@ -9,7 +9,7 @@ import pytest
 from claude_cost import ingest, pricing, startup, store
 from claude_cost.query import Period, QueryService
 
-from helpers import mcp_listing_line, req, skill_listing_line
+from helpers import instructions_line, mcp_listing_line, req, skill_listing_line
 from test_unused_listing import HAIKU, _drain, _skill
 
 D29, D30 = datetime.date(2026, 10, 29), datetime.date(2026, 10, 30)
@@ -174,3 +174,19 @@ def test_a_store_from_before_the_segments_gets_them_when_it_migrates(root, tmp_p
     raw.close()
     conn = store.connect(db)  # migrates, and fills them
     assert _sees(QueryService(conn, "UTC"), D30, D30) == pytest.approx(10_000 * 8e-6)
+
+
+def test_items_of_kinds_the_drain_ignores_never_pass_for_another_projects_items(root, tmp_path):
+    skill = skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))
+    files = {f"/repo/{n}.md": "x" * 4000 for n in "abc"}  # instructions items, which no Drain charges
+    root.write_transcript("p0", "s-0", [req("a-p0", "2026-10-30T10:00:00Z", write_1h=100_000)], extra_lines=[skill])
+    for project in ("p1", "p2"):
+        root.write_transcript(project, f"s-{project}", [
+            req(f"a-{project}", "2026-10-30T10:00:00Z", write_1h=100_000),
+            req(f"b-{project}", "2026-10-30T10:05:00Z", cache_read=100_000),
+        ], extra_lines=[skill, instructions_line("2026-10-30T09:59:30Z", files)])
+    conn = store.connect(tmp_path / "store.sqlite")
+    ingest.ingest(conn, [root.path])
+    charged = startup.charge_items(conn, float("-inf"), float("inf"), lambda project, kind, name: project == "p2")
+    assert set(charged.requests) == {"a-p2", "b-p2"}
+    assert sum(c.cost for c in charged.requests.values()) == pytest.approx(sum(i.cost for i in charged.items.values()))
