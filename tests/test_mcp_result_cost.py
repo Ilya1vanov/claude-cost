@@ -136,7 +136,7 @@ def test_a_store_in_the_previous_shape_migrates_and_reingests_mcp_figures(root, 
     raw.commit()
     raw.close()
     conn = store.connect(db)  # migrates
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 13
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 14
     ingest.ingest(conn, [root.path])
     assert _mcp(QueryService(conn, "UTC"))["figma"].cost == pytest.approx(TENTH)
 

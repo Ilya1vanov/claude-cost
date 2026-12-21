@@ -437,9 +437,55 @@ def _to_v13(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS requests_session ON requests (session_id, ts_epoch)")
 
 
+V14 = """
+-- Startup items pre-aggregated by segment (ADR-0019, #232); the Startup ledger owns and fills them.
+-- startup_item_ids: an integer id per Startup item, so grouping at load time is on integers.
+-- startup_streams: the Streams that have segments; multi_root: their Requests sit under more than
+-- one Data root, so a root selection cannot use sums stored over the whole Stream.
+-- startup_segments: the parts of one Stream and zone loaded and removed at the same moments
+-- (loaded_until is infinity while loaded); whole_rate is the cost per character of its Requests.
+-- startup_segment_items: one row per part in a segment; sub names an MCP server's tool part.
+-- startup_request_rates: per Request in time order (ts_epoch, message_id): characters per zone, the
+-- rate (cost per character) per zone, the Stream's running sum of it, the tokens-per-character scale.
+CREATE TABLE IF NOT EXISTS startup_item_ids (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (kind, name)
+);
+CREATE TABLE IF NOT EXISTS startup_streams (
+  stem TEXT NOT NULL, agent_id TEXT NOT NULL, multi_root INTEGER NOT NULL,
+  PRIMARY KEY (stem, agent_id)
+);
+CREATE TABLE IF NOT EXISTS startup_segments (
+  id INTEGER PRIMARY KEY, stem TEXT NOT NULL, agent_id TEXT NOT NULL, zone TEXT NOT NULL,
+  loaded_from REAL NOT NULL, loaded_until REAL NOT NULL, whole_rate REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS startup_segments_stream ON startup_segments (stem, agent_id);
+CREATE TABLE IF NOT EXISTS startup_segment_items (
+  segment INTEGER NOT NULL, item INTEGER NOT NULL, sub TEXT, chars INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS startup_segment_items_segment ON startup_segment_items (segment);
+CREATE TABLE IF NOT EXISTS startup_request_rates (
+  stem TEXT NOT NULL, agent_id TEXT NOT NULL, ts_epoch REAL NOT NULL, message_id TEXT NOT NULL,
+  chars_front INTEGER NOT NULL, chars_rest INTEGER NOT NULL, chars_per_token REAL NOT NULL,
+  scale REAL NOT NULL, rate_front REAL NOT NULL, rate_rest REAL NOT NULL,
+  sum_front REAL NOT NULL, sum_rest REAL NOT NULL,
+  PRIMARY KEY (stem, agent_id, ts_epoch, message_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS startup_request_rates_message ON startup_request_rates (message_id);
+"""
+
+
+def _to_v14(conn: sqlite3.Connection) -> None:
+    """Segment tables (ADR-0019, #232), filled here for every Stream of an existing store; ingest
+    keeps them current. They are no rebuild marker: the fill needs no transcript."""
+    for statement in _statements(V14):
+        conn.execute(statement)
+    from . import startup  # here: the ledger's module is no dependency of the store's
+    startup.refresh(conn)
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12, _to_v13]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12, _to_v13, _to_v14]
 LATEST_VERSION = len(MIGRATIONS)
 
 

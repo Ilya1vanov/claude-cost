@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import cache, compact, ownership, pricing, sources, spotlight_migration, startup_records
+from . import cache, compact, ownership, pricing, sources, spotlight_migration, startup, startup_records
 from .startup_records import server_key
 from .localtime import price_day
 from .spotlights import PROMPT_LIMIT
@@ -731,7 +731,7 @@ def reprice(conn: sqlite3.Connection, table: dict) -> None:
     row = conn.execute("SELECT fingerprint FROM pricing_state").fetchone()
     if row and row["fingerprint"] == fp:
         return
-    updates = []
+    updates, changed = [], set()
     rows = conn.execute(
         "SELECT r.*, a.speed, a.inference_geo FROM requests r "
         "LEFT JOIN request_attrs a ON a.message_id = r.message_id").fetchall()
@@ -743,11 +743,18 @@ def reprice(conn: sqlite3.Connection, table: dict) -> None:
             speed=r["speed"], inference_geo=r["inference_geo"],
             web_searches=r["web_searches"], table=table)
         c = cost or pricing.CostComponents()
-        updates.append((1 if cost else 0, *_cost_values(c), r["message_id"]))
+        new = (1 if cost else 0, *_cost_values(c))
+        if new != (r["priced"], *(r[col] for _, col in COMPONENTS)):
+            changed.add(r["message_id"])
+        updates.append((*new, r["message_id"]))
     with conn:
         conn.executemany(
             "UPDATE requests SET priced=?, " + ", ".join(f"{col}=?" for _, col in COMPONENTS)
             + " WHERE message_id=?", updates)
+        # Startup rates come from Request costs. They are worked out in the same transaction as the
+        # new costs and the fingerprint: if the process dies before it, the fingerprint is still old
+        # and the next ingest re-prices and works them out again.
+        startup.refresh(conn, _streams_of(conn, changed))
         conn.execute("INSERT OR REPLACE INTO pricing_state VALUES (1, ?)", (fp,))
 
 
@@ -916,6 +923,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         rebuild = any(not conn.execute("SELECT 1 FROM meta WHERE key = ?", (marker,)).fetchone()
                       for marker in REBUILD_MARKERS)
     changed = rebuild
+    startup_streams: set[tuple[str, str]] = set()  # Streams whose Startup segments are worked out again
     with conn:
         if not conn.execute("SELECT 1 FROM meta WHERE key = 'turns_from'").fetchone():
             # Turn coverage: Turns are known from this epoch on. A fresh store sees every
@@ -1013,6 +1021,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                     conn.executemany("INSERT OR IGNORE INTO subagent_compactions VALUES (?,?,?,?)",
                                      [(u, stem, sub["agent_id"], ts) for u, ts, *_ in parsed.compactions])
                 agent = sub["agent_id"] if sub is not None else ""
+                startup_streams.add((stem, agent))
                 _store_startup(conn, stem, agent, parsed.startup + (
                     [(startup_records.Item("prompt", "first prompt", "text", "rest", parsed.prompt_chars, False), 0.0)]
                     if parsed.prompt_chars else []))
@@ -1039,8 +1048,11 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         progress("Working out costs", None)
         # A file with no requests yet has no first_ts; it has no copies either, so the
         # join in _recompute never sees it.
+        startup_streams.update(_streams_of(conn, touched))  # where a Request was: it may move
         _recompute(conn, sorted(touched), price_table)
         mcp_streams.update(_streams_of(conn, touched))
+        startup_streams.update(mcp_streams)
+        startup.refresh(conn, None if rebuild else startup_streams)
         _recompute_mcp(conn, mcp_streams)
         cache.invalidate(conn, touched)  # their Streams are classified again below
         desktop_changed = False
