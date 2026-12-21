@@ -893,7 +893,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
            desktop_stores: list[Path] | None = None,
            compact_settings: tuple[int, int] = (compact.MIN_SAMPLE, compact.STEP),
            key_pattern: str | None = None,
-           root_order: list[Path] | None = None) -> int:
+           root_order: list[Path] | None = None,
+           progress: Callable[[str, float | None], None] = lambda stage, fraction: None) -> int:
     """Ingest all Data roots; returns the number of Requests in the store afterwards.
 
     `desktop_stores` are Desktop session store folders (scanned recursively) that link Side
@@ -903,6 +904,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
     Spotlight named like a key into that key's Locked auto-spotlight.
     `root_order` is the configured Data root order (default: `roots`); it breaks ownership
     ties between copies of a Request under different roots (ADR-0011).
+    `progress(stage, fraction)` is told the share of new bytes read after each transcript, then the
+    stage that follows, whose share is not known (None).
     """
     price_table = pricing.PRICE_TABLE if price_table is None else price_table
     now = now or datetime.now(timezone.utc)
@@ -945,8 +948,12 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 "GROUP BY c.message_id HAVING COUNT(DISTINCT f.data_root) > 1"))
             conn.execute("INSERT OR REPLACE INTO meta VALUES ('root_order', ?)", (order,))
         stored_mcp = {r[0] for r in conn.execute("SELECT tool_use_id FROM tool_uses WHERE kind = 'mcp'")}
-        for root in roots:
-            for path, project, stem, sub in _transcripts(root):
+        found = [(root, _transcripts(root)) for root in roots]
+        offsets = {r["path"]: r["offset"] for r in conn.execute("SELECT path, offset FROM ingest_files")}
+        unread = sum(max(0, t[0].stat().st_size - offsets.get(str(t[0]), 0)) for _, ts in found for t in ts)
+        read = 0
+        for root, transcripts in found:
+            for path, project, stem, sub in transcripts:
                 if sub is not None:  # Subagent metadata may be written after the transcript
                     conn.execute(
                         "INSERT OR REPLACE INTO subagent_files VALUES (?,?,?,?,?,?,?)",
@@ -1027,6 +1034,9 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 if parsed.relocated:  # a relocated flag changes ownership of all its requests
                     touched.update(r[0] for r in conn.execute(
                         "SELECT message_id FROM request_copies WHERE path = ?", (str(path),)))
+                read += new_offset - offset
+                progress("Reading transcripts", min(1.0, read / unread) if unread else 1.0)
+        progress("Working out costs", None)
         # A file with no requests yet has no first_ts; it has no copies either, so the
         # join in _recompute never sees it.
         _recompute(conn, sorted(touched), price_table)

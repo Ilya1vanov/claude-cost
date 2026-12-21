@@ -12,6 +12,7 @@ import sys
 import threading
 import webbrowser
 from datetime import date, datetime, timedelta
+from functools import partial
 from importlib import metadata
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -25,6 +26,7 @@ from . import compact as compact_mod
 from . import config as config_mod
 from . import releases as releases_mod
 from . import root_ops
+from .progress import Progress
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
@@ -145,20 +147,24 @@ def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[Data
 
 def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
             roots: list[Path] | None = None) -> int:
-    """Run ingest (of `roots`, default every Data root); on the first run print retention warnings to `err`."""
+    """Run ingest (of `roots`, default every Data root); on the first run print retention warnings to
+    `err`, and show progress there when it takes a while."""
     conn = store.connect(config.store_path)
     try:
         if err is not None and ingest_mod.is_first_run(conn):
             for warning in ingest_mod.retention_warnings(roots or config.data_roots):
                 print(warning, file=err)
-        return ingest_mod.ingest(conn, roots or config.data_roots, rebuild=rebuild, now=now,
-                                 price_table=pricing.build_table(config.prices),
-                                 desktop_stores=config.desktop_stores,
-                                 compact_settings=tuple(
-                                     config.thresholds.get(n, all_thresholds()[n].default)
-                                     for n in ("compact_min_sample", "compact_step")),
-                                 key_pattern=config.spotlight_key_pattern,
-                                 root_order=config.data_roots)
+        run = partial(ingest_mod.ingest, conn, roots or config.data_roots, rebuild=rebuild, now=now,
+                      price_table=pricing.build_table(config.prices),
+                      desktop_stores=config.desktop_stores,
+                      compact_settings=tuple(config.thresholds.get(n, all_thresholds()[n].default)
+                                             for n in ("compact_min_sample", "compact_step")),
+                      key_pattern=config.spotlight_key_pattern,
+                      root_order=config.data_roots)
+        if err is None:
+            return run()
+        with Progress(err) as progress:
+            return run(progress=progress)
     finally:
         conn.close()
 
