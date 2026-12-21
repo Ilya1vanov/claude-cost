@@ -232,6 +232,7 @@ class StartupReport:
     kinds = STARTUP_KINDS
     default_sort = "cost"
     default_top = STARTUP_TOP
+    by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
     columns = (
         Column("kind", "kind", TEXT, lambda r: r.kind, 12),
         Column("name", "name", TEXT, lambda r: r.name),
@@ -442,11 +443,11 @@ def resolve(text: str, candidates: Sequence[tuple[str, str]], kinds: Sequence[st
     return Miss(1, f"no item named {text!r}" + (f"; similar: {', '.join(near)}" if near else ""))
 
 
-def breakdown_columns(by: str, kind: str) -> Any:
+def breakdown_columns(by: str, estimated: bool) -> Any:
     """The columns of `show --by`: the split value, then cost, requests and share of the item's cost."""
     return type("Breakdown", (), {"columns": (
         Column(by, "value", TEXT, lambda r: r.value),
-        Column("cost", "cost", NUMBER, lambda r: f"{'~' if kind == 'mcp' else ''}${r.cost:.2f}", 10),
+        Column("cost", "cost", NUMBER, lambda r: f"{'~' if estimated else ''}${r.cost:.2f}", 10),
         Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
         Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))})
 
@@ -472,7 +473,7 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
             rows = report.rows(svc, scope, progress)
             found = resolve(item, list(dict.fromkeys(report.ident(r) for r in rows)), report.kinds)
             if not isinstance(found, Miss) and by:
-                split = svc.item_breakdown(period, found, by, progress)
+                split = svc.item_breakdown(period, found, by, progress, report.noun == "startup")
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
@@ -485,7 +486,7 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
             print(json.dumps([{by: r.value, "cost": round(r.cost, 4), "requests": r.requests,
                                "share": round(r.share, 4)} for r in split], indent=2), file=out)
         elif split:
-            print(format_table(breakdown_columns(by, found[0]), split), file=out)
+            print(format_table(breakdown_columns(by, report.noun == "startup" or found[0] == "mcp"), split), file=out)
         else:
             print(f"claude-cost: no spend for {found[0]}/{found[1]} in {period.start} to {period.end}", file=err)
         return 0
