@@ -110,7 +110,7 @@ def _reminder(att: dict) -> list[Item]:
 
 
 def _skills(att: dict) -> list[Item]:
-    """Each "- name: description" of the listing. A name may hold a colon and a description may run
+    """Each "- name: description" or "- name (label): description" of the listing. A name may hold a colon and a description may run
     over lines that start with a dash too, so only a line that starts with a listed name begins a
     skill. A listing without names ends a name at the first ": "."""
     names = {n for n in att.get("names") or [] if isinstance(n, str)}
@@ -121,7 +121,7 @@ def _skills(att: dict) -> list[Item]:
         if line.startswith("- "):
             text = line[2:]
             if names:
-                heads = [text] + [text[:i] for i in range(len(text) - 1, 0, -1) if text[i] == ":"]
+                heads = [text] + [text[:i] for i in range(len(text) - 1, 0, -1) if text[i] == ":" or text[i:i + 2] == " ("]
                 name = next((h for h in heads if h in names and h not in skills), None)  # the longest
             else:
                 name = text.split(": ", 1)[0]

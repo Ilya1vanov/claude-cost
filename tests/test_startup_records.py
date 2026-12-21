@@ -70,3 +70,8 @@ def test_a_skill_listing_without_names_takes_them_from_its_lines():
 def test_a_tool_without_an_mcp_name_is_a_built_in_tool_even_with_a_server():
     [item] = read({"type": "prompt_snapshot", "tools": [{"name": "Foo", "server": "x", "schema": {"name": "Foo"}}]})
     assert (item.kind, item.name, item.chars) == ("tool", "Foo", len('{"name":"Foo"}'))
+
+
+def test_a_skill_listed_with_a_label_after_its_name_is_found():
+    [item] = read({"type": "skill_listing", "names": ["ship"], "content": "- ship (go): Commit: push"})
+    assert (item.name, item.chars) == ("ship", len("- ship (go): Commit: push"))
