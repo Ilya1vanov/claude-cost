@@ -145,8 +145,8 @@ def format_compact(analysis) -> str:
     return "\n".join(lines)
 
 
-def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None,
-                as_json: bool = False, clock=None) -> int:
+def cmd_compact(config: Config, out, err, selected: Sequence[DataRootInfo] | None = None,
+                as_json: bool = False) -> int:
     svc = _service(config, selected)
     _echo_filters(selected if selected is not None else config.roots, err, "Period: all time", svc=svc)
     analysis = svc.compact_thresholds()
@@ -241,7 +241,7 @@ def _echo_scope(scope: nouns.Scope, err, svc: QueryService) -> None:
 
 
 def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
-              as_json: bool = False, clock=None) -> int:
+              as_json: bool = False) -> int:
     svc = _service(config, selected)
     day = svc.today(now)
     _echo_filters(selected, err, f"Period: {day.isoformat()} (today)", svc=svc)
@@ -289,7 +289,7 @@ def week_json(c: PeriodComparison) -> dict:
 
 
 def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
-             as_json: bool = False, clock=None) -> int:
+             as_json: bool = False) -> int:
     service = _service(config, selected)
     c = service.period_comparison("week", now, top_n=config.top_n)
     _echo_filters(selected, err, f"Period: {c.current.start} to {c.current.end} (week) "
@@ -387,7 +387,7 @@ _startup_kinds = _kinds_parser(STARTUP_KINDS, "claude-cost startup --kind tool,s
 _kinds = _kinds_parser(EXTENSION_KINDS)
 
 
-def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False, clock=None) -> int:
+def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False) -> int:
     svc = _service(config)
     _echo_last_ingest(svc, err)
     if as_json:
@@ -508,9 +508,9 @@ def _ask_on_stderr(prompt: str) -> str:
     return input()
 
 
-def cmd_spotlight(args, config: Config, now: datetime, out, err,
+def cmd_spotlight(args, config: Config, out, err,
                   selected: Sequence[DataRootInfo] | None = None, ask: Callable[[str], str] = _ask_on_stderr,
-                  is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty(), clock=None) -> int:
+                  is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty()) -> int:
     """`spotlight` group: each subcommand calls the QueryService operation the web uses, which
     validates names and Sessions and raises SpotlightError."""
     action = args.spotlight_action
@@ -1506,7 +1506,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command in ("today", "week", "drains", "compact"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.command == "compact":
-            return cmd_compact(config, now_fn(), out, err, selected, args.json, clock)
+            return cmd_compact(config, out, err, selected, args.json)
         if args.command == "drains":
             if args.drains_action:
                 return _run_drains(args, config, now_fn, err, out, selected, clock)
@@ -1519,7 +1519,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 print(f"claude-cost: {e}", file=err)
                 return 2
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected,
-                                                                    args.json, clock)
+                                                                    args.json)
     if args.command == "startup":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.startup_action == "show":
@@ -1573,7 +1573,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                                   **common)
         print("claude-cost: `claude-cost prices` without a subcommand is deprecated; "
               "use `claude-cost prices list`. It will be removed in the next major release.", file=err)
-        return cmd_prices(config, now_fn(), out, err, args.json, clock)
+        return cmd_prices(config, now_fn(), out, err, args.json)
     if args.command == "spotlight":
         try:
             if args.spotlight_action == "list" and args.dismissed:
@@ -1589,7 +1589,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                     today=lambda svc: svc.today(now_fn()), preset=DEFAULT_PERIOD_MODE, kinds=None,
                     sort=args.sort, order=args.order, top=None, as_json=args.json, selected=selected,
                     out=out, err=err, reporting=lambda: _reporting(err, clock))
-            return cmd_spotlight(args, config, now_fn(), out, err, selected, ask, is_terminal, clock)
+            return cmd_spotlight(args, config, out, err, selected, ask, is_terminal)
         except UnknownSessionError as e:  # the store is as the last ingest left it: the Session may be new
             print(f"claude-cost: {e}; if it is a new session, run: claude-cost ingest", file=err)
             return 1
