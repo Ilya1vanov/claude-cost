@@ -15,6 +15,10 @@ _ERASE = "\r\x1b[K"
 _FIRST_RUN_LINE = "claude-cost: reading transcripts; the first run, and the first after an update, take longest"
 
 
+def quiet(stage: str, fraction: float | None = None) -> None:
+    """The progress callback that shows nothing: the default wherever a step can report."""
+
+
 class Progress:
     """Called with (stage, fraction done), or None as the fraction where it is not known.
 
