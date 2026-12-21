@@ -936,6 +936,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         """`show`'s options, unset by default so `<noun> --period month show x` keeps what the parent read."""
         p.add_argument("item", help=item_help)
         p.add_argument("--period", choices=PERIOD_MODES, default=argparse.SUPPRESS, help=period_help)
+        p.add_argument("--since", metavar="DATE|Nd", help=since_help)
+        p.add_argument("--until", metavar="DATE", help=until_help)
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
         p.add_argument("--root", action="append", default=argparse.SUPPRESS, help=root_help)
 
@@ -970,6 +972,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                          "claude-cost extensions list --since 2026-10-01 --until 2026-10-31")
     p_skills = add_cmd(sub, "skills", "deprecated: use `extensions --kind skill`", "claude-cost skills --top 5")
     period_help = "the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")"
+    since_help = "a custom Period from this date (2026-10-01) or N days back (7d) through today, or --until; not with --period"
+    until_help = "end the custom Period on this date (2026-10-31), included; needs --since"
     kind_help = "comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)"
     for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
         p_cmd.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE, help=period_help)
@@ -981,8 +985,6 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     # `list` repeats the flags without defaults, so `extensions --top 3 list` keeps what the parent read
     keep = argparse.SUPPRESS
     p_ext_list.add_argument("--period", choices=PERIOD_MODES, default=keep, help=period_help)
-    since_help = "a custom Period from this date (2026-10-01) or N days back (7d) through today, or --until; not with --period"
-    until_help = "end the custom Period on this date (2026-10-31), included; needs --since"
     p_ext_list.add_argument("--since", metavar="DATE|Nd", help=since_help)
     p_ext_list.add_argument("--until", metavar="DATE", help=until_help)
     p_ext_list.add_argument("--top", type=_positive_int, metavar="N", default=keep,
@@ -996,10 +998,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_list.add_argument("--order", choices=("asc", "desc"),
                             help="sort order (default: numbers high to low, text A to Z)")
     p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations",
-                         "claude-cost extensions show grilling", "claude-cost extensions show agent/review --json",
-                         "claude-cost extensions show mcp/gh --period month")
+                         "claude-cost extensions show grilling",
+                         "claude-cost extensions show grilling --by model --json")
     add_show_args(p_ext_show, "an Extension: its name, or kind/name (skill, agent, mcp) when the name alone "
                               "matches more than one kind")
+    p_ext_show.add_argument("--by", choices=nouns.ExtensionsReport.by, metavar="DIM",
+                            help="one row per value of a dimension, with cost, requests and share: "
+                                 + ", ".join(nouns.ExtensionsReport.by))
     startup_text = ("what each session and Subagent starts with: system prompt, tools, MCP servers (one row each, with its "
         "tools in --json), skills, agents, instruction files and reminders, with tokens per start and "
         "Startup context cost, then the Unaccounted tokens no item explains. "
@@ -1252,7 +1257,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             return nouns.run_show(
                 nouns.StartupReport(), args.item, open_service=lambda progress: _service(config, now_fn(), err, selected, progress),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, as_json=args.json, selected=selected,
-                out=out, err=err, reporting=lambda: _reporting(err))
+                out=out, err=err, reporting=lambda: _reporting(err), since=args.since, until=args.until)
         if args.startup_action == "list":
             return nouns.run_list(
                 nouns.StartupReport(), open_service=lambda progress: _service(config, now_fn(), err, selected, progress),
@@ -1269,7 +1274,8 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             return nouns.run_show(
                 nouns.ExtensionsReport(), args.item, open_service=lambda progress: _service(config, now_fn(), err, selected, progress),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, as_json=args.json, selected=selected,
-                out=out, err=err, reporting=lambda: _reporting(err))
+                out=out, err=err, reporting=lambda: _reporting(err), since=args.since, until=args.until,
+                by=args.by)
         if args.extensions_action == "list":
             return nouns.run_list(
                 nouns.ExtensionsReport(), open_service=lambda progress: _service(config, now_fn(), err, selected, progress),

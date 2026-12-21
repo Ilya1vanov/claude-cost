@@ -1,0 +1,3 @@
+### Added
+- `claude-cost extensions show NAME --by DIM` splits one Extension by `root`, `project`, `date` (per local day), `model`, `subagent`, `branch`, `surface` or `component`: one row per value with cost, requests and share of the Extension's cost, as text or `--json` (a list of `{DIM, cost, requests, share}`). The figures match the dashboard's Explore page for the same filters. An unknown DIM exits 2 and lists the valid ones; `list` has no `--by`.
+- `extensions show` and `startup show` take `--since DATE|Nd` and `--until DATE` for a custom Period, with the same rules as on `list`; errors name `show` in their example.

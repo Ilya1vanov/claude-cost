@@ -24,6 +24,7 @@ from datetime import date, datetime, timedelta
 from typing import Callable
 
 from .findings import all_findings
+from .progress import quiet
 from . import startup
 from .spotlights import match_score
 from .sql import AGENT_TYPES_SQL, COMPONENTS, SESSION_ID_SQL, SESSION_JOIN
@@ -631,6 +632,28 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
     _sorted(rows, lambda r: getattr(r, key), lambda r: r.value, sort.startswith("-"))
     return ExploreResult(spec.group, dim.label, tuple(rows), total, len(items), dim.overlaps(spec), sort,
                          runs is not None)
+
+
+# `--by` values of `show` and the dimension each splits by
+ITEM_BREAKDOWNS = {"root": "data_root", "project": "project", "date": "date", "model": "model",
+                   "subagent": "subagent_type", "branch": "git_branch", "surface": "surface",
+                   "component": "component"}
+
+
+def item_breakdown(conn, local_day, period, roots, item: tuple[str, str], by: str,
+                   progress: Callable[[str, float | None], None] = quiet
+                   ) -> tuple[ExploreRow, ...]:
+    """One item's cost and requests per value of `by` (a key of `ITEM_BREAKDOWNS`) over the Period's
+    local days, the rows the Explore page shows for the same filters. `item` is `(kind, name)`;
+    `roots` are the Data root paths to count, None for every root the connection holds."""
+    progress("Splitting by " + by, None)
+    kind, name = item
+    if kind not in EXTENSION_KINDS:
+        raise ValueError(f"cannot break down a {kind!r} item")
+    filters = {"extension": (f"{kind}:{name}",), "date": (f"{period.start}..{period.end}",)}
+    if roots is not None:
+        filters["data_root"] = tuple(str(r) for r in roots)
+    return run(conn, local_day, ExploreSpec(ITEM_BREAKDOWNS[by], filters)).rows
 
 
 def requests(conn, local_day, spec: ExploreSpec, findings=None, labels=None) -> list[ExploreRequest]:
