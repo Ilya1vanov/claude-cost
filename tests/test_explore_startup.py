@@ -140,3 +140,11 @@ def test_a_startup_item_row_has_no_sessions_link(root, configure):
     client = _client(configure(root))
     assert "sessions</a>" not in client.get("/explore?group=startup_item").get_data(as_text=True)
     assert "sessions</a>" in client.get("/explore?group=model").get_data(as_text=True)
+
+
+def test_items_the_filters_leave_no_cost_have_no_row(root, service_for):
+    """A Startup item is never charged for output."""
+    _seed(root)
+    res, rows = _rows(service_for(root), component=["output"])
+    assert set(rows) == {"(not startup context)"}
+    assert rows["(not startup context)"].cost == pytest.approx(res.total_cost)

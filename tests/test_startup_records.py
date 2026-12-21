@@ -75,3 +75,8 @@ def test_a_tool_without_an_mcp_name_is_a_built_in_tool_even_with_a_server():
 def test_a_skill_listed_with_a_label_after_its_name_is_found():
     [item] = read({"type": "skill_listing", "names": ["ship"], "content": "- ship (go): Commit: push"})
     assert (item.name, item.chars) == ("ship", len("- ship (go): Commit: push"))
+
+
+def test_an_mcp_name_without_a_tool_is_not_the_servers_instructions():
+    assert read({"type": "deferred_tools_delta", "addedNames": ["mcp__srv__"]}) == []
+    assert read({"type": "prompt_snapshot", "tools": [{"name": "mcp__srv__", "schema": {"name": "x"}}]}) == []

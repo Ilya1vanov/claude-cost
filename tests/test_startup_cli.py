@@ -35,9 +35,8 @@ def test_one_line_per_item_costliest_first_with_estimates_marked(started):
                                 "last", "loaded"]
     assert lines[1].split() == ["system", "system", "prompt", "~10.0k", "~$0.05", "~$0.05", "~$0.00", "1", "—", "—", "2026-10-29"]
     assert lines[2].split()[:3] == ["tool", "WebFetch", "~3"]
-    assert lines[3].split() == ["unaccounted", "tokens", "~2.0k", "per", "start"]  # after the rows
-    assert len(lines) == 4
-    assert "~" not in err
+    assert len(lines) == 3  # rows only: the note below the table is no row
+    assert "claude-cost: unaccounted tokens ~2.0k per start\n" in err
 
 
 def test_json_is_one_object_with_estimated_fields_named_as_such(started):
@@ -60,7 +59,7 @@ def test_kind_narrows_and_a_cut_list_says_so_on_stderr(root, configure):
                           extra_lines=[deferred_tools_line(T.format(0), names)])
     env = configure(root)
     code, out, err = run(["startup", "--kind", "tool"], env)
-    assert code == 0 and len(out.splitlines()) == 32  # header, 30 rows and Unaccounted tokens
+    assert code == 0 and len(out.splitlines()) == 31  # header and 30 rows
     assert "30 of 35" in err and "--top" in err and "--all" in err
     code, out, err = run(["startup", "--all", "--json"], env)
     assert json.loads(out)["items_total"] == 35 and len(json.loads(out)["items"]) == 35 and err == ""
@@ -110,6 +109,6 @@ def test_the_columns_line_up_for_the_longest_kind(root, configure):
     root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)], extra_lines=[
         prompt_snapshot_line(T.format(0), system=("x" * 280,)),
         instructions_line(T.format(0), {"/repo/CLAUDE.md": "x" * 280})])
-    header, *rows = run(["startup"], configure(root))[1].splitlines()[:-1]
+    header, *rows = run(["startup"], configure(root))[1].splitlines()
     at = header.index("name")
     assert sorted(r[at:].split("  ")[0] for r in rows) == ["/repo/CLAUDE.md", "system prompt"]

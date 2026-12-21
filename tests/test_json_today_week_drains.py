@@ -64,7 +64,8 @@ def test_drains_json_lists_findings_in_text_order_with_ranges_never_totalled(roo
     assert [f["kind"] for f in data] == sorted((f["kind"] for f in data), key=lambda k: k != "drain")
     cold = next(f for f in data if f["title"] == "Cold resume")
     assert set(cold) == {"id", "kind", "title", "attributed", "avoidable_low", "avoidable_high",
-                         "requests", "sessions", "formula", "detail"}
+                         "estimated", "requests", "sessions", "formula", "detail"}
+    assert cold["estimated"] is False
     assert cold["id"] and isinstance(cold["id"], str)
     assert len({f["id"] for f in data}) == len(data)
     assert cold["attributed"] == pytest.approx(1.20)

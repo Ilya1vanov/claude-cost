@@ -588,7 +588,8 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
     roots: dict[str, dict[str, list]] = {}
     bulk = dim.bulk(conn, items)
     if bulk is not None:
-        groups = {v: g for v, g in bulk.items() if g[1]}
+        # an item the filters left no cost has no row: none is ever charged for output, for one
+        groups = {v: g for v, g in bulk.items() if g[1] and (g[0] > 1e-12 or v == NOT_STARTUP)}
     else:
         for item in items:
             selected = spec.filters.get(spec.group, ())

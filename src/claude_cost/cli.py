@@ -100,6 +100,7 @@ def findings_json(findings) -> list[dict]:
              "avoidable_low": f.avoidable,
              "avoidable_high": None if f.avoidable is None else
              (f.avoidable if f.avoidable_high is None else f.avoidable_high),
+             "estimated": f.estimated,
              "requests": len(f.requests), "sessions": len(f.sessions),
              "formula": f.formula, "detail": f.detail}
             for kind in (DRAIN, OPPORTUNITY) for f in findings if f.kind == kind]
@@ -323,7 +324,7 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
         print(f"{r.kind:<12}  {r.name:<{width}}  {_fmt_tokens(r.tokens):>7}  {money(r.cost):>8}  "
               f"{money(r.main_cost):>8}  {money(r.subagent_cost):>8}  "
               f"{r.loaded:>6}  {_count(r.used):>4}  {_count(r.uses):>5}  {day(r.last_loaded)}", file=out)
-    print(f"unaccounted tokens {_fmt_tokens(report.unaccounted_median)} per start", file=out)
+    print(f"claude-cost: unaccounted tokens {_fmt_tokens(report.unaccounted_median)} per start", file=err)
     return 0
 
 

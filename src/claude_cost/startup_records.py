@@ -52,7 +52,7 @@ def _snapshot(att: dict) -> list[Item]:
             continue
         if name.startswith("mcp__"):  # a tool of an MCP server's Startup item
             server, short = _mcp_name(name)
-            if server:
+            if server and short:
                 items.append(Item("mcp", server, f"definition:{short}", "front",
                                   _compact(tool.get("schema") or {}), True))
             continue
@@ -70,7 +70,7 @@ def _deferred(att: dict) -> list[Item]:
             continue
         if n.startswith("mcp__"):
             server, short = _mcp_name(n)
-            if server:
+            if server and short:
                 items.append(Item("mcp", server, f"deferred:{short}", "rest", len(n), False))
         else:
             items.append(Item("tool", n, "deferred", "rest", len(n), False))

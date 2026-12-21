@@ -263,8 +263,9 @@ def test_drains_json_keeps_its_fields_with_equal_low_and_high(root, configure):
     cli.main(["drains", "--json"], env=configure(root), now=NOW, out=out)
     item = next(f for f in json.loads(out.getvalue()) if f["id"] == "unused-listing")
     assert set(item) == {"id", "kind", "title", "attributed", "avoidable_low", "avoidable_high",
-                         "requests", "sessions", "formula", "detail"}
+                         "estimated", "requests", "sessions", "formula", "detail"}
     assert item["avoidable_low"] == item["avoidable_high"] > 0
+    assert item["estimated"] is True
     assert item["title"] == "Unused startup item"
 
 
