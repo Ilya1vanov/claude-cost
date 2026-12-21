@@ -432,9 +432,14 @@ def _to_v12(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS listing_removals")
 
 
+def _to_v13(conn: sqlite3.Connection) -> None:
+    """Requests by transcript: an ingest looks up each Stream it read, and a full re-read all of them."""
+    conn.execute("CREATE INDEX IF NOT EXISTS requests_session ON requests (session_id, ts_epoch)")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12, _to_v13]
 LATEST_VERSION = len(MIGRATIONS)
 
 

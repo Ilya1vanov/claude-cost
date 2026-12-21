@@ -3,7 +3,7 @@
 - MCP result cost now rises on newer models (Claude 4.7 and later), by up to about 44%. Tool results hold more code, paths and numbers, which the newer tokenizer splits into more tokens, so a result is now sized at about 2.5 characters per token instead of 3.6. Older models keep 3.6. Each request uses the rate of its own model, so a session that changes model is sized right on both sides. Nothing about your usage changed. MCP result cost amounts are estimates and now show a leading `~` in `claude-cost extensions`, the Top extensions card and Explore; `--json` keeps plain numbers.
 - The Unused listing finding is now called Unused startup item (its id `unused-listing` in `--json` and links is unchanged). It covers skills, agents, MCP servers and built-in tools that were loaded in a project's sessions but never used in that project in the Period, and shows one amount with a leading `~` instead of a range. In `drains --json`, `avoidable_low` and `avoidable_high` are now equal.
 - Unused startup item amounts for past Periods are different from what Unused listing showed. Nothing about your usage changed: the amount is now the item's Startup context cost, the same figure `claude-cost startup` gives it, sized at the newer token rates and charged by what each request did with its tokens, plus the Prompt tier surcharge its removal would have saved. It now includes the write that stored the item, so it is larger than the old lower bound.
-- The first run after updating re-reads your transcripts once, by itself.
+- The first run after updating re-reads your transcripts once, by itself. A full re-read is also faster, by about a third on a large history.
 
 ### Added
 
