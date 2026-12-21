@@ -169,7 +169,7 @@ def run(argv, env):
 
 def ok(argv, env):
     code, out, err = run(argv, env)
-    assert (code, err) == (0, [])
+    assert code == 0 and not [l for l in err if l.startswith("claude-cost:")]  # sentences go to stderr (#242)
     return out
 
 

@@ -49,8 +49,9 @@ def test_cli_dismiss_key_list_dismissed_and_restore_key(cenv):
 
 
 def test_cli_errors_are_one_line(cenv):
-    code, out, err = run(["restore-key", "PROJ-1"], cenv)
-    assert code != 0 and out == "" and "Dismissed key" in err
+    assert run(["restore-key", "PROJ-1"], cenv)[0] == 0  # carried, not dismissed: nothing to undo
+    code, out, err = run(["restore-key", "PROJ-404"], cenv)
+    assert code == 1 and out == "" and "Dismissed key" in err
     code, out, err = run(["dismiss-key", "PROJ-404"], cenv)
     assert code != 0 and "PROJ-404" in err
 

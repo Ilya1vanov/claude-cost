@@ -1,3 +1,0 @@
-### Added
-- `claude-cost extensions show NAME` and `claude-cost startup show ITEM` print one item as a `field: value` block, or one JSON object with `--json` (a `list` row's fields). `--period` and `--root` apply, and stderr echoes the item's `Period:`, `Kinds:` and `Data roots:`. For an MCP server, `startup show` adds a table of its instructions and each tool's tokens and cost.
-- `NAME` is matched exactly and case-sensitively. Write `kind/name` (`skill/review`, `mcp/gh`, `instructions//abs/path/CLAUDE.md`) when a name alone is ambiguous; the prefix counts only when it names a known kind, so `plugin:skill` and absolute paths work bare. A bare name used by more than one kind exits 2 and lists the `kind/name` forms; no match exits 1 and lists similar names.

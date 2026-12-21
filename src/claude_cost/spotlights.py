@@ -27,6 +27,10 @@ class UnknownSessionError(SpotlightError):
     """A Session id the store does not know. A caller that can ingest may tell the user to."""
 
 
+class AmbiguousSpotlightError(SpotlightError):
+    """A name that several Spotlights have; the message lists their ids."""
+
+
 @dataclass(frozen=True)
 class SessionInfo:
     """One logical Session as Spotlights see it."""

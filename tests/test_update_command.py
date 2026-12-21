@@ -86,10 +86,11 @@ def test_update_yes_runs_every_step_in_order(env):
     assert log[1] == ("install", WHEEL)
     assert asked == []
     assert path.with_name("store.sqlite.0.1.0.bak").exists()
-    assert "Faster dashboard." in out and "0.2.0" in out
+    assert out == "0.2.0\n"
+    assert "Faster dashboard." in err
     for phrase in ("Stopping the dashboard", "Backing up", "Installing", "Upgrading your data", "Restarting"):
-        assert phrase in out
-    assert "Updated to 0.2.0" in out
+        assert phrase in err
+    assert "Updated to 0.2.0" in err
 
 
 def test_dashboard_not_running_is_neither_stopped_nor_started(env):
@@ -100,7 +101,8 @@ def test_dashboard_not_running_is_neither_stopped_nor_started(env):
 def test_without_yes_shows_notes_and_does_nothing_unless_confirmed(env):
     code, out, err, log, asked = run(["update"], env, answer="n")
     assert code == 0 and log == [] and len(asked) == 1
-    assert "Faster dashboard." in out and "nothing was changed" in out.lower()
+    assert out == ""
+    assert "Faster dashboard." in err and "nothing was changed" in err.lower()
     code, out, err, log, _ = run(["update"], env, answer="y")
     assert [s[0] for s in log] == ["install", "migrate"]
 
@@ -108,7 +110,7 @@ def test_without_yes_shows_notes_and_does_nothing_unless_confirmed(env):
 def test_up_to_date_calls_no_installer(env):
     code, out, err, log, asked = run(["update", "--yes"], env, release=Release("0.1.0", "", WHEEL))
     assert code == 0 and log == [] and asked == []
-    assert "up to date" in out
+    assert out == "0.1.0\n" and "up to date" in err
 
 
 def test_non_tool_install_is_refused_with_guidance(env):
@@ -185,7 +187,7 @@ def test_release_without_a_wheel_is_not_reported_as_up_to_date(env):
 def test_update_treats_ended_input_as_no(env, ended):
     code, out, err, log, _ = run(["update"], env, answer=ended)
     assert code == 0 and log == []
-    assert "Nothing was changed." in out and "Traceback" not in err
+    assert out == "" and "Nothing was changed." in err and "Traceback" not in err
 
 
 def test_update_without_terminal_or_yes_changes_nothing_and_names_yes(env):
@@ -203,4 +205,37 @@ def test_update_without_terminal_with_yes_installs(env):
 
 def test_update_when_up_to_date_needs_no_terminal(env):
     code, out, err, log, _ = run(["update"], env, release=Release("0.0.1", "", WHEEL), terminal=False)
-    assert code == 0 and "up to date" in out
+    assert code == 0 and out == "0.1.0\n" and "up to date" in err
+
+
+# --dry-run (ADR-0013, ADR-0017)
+
+def _tree(env):
+    from claude_cost.config import load_config
+    config = load_config(env)
+    return sorted((str(p), p.read_bytes()) for p in config.store_path.parent.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_update_dry_run_previews_on_stdout_and_changes_nothing(env, terminal):
+    make_store(env)
+    before = _tree(env)
+    code, out, err, log, asked = run(["update", "--dry-run", "--yes"], env, running=True, terminal=terminal)
+    assert code == 0 and err == "" and log == [] and asked == []
+    assert "0.2.0" in out and "0.1.0" in out and "Faster dashboard." in out
+    assert "install claude-cost 0.2.0" in out
+    assert _tree(env) == before
+
+
+def test_update_dry_run_says_when_up_to_date(env):
+    code, out, err, log, _ = run(["update", "--dry-run"], env, release=Release("0.1.0", "", WHEEL))
+    assert code == 0 and log == [] and "up to date" in out and err == ""
+
+
+def test_update_dry_run_fails_like_update_when_the_lookup_fails(env):
+    def boom():
+        raise OSError("offline")
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(["update", "--dry-run"], env=env, now=NOW, out=out, err=err, releases=boom,
+                    installer=FakeInstaller(), dashboard=FakeDashboard([]), is_terminal=lambda: False)
+    assert code == 1 and out.getvalue() == "" and "could not look up" in err.getvalue()

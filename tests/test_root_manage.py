@@ -23,7 +23,7 @@ def run(argv, env, **kw):
 
 def ok(argv, env):
     code, out, err = run(argv, env)
-    assert (code, err) == (0, [])
+    assert code == 0 and not [l for l in err if l.startswith("claude-cost:")]  # sentences go to stderr (#242)
     return out
 
 
@@ -99,10 +99,20 @@ def test_add_refuses_a_path_without_a_projects_folder(two, tmp_path):
     assert names(env) == ["a"]
 
 
-def test_add_refuses_a_path_that_is_already_a_root(two):
+def test_add_of_an_existing_root_reads_it_again(two):
     a, b, env = two
-    fails(["root", "add", str(a.path)], env, "already")
+    first = run(["root", "add", str(a.path)], env)
+    again = run(["root", "add", str(a.path)], env)
+    assert first[:2] == again[:2] == (0, first[1]) and again[1] == "a\n"
     assert names(env) == ["a"]
+
+
+def test_add_of_an_existing_root_with_another_name_or_store_is_refused(two):
+    a, b, env = two
+    fails(["root", "add", str(a.path), "--name", "other"], env, "already")
+    fails(["root", "add", str(a.path), "--desktop-store", str(a.path / "ds")], env, "already")
+    assert names(env) == ["a"]
+    assert run(["root", "add", str(a.path), "--name", "a"], env)[0] == 0
 
 
 def test_add_refuses_a_name_that_is_taken(two):
@@ -193,7 +203,7 @@ def test_remove_on_a_terminal_asks_naming_the_root_and_request_count(two):
     prompts = []
     code, out, err = run(["root", "remove", "b"], env, is_terminal=lambda: True,
                          ask=lambda p: prompts.append(p) or "y")
-    assert code == 0 and err == []
+    assert code == 0 and len(err) == 1 and err[0].startswith("Removed Data root b")
     (prompt,) = prompts
     assert "b" in prompt and "1 requests" in prompt
     assert names(env) == ["a"] and stored(env) == 1
@@ -276,7 +286,6 @@ def test_an_unknown_root_reference_exits_1(two, argv):
 def test_other_root_refusals_exit_1(two):
     a, b, env = two
     assert run(["root", "remove", "a", "--yes"], env)[0] == 1  # the last root
-    assert run(["root", "add", str(a.path)], env)[0] == 1  # already a root
 
 
 def test_remove_of_an_unknown_root_is_refused(two):
@@ -399,7 +408,7 @@ def test_cli_add_keeps_the_root_when_reading_it_fails(two, monkeypatch):
         raise OSError("disk full")
     monkeypatch.setattr(cli, "_ingest", boom)
     code, out, err = run(["root", "add", str(b.path)], env)
-    assert code == 1 and "added, but reading it failed: disk full" in err[0] and "ingest" in err[0]
+    assert code == 1 and "added, but reading it failed: disk full" in err[-1] and "ingest" in err[-1]
     monkeypatch.undo()
     assert names(env) == ["a", "b"]
     assert stored(env) == 2  # `ingest` retries it
@@ -529,4 +538,4 @@ def test_spotlight_delete_migrates_an_older_store(two):
     ok(["spotlight", "create", "x", "--session", "aaaa1111"], env)
     _downgrade(env)
     code, out, err = run(["spotlight", "delete", "x", "--yes"], env)
-    assert (code, err) == (0, [])
+    assert code == 0 and len(err) == 1 and err[0].startswith("Deleted Spotlight x")

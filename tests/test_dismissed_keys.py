@@ -84,8 +84,9 @@ def test_dismiss_and_restore_validate(root, service_for):
     svc = service_for(root, key_pattern=KEY)
     with pytest.raises(SpotlightError):
         svc.dismiss_key("PROJ-404")
+    svc.restore_key("PROJ-1")  # carried but not dismissed: nothing to undo
     with pytest.raises(SpotlightError):
-        svc.restore_key("PROJ-1")
+        svc.restore_key("PROJ-404")
     svc.dismiss_key("proj-1")  # key lookup ignores case, like detection
     svc.dismiss_key("PROJ-1")  # idempotent
     assert svc.dismissed_keys() == ["PROJ-1"]

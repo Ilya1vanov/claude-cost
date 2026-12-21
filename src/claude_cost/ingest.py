@@ -926,6 +926,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
     now = now or datetime.now(timezone.utc)
     touched: set[str] = set()
     mcp_streams: set[tuple[str, str]] = set()  # Streams whose MCP shares are computed again
+    fresh = not conn.execute("SELECT 1 FROM ingest_files LIMIT 1").fetchone()  # nothing read by an older version
     rebuild = rebuild or pending_reread(conn)
     changed = rebuild
     startup_streams: set[tuple[str, str]] = set()  # Streams whose Startup segments are worked out again
@@ -1081,7 +1082,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
             cache.store_missing_baselines(conn)
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('last_ingest_epoch', ?)",
                      (str(now.timestamp()),))
-        if set(root_order or roots) <= set(roots):  # a partial ingest leaves the other roots to rebuild
+        if fresh or set(root_order or roots) <= set(roots):  # a partial ingest leaves the other roots to rebuild
             for marker in REBUILD_MARKERS:
                 conn.execute("INSERT OR REPLACE INTO meta VALUES (?, '1')", (marker,))
     reprice(conn, price_table)

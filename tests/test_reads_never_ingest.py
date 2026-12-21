@@ -104,10 +104,21 @@ def test_show_prints_last_ingest_too(cenv):
     assert code == 0 and "Last ingest: 2026-10-30 12:00" in err.splitlines()
 
 
-def test_a_first_partial_ingest_leaves_the_store_pending_a_full_one(root, cenv, tmp_path):
-    other = DataRoot(tmp_path / "other")
-    other.write_transcript("p", "s9", [req("m9", "2026-10-30T03:00:00Z", output=1_000_000)])
-    assert run(["root", "add", str(other.path)], cenv)[0] == 0  # reads only the new root
-    assert run(["today"], cenv)[2].splitlines() == [REREAD]
-    assert run(["ingest"], cenv)[0] == 0
-    assert run(["today"], cenv)[0] == 0
+def test_root_add_as_the_first_ingest_reads_every_data_root(root, cenv, tmp_path):
+    side = DataRoot(tmp_path / "side")
+    side.write_transcript("p", "s2", [req("m2", "2026-10-30T02:00:00Z", output=1_000_000)])
+    assert run(["root", "add", str(side.path)], cenv)[0] == 0
+    code, out, err = run(["today", "--json"], cenv)
+    assert (code, json.loads(out)["requests"]) == (0, 2), err
+
+
+def test_a_first_ingest_of_one_data_root_leaves_nothing_to_read_again(root, configure, tmp_path):
+    """A fresh store holds nothing read by an older version, whichever roots it read (#213)."""
+    side = DataRoot(tmp_path / "side")
+    root.write_transcript("p", "s1", [req("m1", "2026-10-30T01:00:00Z", output=1_000_000)])
+    side.write_transcript("p", "s2", [req("m2", "2026-10-30T02:00:00Z", output=1_000_000)])
+    env = configure(root, side)
+    for argv, requests in ((["ingest", "--root", str(root.path)], 1), (["ingest"], 2)):
+        assert run(argv, env)[0] == 0
+        code, out, err = run(["today", "--json"], env)
+        assert (code, json.loads(out)["requests"]) == (0, requests), err
