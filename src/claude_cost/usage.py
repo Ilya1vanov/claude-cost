@@ -77,10 +77,12 @@ def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
                           "WHERE r.ts_epoch >= ? AND r.ts_epoch < ?", (lo, hi)):
         usage.add("skill", r["skill"], session(r["stem"]), 0, r["project"])
     started = conn.execute(  # a Subagent starts at its first Request
-        "SELECT t.stem, t.agent_type, MIN(r.ts_epoch) AS first_ts, MIN(r.project) AS project "
-        "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
-        f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
-        "WHERE r.is_advisor = 0 GROUP BY t.stem, t.agent_id, t.agent_type")
+        # grouped once: joined per Subagent, it rescans its whole Session's Requests for each one
+        "SELECT t.stem, t.agent_type, f.first_ts, f.project FROM ("
+        "SELECT r.session_id AS stem, a.agent_id, MIN(r.ts_epoch) AS first_ts, MIN(r.project) AS project "
+        "FROM request_surface a JOIN requests r ON r.message_id = a.message_id "
+        "WHERE a.agent_id IS NOT NULL AND r.is_advisor = 0 GROUP BY r.session_id, a.agent_id) f "
+        f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = f.stem AND t.agent_id = f.agent_id")
     for r in started:
         if lo <= r["first_ts"] < hi:
             usage.add("agent", r["agent_type"], session(r["stem"]), 1, r["project"])
