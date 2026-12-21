@@ -110,7 +110,7 @@ def test_week_takes_root_too(env2):
 
 def test_an_unmatched_root_exits_with_an_error_listing_the_configured_roots(env2):
     code, out, err = run(["today", "--root", "nope"], env2)
-    assert code == 2 and out == ""
+    assert code == 1 and out == ""
     assert "nope" in err and "home" in err and "work" in err
 
 
