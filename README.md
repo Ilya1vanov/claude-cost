@@ -52,20 +52,20 @@ The dashboard's **Explore** page (`/explore`, CSV at `/explore.csv`) filters spe
 claude-cost today [--json]  # today's spend
 claude-cost week [--json]   # this week against the previous week
 claude-cost drains list [--period P | --since DATE|Nd [--until DATE] | --until DATE] [--sort KEY] [--top N] [--json]  # one table of Drains then Opportunities (all time by default; --until alone: up to that day); --sort avoidable ranks by the lower bound; JSON gives each finding's id and a low-high avoidable range, never totalled
-claude-cost drains show <id> [--period P | --since DATE|Nd [--until DATE] | --until DATE] [--by root|project|date|model|subagent|branch|surface|component|session] [--json]  # one finding with its formula, detail and rows, e.g. `drains show cold-resume` (all time by default); `--by DIM` splits its attributed spend instead (one row per value with cost, requests and share; `session` lists the Sessions behind it); an unknown id exits 1 and lists similar ids; `--until` after today exits 2
+claude-cost drains show <item> [--period P | --since DATE|Nd [--until DATE] | --until DATE] [--by root|project|date|model|subagent|branch|surface|component|session] [--json]  # one finding with its formula, detail and rows, e.g. `drains show cold-resume` (all time by default); `--by DIM` splits its attributed spend instead (one row per value with cost, requests and share; `session` lists the Sessions behind it); an unknown id exits 1 and lists similar ids; `--until` after today exits 2
 claude-cost drains [--since DATE|Nd] [--json]  # deprecated: use `drains list` or `drains show`
 claude-cost compact [--json]  # the learned Compact threshold per model
 claude-cost prices list [--sort KEY] [--order asc|desc] [--json]   # the price table in effect, web search fee, unpriced models
-claude-cost prices show MODEL [--json]   # every dated price row of one model id
-claude-cost config list [--json]   # every setting (bare `config` is deprecated); `config get KEY [--json]` one setting (typed JSON values); `config set KEY VALUE [--json]` prints the stored setting
+claude-cost prices show <model> [--json]   # every dated price row of one model id
+claude-cost config list [--json]   # every setting (bare `config` is deprecated); `config get <key> [--json]` one setting (typed JSON values); `config set <key> <value> [--json]` prints the stored setting
 claude-cost today --root <name|path>  # use only this Data root (repeat the flag for several; never split on commas); also on week, drains, compact,
                                       # extensions, skills and spotlight list/show/suggestions/search; `today`, `week` and `compact` echo their filters on stderr
                                       # (`Period:`, then `Data roots:` even with one root); stdout is unchanged
 claude-cost extensions list [--kind skill --kind mcp | --kind skill,mcp] [--period last7|week|month] [--since DATE|Nd [--until DATE]] [--sort KEY] [--order asc|desc] [--top N] [--json]  # spend by skill, agent and MCP server (MCP cost is an estimate, shown with a leading `~`): cost, share, invocations, average per invocation. KEY is a column name (kind, name, cost, requests, share, invocations, avg/invocation; default cost); numbers sort high to low and text A to Z unless `--order` says otherwise, before `--top`. stderr echoes `Period:`, `Kinds:`, `Sort:` and `Data roots:`, defaults included; `--since`/`--until` give a custom Period of whole local days, both ends included (`--since` alone runs through today; never with `--period`; `Period:` shows `(custom)`); stdout is only the table (or the JSON list)
-claude-cost extensions show NAME [--period last7|week|month | --since DATE|Nd [--until DATE]] [--by root|project|date|model|subagent|branch|surface|component|session] [--root R] [--json]  # one Extension as a `field: value` block (`--json`: one object, a `list` row's fields). NAME is `kind/name` (`skill/review`, `agent/review`, `mcp/gh`); the prefix counts only when it names a kind, so `plugin:skill` works bare. Matching is exact and case-sensitive; a bare name used by more than one kind exits 2 and lists the `kind/name` forms, no match exits 1 and lists similar names. `--by DIM` prints one row per value of DIM instead (cost, requests, share of the Extension's cost, as on the dashboard's Explore page for the same filters; `date` is per local day; `--json`: a list of `{DIM, cost, requests, share}`), `session` lists the top Sessions behind the Extension (id, name, cost; `--json` adds `name`; at most 200 rows), an unknown DIM exits 2 and lists the valid ones, and `list` has no `--by`
+claude-cost extensions show <item> [--period last7|week|month | --since DATE|Nd [--until DATE]] [--by root|project|date|model|subagent|branch|surface|component|session] [--root R] [--json]  # one Extension as a `field: value` block (`--json`: one object, a `list` row's fields). NAME is `kind/name` (`skill/review`, `agent/review`, `mcp/gh`); the prefix counts only when it names a kind, so `plugin:skill` works bare. Matching is exact and case-sensitive; a bare name used by more than one kind exits 2 and lists the `kind/name` forms, no match exits 1 and lists similar names. `--by DIM` prints one row per value of DIM instead (cost, requests, share of the Extension's cost, as on the dashboard's Explore page for the same filters; `date` is per local day; `--json`: a list of `{DIM, cost, requests, share}`), `session` lists the top Sessions behind the Extension (id, name, cost; `--json` adds `name`; at most 200 rows), an unknown DIM exits 2 and lists the valid ones, and `list` has no `--by`
 claude-cost extensions  # deprecated bare form of `extensions list`, removed in the next major release
 claude-cost startup list [--kind system --kind tool | --kind system,tool] [--period last7|week|month] [--since DATE|Nd [--until DATE]] [--sort KEY] [--order asc|desc] [--top N | --all] [--json]  # what sessions and Subagents start with (the system prompt, built-in tools, skills, agents, instruction files and one row of reminders): estimated tokens per start and Startup context cost, costliest first; estimates carry a leading `~` (JSON: `est_` fields). KEY is a column name (kind, name, tokens, cost, main, subagent, loaded, used, uses, last loaded; default cost); numbers sort high to low and text A to Z unless `--order` says otherwise, before `--top`. stderr echoes `Period:`, `Kinds:`, `Sort:` and `Data roots:`; `--since`/`--until` give a custom Period as on `extensions list`; `--json` adds `kinds`, `sort` and `order` next to `period`
-claude-cost startup show ITEM [--period last7|week|month | --since DATE|Nd [--until DATE]] [--by root|project|date|model|subagent|branch|surface|component] [--root R] [--json]  # one Startup item as a `field: value` block; an MCP server adds a table of its instructions and each tool's tokens and cost. ITEM is named as in `extensions show`; an instruction file works by its absolute path (`/abs/path/CLAUDE.md`) or as `instructions//abs/path/CLAUDE.md`, and an item literally named `list` as `skill/list` `--by DIM` prints one row per value of DIM instead, as on `extensions show` but each row is the item's (estimated, `~`) Startup context cost within that slice, with requests and its share of the item's cost; it prices each slice separately, so it can be slow and shows progress on stderr
+claude-cost startup show <item> [--period last7|week|month | --since DATE|Nd [--until DATE]] [--by root|project|date|model|subagent|branch|surface|component] [--root R] [--json]  # one Startup item as a `field: value` block; an MCP server adds a table of its instructions and each tool's tokens and cost. ITEM is named as in `extensions show`; an instruction file works by its absolute path (`/abs/path/CLAUDE.md`) or as `instructions//abs/path/CLAUDE.md`, and an item literally named `list` as `skill/list` `--by DIM` prints one row per value of DIM instead, as on `extensions show` but each row is the item's (estimated, `~`) Startup context cost within that slice, with requests and its share of the item's cost; it prices each slice separately, so it can be slow and shows progress on stderr
 claude-cost startup  # deprecated bare form of `startup list`, removed in the next major release
 claude-cost skills [same flags except --kind]  # deprecated alias for `extensions list --kind skill`, removed in the next major release
 claude-cost serve      # dashboard on http://127.0.0.1:8765/; reuses an open Chrome tab (macOS), else opens one
@@ -76,21 +76,23 @@ claude-cost uninstall [--purge|--keep-data] [--dry-run]  # remove claude-cost; a
 claude-cost migrate    # upgrade the data store to this version's format (also done automatically on use)
 claude-cost root list [--json]    # every Data root: name, path, account, Desktop session store
 claude-cost root add <path> [--name N] [--desktop-store DIR] [--json]   # check, save to config.toml, read it; for a root already added it reads it again (exit 1 if --name or --desktop-store differs)
-claude-cost root rename <root> <name> [--json]   # <root> is a name or a path
+claude-cost root rename <root> <new_name> [--json]   # <root> is a name or a path
 claude-cost root remove <root> [--yes] [--dry-run] [--json]  # also deletes its requests from the store; Spotlights stay
 claude-cost ingest --root <root>        # use only this Data root (repeat the flag for several); `--json` prints {"requests": N}
 
 # Spotlights from Bash (any Claude session can drive these; no LLM or Jira inside claude-cost)
 claude-cost spotlight list [--sort KEY] [--order asc|desc] [--json]   # aligned table; KEY is a column (id, name, key, kind, locked, total, sessions, includes; default total, high to low); stderr echoes `Period: all time`, `Sort:` and `Data roots:`; `--dismissed` lists Dismissed keys instead and exits 2 with `--sort`, `--order` or `--root`, which it would ignore
-claude-cost spotlight show "Sprint 5" [--json]
-claude-cost spotlight rename "Sprint 5" "Sprint 6"     # any Spotlight; names need not be unique
-claude-cost spotlight search PROJ-12 [--json]        # same ranking as the web picker; prints full session ids
-claude-cost spotlight create "Sprint 5" [--session ID]... [--include SPOTLIGHT]... [--json]   # prints the new id: id=$(claude-cost spotlight create NAME)
-claude-cost spotlight add "Sprint 5" ID...           # Picked sessions
-claude-cost spotlight remove "Sprint 5" ID...
-claude-cost spotlight include "Sprint 5" PROJ-12 PROJ-13   # Included spotlights, one level of nesting
-claude-cost spotlight exclude "Sprint 5" PROJ-13
-claude-cost spotlight delete "Sprint 5" [--yes] [--dry-run] [--json]
+claude-cost spotlight show <spotlight> [--json]
+claude-cost spotlight rename <spotlight> <new_name>     # any Spotlight; names need not be unique
+claude-cost spotlight search <text> [--json]        # same ranking as the web picker; prints full session ids
+claude-cost spotlight create <new_name> [--session ID]... [--include SPOTLIGHT]... [--json]   # prints the new id: id=$(claude-cost spotlight create NAME)
+claude-cost spotlight add <spotlight> <session>...         # Picked sessions
+claude-cost spotlight remove <spotlight> <session>...   # to delete a whole Spotlight, use `delete`
+claude-cost spotlight include <spotlight> <spotlight>...   # Included spotlights, one level of nesting
+claude-cost spotlight exclude <spotlight> <spotlight>...
+claude-cost spotlight delete <spotlight> [--yes] [--dry-run] [--json]   # the whole Spotlight; to unpick sessions, use `remove`
+# pick every session a search finds
+claude-cost spotlight search PROJ-12 --json | jq -r '.[].id' | xargs claude-cost spotlight add "Sprint 5"
 claude-cost spotlight lock|unlock|dismiss-key|restore-key|restore ...   # every changing spotlight command takes `--json` and prints the Spotlight id
 ```
 

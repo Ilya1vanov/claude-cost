@@ -12,6 +12,8 @@
 - `root add` for a folder that is already a Data root reads it again and exits 0; it exits 1 when `--name` or `--desktop-store` differs from the configured root. The dashboard still refuses to add a Data root twice.
 - `update` now prints only the installed version on stdout, also when already up to date, and `uninstall` prints nothing there. Release notes, progress and "cancelled" messages moved to stderr.
 - `spotlight delete --yes` is described as "don't ask for confirmation", like every other `--yes`.
+- The top-level help and the help of every noun (`spotlight`, `root`, `drains`, ...) end with 2 to 4 examples. Usage lines name positionals after what they are (`spotlight`, `session`, `root`, `key`, `model`, `new_name`, `text`, `path`); every command line that worked before still works.
+- `spotlight search` and `spotlight add` help show how to pipe ids from `search --json` through `jq` and `xargs` into `add`; `spotlight remove` and `spotlight delete` point at each other.
 
 ### Deprecated
 - `claude-cost config` without a subcommand still works but prints a note on stderr. Use `claude-cost config list`; the bare form is removed in the next major release.

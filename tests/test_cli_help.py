@@ -90,7 +90,7 @@ def test_every_leaf_subcommand_is_documented_and_its_examples_parse(env, capsys)
         assert description.strip() and not description.startswith(("options:", "positional")), label
         assert undocumented(text) == [], label
         examples = examples_of(text)
-        assert 1 <= len(examples) <= 3, label
+        assert 1 <= len(examples) <= 4, label
         for example in examples:
             argv = shlex.split(example)
             assert argv[0] == "claude-cost", example
@@ -138,8 +138,57 @@ def test_json_flag_is_explained_everywhere(capsys):
             assert "print JSON on stdout instead of text" in text, path
 
 
-def test_top_level_help_is_an_index_without_examples(capsys):
-    assert "Examples:" not in help_of([], capsys)
+def nouns_with_help(capsys):
+    top = help_of([], capsys)
+    return [[]] + [[n] for n in choices(top) if choices(help_of([n], capsys))]
+
+
+def test_top_level_and_every_noun_help_end_with_two_to_four_examples_that_parse(env, capsys):
+    paths = nouns_with_help(capsys)
+    assert ["spotlight"] in paths and ["root"] in paths and ["drains"] in paths and len(paths) > 6
+    for path in paths:
+        examples = examples_of(help_of(path, capsys))
+        assert 2 <= len(examples) <= 4, path
+        for example in examples:
+            argv = shlex.split(example)
+            assert argv[0] == "claude-cost", example
+            if tuple(path) in NOT_RUN or "--yes" in argv:
+                continue
+            code, _, err = run(argv[1:], env, installer=_Installer(), dashboard=_Dashboard(),
+                               run_server=lambda *a, **k: None, run_editor=lambda cmd: None,
+                               open_browser=lambda url: None, is_terminal=lambda: False)
+            assert "usage:" not in err and code != 2, f"{example}: {err}"
+
+
+def test_top_level_help_keeps_the_multi_value_rule(capsys):
+    assert "repeat the flag" in help_of([], capsys)
+
+
+POSITIONALS = {"spotlight", "session", "root", "key", "model", "new_name", "text", "path", "item", "value"}
+
+
+def test_positionals_are_named_after_what_they_are(capsys):
+    seen = set()
+    for path in leaf_commands(capsys):
+        usage = " ".join(help_of(path, capsys).split("\n\n")[0].split())
+        if path[0] == "serve":  # `choices` mistakes the --browser values for subcommands
+            continue
+        tail = usage.split("claude-cost " + " ".join(path), 1)[1]
+        names = set(re.findall(r"(?<![-\w\[=])([A-Za-z_]+)(?=[\s\].]|$)", re.sub(r"\[[^\[\]]*\]", "", tail)))
+        assert names <= POSITIONALS, (path, names)
+        seen |= names
+    assert {"spotlight", "session", "root", "key", "model", "new_name", "text", "path"} <= seen
+
+
+def test_remove_and_delete_point_at_each_other(capsys):
+    assert "delete" in help_of(["spotlight", "remove"], capsys)
+    assert "remove" in help_of(["spotlight", "delete"], capsys)
+
+
+def test_search_and_add_show_the_jq_xargs_pipe(capsys):
+    for action in ("search", "add"):
+        text = help_of(["spotlight", action], capsys)
+        assert "search" in text and "--json" in text and "jq" in text and "xargs" in text and "spotlight add" in text, action
 
 
 @pytest.mark.parametrize("argv", [[], ["spotlight"], ["root"]])
