@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import os
@@ -27,7 +28,7 @@ from . import config as config_mod
 from . import releases as releases_mod
 from . import nouns
 from . import root_ops
-from .progress import Progress
+from .progress import Progress, quiet
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
@@ -109,9 +110,10 @@ def findings_json(findings) -> list[dict]:
 
 def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
                selected: Sequence[DataRootInfo] | None = None, as_json: bool = False) -> int:
-    svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected if selected is not None else config.roots, err)
-    found = svc.findings(parse_since(since, svc.today(now)) if since else None)
+    with _reporting(err) as progress:
+        svc = _service(config, now, err, selected, progress)
+        _print_roots_line(config, selected if selected is not None else config.roots, err)
+        found = svc.findings(parse_since(since, svc.today(now)) if since else None, progress=progress)
     print(json.dumps(findings_json(found), indent=2) if as_json else format_findings(found), file=out)
     return 0
 
@@ -150,10 +152,16 @@ def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[Data
 _progress_clock: dict = {}  # set by main(clock=): the Progress clock, and no redraw thread
 
 
+def _reporting(err):
+    """Progress on `err` for the steps of one command (a quiet callback when there is no `err`)."""
+    return Progress(err, **_progress_clock) if err is not None else contextlib.nullcontext(quiet)
+
+
 def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
-            roots: list[Path] | None = None) -> int:
+            roots: list[Path] | None = None, progress=None) -> int:
     """Run ingest (of `roots`, default every Data root); on the first run print retention warnings to
-    `err`, and show progress there when it takes a while."""
+    `err`, and show progress there when it takes a while (through `progress` when the command
+    already has one for its later steps)."""
     conn = store.connect(config.store_path)
     try:
         if err is not None and ingest_mod.is_first_run(conn):
@@ -166,17 +174,19 @@ def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
                                              for n in ("compact_min_sample", "compact_step")),
                       key_pattern=config.spotlight_key_pattern,
                       root_order=config.data_roots)
+        if progress is not None:
+            return run(progress=progress)
         if err is None:
             return run()
-        with Progress(err, **_progress_clock) as progress:
+        with _reporting(err) as progress:
             return run(progress=progress)
     finally:
         conn.close()
 
 
 def _service(config: Config, now: datetime, err=None,
-             selected: Sequence[DataRootInfo] | None = None) -> QueryService:
-    _ingest(config, now, err)
+             selected: Sequence[DataRootInfo] | None = None, progress=None) -> QueryService:
+    _ingest(config, now, err, progress=progress)
     return _open(config, selected)
 
 
@@ -254,10 +264,11 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
                    as_json: bool, kinds: tuple[str, ...], selected: Sequence[DataRootInfo],
                    legacy_skills: bool = False) -> int:
     """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
-    svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected, err)
-    current, _, _ = resolve_periods(period, svc.today(now))
-    rows = svc.top_extensions(current, kinds, top)
+    with _reporting(err) as progress:
+        svc = _service(config, now, err, selected, progress)
+        _print_roots_line(config, selected, err)
+        current, _, _ = resolve_periods(period, svc.today(now))
+        rows = svc.top_extensions(current, kinds, top, progress)
     if as_json:
         dicts = [dataclasses.asdict(r) for r in rows]
         if legacy_skills:
@@ -290,10 +301,11 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
                 as_json: bool, kinds: tuple[str, ...] | None, selected: Sequence[DataRootInfo]) -> int:
     """Startup items with their estimated tokens per start and Startup context cost. Only data goes
     to stdout; the cut-list and empty-Period notes go to stderr."""
-    svc = _service(config, now, err, selected)
-    _print_roots_line(config, selected, err)
-    current, _, _ = resolve_periods(period, svc.today(now))
-    report = svc.startup(current, kinds)
+    with _reporting(err) as progress:
+        svc = _service(config, now, err, selected, progress)
+        _print_roots_line(config, selected, err)
+        current, _, _ = resolve_periods(period, svc.today(now))
+        report = svc.startup(current, kinds, progress)
     rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
     day = lambda epoch: svc.local_time(epoch).date().isoformat()
     if not report.rows:
@@ -737,14 +749,18 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
 
     print(f"Installing claude-cost {release.version}...", file=out)
     try:
-        installer.install(release.wheel_url)
+        with _reporting(err) as progress:
+            progress("Downloading and installing")
+            installer.install(release.wheel_url)
     except InstallError as e:
         print(f"claude-cost: the install failed: {e}\nNothing changed: you are still on {current}.", file=err)
         restart()
         return 1
     print("Upgrading your data...", file=out)
     try:
-        installer.migrate(env)
+        with _reporting(err) as progress:
+            progress("Upgrading your data")
+            installer.migrate(env)
     except InstallError as e:
         print(f"claude-cost: upgrading your data failed: {e}\n"
               f"Your data was left unchanged. Going back to the previous version ({current})...", file=err)
