@@ -702,7 +702,7 @@ def _confirm(ask: Callable[[str], str], is_terminal: Callable[[], bool], prompt:
     return "yes" if reply.strip().lower() in ("y", "yes") else "no"
 
 
-def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
+def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool, dry_run: bool = False,
                releases: releases_mod.Releases, installer: Installer, dashboard: Dashboard,
                probe_server: Callable[[str], str | None], ask: Callable[[str], str],
                is_terminal: Callable[[], bool], clock=None) -> int:
@@ -723,26 +723,37 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
               "Nothing was changed.", file=err)
         return 1
     if not releases_mod.is_newer(release, current):
-        print(f"claude-cost {current} is up to date.", file=out)
+        if dry_run:
+            print(f"claude-cost {current} is up to date. Nothing to update.", file=out)
+        else:
+            print(f"claude-cost {current} is up to date.", file=err)
+            print(current, file=out)
         return 0
-    print(f"claude-cost {release.version} is available (you have {current}).", file=out)
+    if not (dry_run or yes or is_terminal()):
+        print("claude-cost: no terminal to confirm on, so nothing was updated. Add --yes to update.", file=err)
+        return 2
+    shown = out if dry_run else err
+    print(f"claude-cost {release.version} is available (you have {current}).", file=shown)
     if release.notes.strip():
-        print(f"\n{release.notes.strip()}\n", file=out)
+        print(f"\n{release.notes.strip()}\n", file=shown)
+    if dry_run:
+        print(f"Would update claude-cost {current} to {release.version}:", file=out)
+        for step in ("stop the dashboard, if it is running", "back up your data, if there is a store",
+                     f"install claude-cost {release.version}", "upgrade your data",
+                     "restart the dashboard, if it was running"):
+            print(f"  {step}", file=out)
+        return 0
     if not yes:
         answer = _confirm(ask, is_terminal, "Update now? [y/N] ")
-        if answer == "no terminal":
-            print("claude-cost: no terminal to confirm on, so nothing was updated. Add --yes to update.",
-                  file=err)
-            return 2
         if answer in ("no", "ended"):
-            print("Update cancelled. Nothing was changed.", file=out)
+            print("Update cancelled. Nothing was changed.", file=err)
             return 0
 
     running = probe_server(f"http://{HOST}:{config.port}/") == HEALTH
 
     def restart() -> None:
         if running:
-            print("Restarting the dashboard...", file=out)
+            print("Restarting the dashboard...", file=err)
             try:
                 dashboard.start()
             except InstallError as e:
@@ -750,21 +761,21 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
 
     try:
         if running:
-            print("Stopping the dashboard...", file=out)
+            print("Stopping the dashboard...", file=err)
             dashboard.stop(config.port)
     except InstallError as e:
         print(f"claude-cost: {e}. Nothing changed.", file=err)
         return 1
     try:
         if config.store_path.exists():
-            print("Backing up your data...", file=out)
+            print("Backing up your data...", file=err)
             store.backup(config.store_path, current)
     except (OSError, sqlite3.Error) as e:
         print(f"claude-cost: {e}. Nothing changed.", file=err)
         restart()
         return 1
 
-    print(f"Installing claude-cost {release.version}...", file=out)
+    print(f"Installing claude-cost {release.version}...", file=err)
     try:
         with _reporting(err, clock) as progress:
             progress("Downloading and installing")
@@ -773,7 +784,7 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
         print(f"claude-cost: the install failed: {e}\nNothing changed: you are still on {current}.", file=err)
         restart()
         return 1
-    print("Upgrading your data...", file=out)
+    print("Upgrading your data...", file=err)
     try:
         with _reporting(err, clock) as progress:
             progress("Upgrading your data")
@@ -789,11 +800,12 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool,
         restart()
         return 1
     restart()
-    print(f"Updated to {release.version}.", file=out)
+    print(f"Updated to {release.version}.", file=err)
+    print(release.version, file=out)
     return 0
 
 
-def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, installer: Installer,
+def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, dry_run: bool = False, installer: Installer,
                   dashboard: Dashboard, probe_server: Callable[[str], str | None],
                   ask: Callable[[str], str], is_terminal: Callable[[], bool]) -> int:
     from .web import HEALTH
@@ -806,6 +818,9 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
     data = [store_file, *store_file.parent.glob(f"{store_file.name}-*"),
             *store_file.parent.glob(f"{store_file.name}.*.bak"),
             store_file.parent / releases_mod.CACHE_FILE, config.config_path]
+    if dry_run:
+        _uninstall_preview(out, store_file, data, config.config_path, purge, keep_data)
+        return 0
     if purge or keep_data:
         delete = purge
     else:
@@ -815,22 +830,22 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
                   "Add --purge to also delete your data, or --keep-data to keep it.", file=err)
             return 2
         if answer == "ended":
-            print("Uninstall cancelled. Nothing was changed.", file=out)
+            print("Uninstall cancelled. Nothing was changed.", file=err)
             return 0
         delete = answer == "yes"
     running = probe_server(f"http://{HOST}:{config.port}/") == HEALTH
     stopped = False
     try:
         if running:
-            print("Stopping the dashboard...", file=out)
+            print("Stopping the dashboard...", file=err)
             dashboard.stop(config.port)
             stopped = True
-        print("Removing claude-cost...", file=out)
+        print("Removing claude-cost...", file=err)
         installer.uninstall()
     except InstallError as e:
         print(f"claude-cost: {e}. Nothing was deleted.", file=err)
         if stopped:
-            print("Restarting the dashboard...", file=out)
+            print("Restarting the dashboard...", file=err)
             try:
                 dashboard.start()
             except InstallError as again:
@@ -843,11 +858,11 @@ def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, ins
             store_file.parent.rmdir()
         except OSError:
             pass  # not empty: it holds something that is not ours
-        print("Removed claude-cost and your data.", file=out)
+        print("Removed claude-cost and your data.", file=err)
     else:
-        print("Removed claude-cost. Your data was kept:", file=out)
-        print(f"  Store and update-check cache: {store_file.parent}", file=out)
-        print(f"  Settings: {config.config_path}", file=out)
+        print("Removed claude-cost. Your data was kept:", file=err)
+        print(f"  Store and update-check cache: {store_file.parent}", file=err)
+        print(f"  Settings: {config.config_path}", file=err)
     return 0
 
 
@@ -868,6 +883,22 @@ def _existing_root(config: Config, args) -> DataRootInfo | None:
 def _print_root(root: DataRootInfo, as_json: bool, out) -> None:
     """What a changing `root` command prints on stdout: the root's name, or its `root list --json` object."""
     print(json.dumps(root.to_json()) if as_json else root.name, file=out)
+
+
+def _uninstall_preview(out, store_file: Path, data: list[Path], config_path: Path, purge: bool,
+                       keep_data: bool) -> None:
+    """The `uninstall --dry-run` preview: both outcomes, or only the one `--purge`/`--keep-data` chose."""
+    present = [str(path) for path in data if path.exists()]
+    print("Would remove claude-cost (uv tool uninstall).", file=out)
+    if not keep_data:
+        print("With --purge, also would remove your data:" if not purge else "Would also remove your data:",
+              file=out)
+        for path in present or ["(no data files found)"]:
+            print(f"  {path}", file=out)
+    if not purge:
+        print("With --keep-data, would keep your data:" if not keep_data else "Would keep your data:", file=out)
+        print(f"  Store and update-check cache: {store_file.parent}", file=out)
+        print(f"  Settings: {config_path}", file=out)
 
 
 def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, err,
@@ -995,10 +1026,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     env = os.environ if env is None else env
     out = out or sys.stdout
     err = err or sys.stderr
-    parser = argparse.ArgumentParser(prog="claude-cost")
+    parser = argparse.ArgumentParser(
+        prog="claude-cost",
+        epilog="Multi-value flags (--root, --session, --include, --kind) repeat the flag: --root a --root b. "
+               "Only --kind, which has a fixed list of values, also takes commas: --kind skill,mcp.")
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {_version()}")
     sub = parser.add_subparsers(dest="command")
-    root_help = "count only this Data root, by name or path (repeatable; default: all)"
+    root_help = "use only this Data root, by name or path (default: all)"
 
     def add_root(p, help=root_help):
         p.add_argument("--root", action="append", default=[], help=help)
@@ -1066,14 +1100,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     period_help = "the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")"
     since_help = "a custom Period from this date (2026-10-01) or N days back (7d) through today, or --until; not with --period"
     until_help = "end the custom Period on this date (2026-10-31), included; needs --since"
-    kind_help = "comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)"
+    kind_help = "only this kind: " + ", ".join(EXTENSION_KINDS) + " (default all)"
+    startup_kind_help = "only this kind: " + ", ".join(STARTUP_KINDS) + " (default all)"
     for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
         p_cmd.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE, help=period_help)
         add_top(p_cmd, f"only the N costliest {noun}")
         p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
     p_ext.set_defaults(period=None)  # None: not given, so `list` can refuse it next to --since/--until
-    p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS", help=kind_help)
+    p_ext.add_argument("--kind", action="append", type=_kinds, metavar="KIND", help=kind_help)
     # `list` repeats the flags without defaults, so `extensions --top 3 list` keeps what the parent read
     keep = argparse.SUPPRESS
     p_ext_list.add_argument("--period", choices=PERIOD_MODES, default=keep, help=period_help)
@@ -1082,7 +1117,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_top(p_ext_list, "only the first N rows, after sorting", default=keep)
     p_ext_list.add_argument("--json", action="store_true", default=keep, help=json_help)
     p_ext_list.add_argument("--root", action="append", default=keep, help=root_help)
-    p_ext_list.add_argument("--kind", type=_kinds, default=keep, metavar="KINDS", help=kind_help)
+    p_ext_list.add_argument("--kind", action="append", type=_kinds, dest="list_kind", metavar="KIND", help=kind_help)
     add_sort(p_ext_list, nouns.ExtensionsReport, "default cost", "; sorting happens before --top")
     p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations",
                          "claude-cost extensions show grilling",
@@ -1113,8 +1148,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
                            help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
     p_startup.set_defaults(period=None)
-    p_startup.add_argument("--kind", type=_startup_kinds, metavar="KINDS",
-                           help="comma-separated kinds: " + ",".join(STARTUP_KINDS) + " (default all)")
+    p_startup.add_argument("--kind", action="append", type=_startup_kinds, metavar="KIND", help=startup_kind_help)
     startup_rows = p_startup.add_mutually_exclusive_group()
     add_top(startup_rows, f"only the N costliest items (default {STARTUP_TOP})")
     startup_rows.add_argument("--all", action="store_true", help="every item, however many")
@@ -1123,8 +1157,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     # `list` repeats the flags without defaults, so `startup --top 3 list` keeps what the parent read
     p_startup_list.add_argument("--period", choices=PERIOD_MODES, default=keep,
                                 help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
-    p_startup_list.add_argument("--kind", type=_startup_kinds, metavar="KINDS", default=keep,
-                                help="comma-separated kinds: " + ",".join(STARTUP_KINDS) + " (default all)")
+    p_startup_list.add_argument("--kind", action="append", type=_startup_kinds, dest="list_kind", metavar="KIND",
+                                help=startup_kind_help)
     p_startup_list.add_argument("--since", metavar="DATE|Nd", help=since_help)
     p_startup_list.add_argument("--until", metavar="DATE", help=until_help)
     startup_list_rows = p_startup_list.add_mutually_exclusive_group()
@@ -1188,17 +1222,21 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store",
                        "claude-cost ingest", "claude-cost ingest --rebuild", "claude-cost ingest --json")
     p_ingest.add_argument("--json", action="store_true", help=json_help)
-    add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
+    add_root(p_ingest, help="use only this Data root, by name or path (default: all)")
     p_ingest.add_argument("--rebuild", action="store_true",
                           help="re-read every transcript that still exists and recompute all requests")
-    p_update = add_cmd(sub, "update", "install the latest Release", "claude-cost update", "claude-cost update --yes")
+    p_update = add_cmd(sub, "update", "install the latest Release", "claude-cost update", "claude-cost update --dry-run", "claude-cost update --yes")
     p_update.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    p_update.add_argument("--dry-run", action="store_true",
+                          help="print the latest Release, its notes and the steps, and change nothing")
     p_uninstall = add_cmd(sub, "uninstall", "remove claude-cost (never uv)",
-                          "claude-cost uninstall", "claude-cost uninstall --keep-data", "claude-cost uninstall --purge")
+                          "claude-cost uninstall --dry-run", "claude-cost uninstall --keep-data", "claude-cost uninstall --purge")
     uninstall_data = p_uninstall.add_mutually_exclusive_group()
     uninstall_data.add_argument("--purge", action="store_true", help="also delete your data, without asking")
     uninstall_data.add_argument("--keep-data", action="store_true",
                                 help="keep your data (Spotlights, settings), without asking")
+    p_uninstall.add_argument("--dry-run", action="store_true",
+                             help="print what would be removed and kept, and change nothing")
     add_cmd(sub, "migrate", "bring the store up to date with this version", "claude-cost migrate")
     p_serve = add_cmd(sub, "serve", "start the web dashboard on 127.0.0.1",
                       "claude-cost serve", "claude-cost serve --browser none")
@@ -1252,7 +1290,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp = add_cmd(spot_sub, "delete", "delete a Spotlight",
                  "claude-cost spotlight delete Checkout --dry-run", "claude-cost spotlight delete Checkout --yes")
     sp.add_argument("name", help="id, key or unique name")
-    sp.add_argument("--yes", action="store_true", help="delete without asking")
+    sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and change nothing")
     sp.add_argument("--json", action="store_true", help=changed_json_help)
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
@@ -1309,6 +1347,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     cfg_set.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                          help=json_help)
     args = parser.parse_args(argv)
+    if args.command in ("extensions", "startup"):
+        # `--kind` may come before and after the subcommand: both lists count, each kind once
+        given = [k for group in (args.kind or []) + (getattr(args, "list_kind", None) or []) for k in group]
+        args.kind = tuple(dict.fromkeys(given)) or (EXTENSION_KINDS if args.command == "extensions" else None)
     for missing, group in ((args.command is None, parser),
                            (args.command == "spotlight" and args.spotlight_action is None, spot),
                            (args.command == "root" and args.root_action is None, root)):
@@ -1363,11 +1405,12 @@ def _run_drains(args, config, now_fn, err, out, selected, clock) -> int:
 def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, focus_tab,
               probe_server, update_available, releases, installer, dashboard, ask, is_terminal, clock) -> int:
     if args.command == "update":
-        return cmd_update(config, env, out, err, yes=args.yes, releases=releases or releases_mod.github_latest,
+        return cmd_update(config, env, out, err, yes=args.yes, dry_run=args.dry_run, releases=releases or releases_mod.github_latest,
                           installer=installer or UvToolInstaller(), dashboard=dashboard or Dashboard(),
                           probe_server=probe_server or _probe_server, ask=ask, is_terminal=is_terminal, clock=clock)
     if args.command == "uninstall":
-        return cmd_uninstall(config, out, err, purge=args.purge, keep_data=args.keep_data, installer=installer or UvToolInstaller(),
+        return cmd_uninstall(config, out, err, purge=args.purge, keep_data=args.keep_data, dry_run=args.dry_run,
+                             installer=installer or UvToolInstaller(),
                              dashboard=dashboard or Dashboard(), probe_server=probe_server or _probe_server,
                              ask=ask, is_terminal=is_terminal)
     if args.command == "migrate":
@@ -1447,6 +1490,12 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_prices(config, now_fn(), out, err, args.json, clock)
     if args.command == "spotlight":
         try:
+            if args.spotlight_action == "list" and args.dismissed:
+                for flag, given in (("--sort", args.sort), ("--order", args.order), ("--root", args.root)):
+                    if given:
+                        print(f"claude-cost: --dismissed lists Dismissed keys, which {flag} does not apply to; "
+                              f"drop {flag}", file=err)
+                        return 2
             selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
             if args.spotlight_action == "list" and not args.dismissed:
                 return nouns.run_list(
