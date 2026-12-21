@@ -7,13 +7,13 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import DataRoot, req
+from helpers import ingested_main, DataRoot, req
 from test_findings import _cold_session
 
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -111,9 +111,9 @@ def test_no_update_notice_under_json(cenv, monkeypatch):
     notice = lambda cfg, now_fn, releases: (lambda: True)
     monkeypatch.setattr(cli, "_update_checker", notice)
     for cmd in ("today", "week", "drains"):
-        assert cli.main([cmd, "--json"], env=cenv, now=NOW, out=out, err=err) == 0
+        assert ingested_main([cmd, "--json"], env=cenv, now=NOW, out=out, err=err) == 0
     assert "UPDATE-NOTICE" not in err.getvalue()
-    cli.main(["today"], env=cenv, now=NOW, out=out, err=err)
+    ingested_main(["today"], env=cenv, now=NOW, out=out, err=err)
     assert "UPDATE-NOTICE" in err.getvalue()
 
 

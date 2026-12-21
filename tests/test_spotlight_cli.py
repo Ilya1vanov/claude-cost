@@ -9,7 +9,7 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import req
+from helpers import ingested_main, req
 
 M = 1_000_000  # $20 on opus-5-5
 
@@ -30,13 +30,13 @@ def cenv(root, configure):
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(["spotlight", *argv], env=env, now=NOW, out=out, err=err)
+    code = ingested_main(["spotlight", *argv], env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
 def errors(err):
     """stderr without the first-run retention warning."""
-    return [l for l in err.splitlines() if not l.startswith("warning:")]
+    return [l for l in err.splitlines() if not l.startswith(("warning:", "Last ingest:"))]
 
 
 def ok(argv, env):
@@ -155,6 +155,8 @@ def test_runs_as_a_subprocess(cenv):
         return subprocess.run([sys.executable, "-c", "from claude_cost.cli import main_entry; main_entry()",
                                "spotlight", *argv], env=env, capture_output=True, text=True)
 
+    assert subprocess.run([sys.executable, "-c", "from claude_cost.cli import main_entry; main_entry()",
+                           "ingest"], env=env, capture_output=True, text=True).returncode == 0
     assert sub("create", "S", "--session", "aaaa1111").returncode == 0
     r = sub("show", "S", "--json")
     assert r.returncode == 0 and json.loads(r.stdout)["picked"] == ["aaaa1111"]
@@ -208,7 +210,7 @@ def test_create_prints_only_the_new_id_and_show_accepts_it(cenv):
 def delete(env, extra, *, terminal, reply="y"):
     out, err = io.StringIO(), io.StringIO()
     asked = []
-    code = cli.main(["spotlight", "delete", "S", *extra], env=env, now=NOW, out=out, err=err,
+    code = ingested_main(["spotlight", "delete", "S", *extra], env=env, now=NOW, out=out, err=err,
                     ask=lambda p: asked.append(p) or reply, is_terminal=lambda: terminal)
     return code, out.getvalue(), err.getvalue(), asked
 

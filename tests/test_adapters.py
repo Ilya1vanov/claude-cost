@@ -8,7 +8,7 @@ from claude_cost.query import QueryService
 from claude_cost.web import create_app
 
 from conftest import NOW
-from helpers import req
+from helpers import ingested_main, req
 
 
 def _root_with_spend(root):
@@ -19,7 +19,7 @@ def _root_with_spend(root):
 def test_cli_today_prints_todays_spend(root, configure):
     env = configure(_root_with_spend(root))
     out = io.StringIO()
-    assert cli.main(["today"], env=env, now=NOW, out=out) == 0
+    assert ingested_main(["today"], env=env, now=NOW, out=out) == 0
     assert out.getvalue().strip() == "Today (2026-10-30): $20.00 across 1 requests"
 
 
@@ -43,7 +43,7 @@ def test_dashboard_page_has_chart_and_served_vendored_script(root, configure, tm
 def test_serve_binds_loopback_only_and_opens_browser(root, configure):
     env = configure(_root_with_spend(root))
     seen, opened = {}, []
-    cli.main(["serve"], env=env, now=NOW, out=io.StringIO(),
+    ingested_main(["serve"], env=env, now=NOW, out=io.StringIO(),
              run_server=lambda app, host, port, on_ready: (seen.update(host=host, port=port), on_ready()),
              open_browser=opened.append)
     assert seen["host"] == "127.0.0.1"
@@ -57,7 +57,7 @@ def test_cli_prices_lists_table_overrides_and_unpriced_models(root, configure):
     with (Path(env["CLAUDE_COST_CONFIG_DIR"]) / "config.toml").open("a") as f:
         f.write('\n[prices.claude-opus-5-5]\ninput = 1.0\noutput = 3.0\n')
     out = io.StringIO()
-    assert cli.main(["prices"], env=env, now=NOW, out=out) == 0
+    assert ingested_main(["prices"], env=env, now=NOW, out=out) == 0
     text = out.getvalue()
     assert "claude-haiku-5-5" in text and "above 100000 prompt tokens" in text
     assert any(l.startswith("claude-opus-5-5") and "(config)" in l for l in text.splitlines())
@@ -77,7 +77,7 @@ def test_cli_week_prints_weekly_view_with_deltas(root, configure):
     root.write_transcript("p", "s1", [req("m1", "2026-10-29T01:00:00Z", output=3_000_000)])
     root.write_transcript("p", "s0", [req("m0", "2026-10-22T01:00:00Z", output=2_000_000)])
     out = io.StringIO()
-    assert cli.main(["week"], env=configure(root), now=NOW, out=out) == 0
+    assert ingested_main(["week"], env=configure(root), now=NOW, out=out) == 0
     text = out.getvalue()
     assert "2026-10-26..2026-10-30" in text and "partial" in text
     assert "$60.00" in text and "$40.00" in text and "+$20.00" in text and "+50.0%" in text
@@ -131,13 +131,12 @@ def test_cli_ingest_reads_desktop_store_from_config(root, desktop, configure, en
     root.write_transcript("p", "new", [req("m2", "2026-10-30T02:00:00Z", output=1_000_000)])
     desktop.write_session("a", "new", priorCliSessionIds=["old"])
     configure(root)
-    assert cli.main(["config", "set", "desktop_session_stores", str(desktop.path)],
-                    env=env, now=NOW, out=io.StringIO()) == 0
+    assert ingested_main(["config", "set", "desktop_session_stores", str(desktop.path)], env=env, now=NOW, out=io.StringIO()) == 0
     cfg = cli.load_config(env)
     assert cfg.desktop_stores == [desktop.path]
-    conn = store.connect(cfg.store_path)
     out = io.StringIO()
-    assert cli.main(["today"], env=env, now=NOW, out=out) == 0
+    assert ingested_main(["ingest"], env=env, now=NOW, out=io.StringIO(), err=io.StringIO()) == 0
+    assert ingested_main(["today"], env=env, now=NOW, out=out) == 0
     summaries = QueryService(store.connect(cfg.store_path), "UTC").session_summaries()
     assert [(s.session_id, s.requests) for s in summaries] == [("old", 2)]
 
@@ -257,7 +256,7 @@ def test_cli_links_desktop_sessions_from_a_store_set_on_the_data_root(root, desk
         f'desktop_session_store = "{desktop.path}" }}]\n')
     cfg = cli.load_config(env)
     assert cfg.data_roots == [root.path] and cfg.desktop_stores == [desktop.path]
-    assert cli.main(["today"], env=env, now=NOW, out=io.StringIO()) == 0
+    assert ingested_main(["today"], env=env, now=NOW, out=io.StringIO()) == 0
     summaries = QueryService(store.connect(cfg.store_path), "UTC").session_summaries()
     assert [(s.session_id, s.requests) for s in summaries] == [("old", 2)]
     # the global setting keeps working next to per-root ones
@@ -276,7 +275,7 @@ def test_today_and_since_use_the_configured_time_zone(root, configure):
     cfg_file.write_text(cfg_file.read_text().replace('"UTC"', '"Pacific/Auckland"'))
     now = datetime(2026, 10, 30, 21, 30, tzinfo=timezone.utc)  # already Oct 31 in Auckland
     out = io.StringIO()
-    assert cli.main(["today"], env=env, now=now, out=out) == 0
+    assert ingested_main(["today"], env=env, now=now, out=out) == 0
     assert out.getvalue().startswith("Today (2026-10-31)")
     cfg = cli.load_config(env)
 

@@ -10,7 +10,7 @@ from claude_cost.query import QueryService
 from claude_cost.web import create_app
 
 from conftest import NOW
-from helpers import req
+from helpers import ingested_main, req
 
 M = 1_000_000
 
@@ -27,7 +27,7 @@ def cenv(root, configure):
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(["spotlight", *argv], env=env, now=NOW, out=out, err=err)
+    code = ingested_main(["spotlight", *argv], env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 

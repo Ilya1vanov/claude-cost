@@ -38,6 +38,8 @@ from .root_ops import RootManager
 from .roots import DataRootInfo, RootError, UnknownRootError, data_roots_line, match_root, select_roots
 from .spotlights import SpotlightError
 
+NO_DATA = "no data yet; run: claude-cost ingest"
+NEEDS_REREAD = "the store needs one re-read after the update; run: claude-cost ingest"
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
 HOST = "127.0.0.1"  # never bind anywhere else: prompts and titles stay on the machine
 
@@ -108,8 +110,9 @@ def findings_json(findings) -> list[dict]:
 
 def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
                selected: Sequence[DataRootInfo] | None = None, as_json: bool = False) -> int:
-    svc = _service(config, now, err, selected)
+    svc = _service(config, selected)
     _print_roots_line(config, selected if selected is not None else config.roots, err)
+    _print_last_ingest(svc, err)
     found = svc.findings(parse_since(since, svc.today(now)) if since else None)
     print(json.dumps(findings_json(found), indent=2) if as_json else format_findings(found), file=out)
     return 0
@@ -139,8 +142,9 @@ def format_compact(analysis) -> str:
 
 def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None,
                 as_json: bool = False) -> int:
-    svc = _service(config, now, err, selected)
+    svc = _service(config, selected)
     _print_roots_line(config, selected if selected is not None else config.roots, err)
+    _print_last_ingest(svc, err)
     analysis = svc.compact_thresholds()
     print(compact_mod.to_json(analysis) if as_json else format_compact(analysis), file=out)
     return 0
@@ -170,9 +174,19 @@ def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
         conn.close()
 
 
-def _service(config: Config, now: datetime, err=None,
-             selected: Sequence[DataRootInfo] | None = None) -> QueryService:
-    _ingest(config, now, err)
+def _service(config: Config, selected: Sequence[DataRootInfo] | None = None) -> QueryService:
+    """A service on the store as the last ingest left it (ADR-0018): reads never ingest. A store that
+    was never ingested, or that still needs its one re-read after an update, is not ready."""
+    if not config.store_path.exists():  # connect would create it
+        raise store.StoreError(NO_DATA)
+    conn = store.connect(config.store_path)  # migrates an older store
+    try:
+        if ingest_mod.is_first_run(conn):
+            raise store.StoreError(NO_DATA)
+        if ingest_mod.pending_reread(conn):
+            raise store.StoreError(NEEDS_REREAD)
+    finally:
+        conn.close()
     return _open(config, selected)
 
 
@@ -189,10 +203,16 @@ def _print_roots_line(config: Config, selected: Sequence[DataRootInfo], err) -> 
         print(line, file=err)
 
 
+def _print_last_ingest(svc: QueryService, err) -> None:
+    """`Last ingest:` goes to stderr too, in the configured timezone."""
+    print(f"Last ingest: {svc.local_time(svc.last_ingest_epoch()):%Y-%m-%d %H:%M}", file=err)
+
+
 def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
               as_json: bool = False) -> int:
-    svc = _service(config, now, err, selected)
+    svc = _service(config, selected)
     _print_roots_line(config, selected, err)
+    _print_last_ingest(svc, err)
     day = svc.today(now)
     spend = svc.daily_spend(day, day)[0]
     if as_json:
@@ -239,8 +259,9 @@ def week_json(c: PeriodComparison) -> dict:
 
 def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
              as_json: bool = False) -> int:
-    service = _service(config, now, err, selected)
+    service = _service(config, selected)
     _print_roots_line(config, selected, err)
+    _print_last_ingest(service, err)
     c = service.period_comparison("week", now, top_n=config.top_n)
     print(json.dumps(week_json(c), indent=2) if as_json else format_week(c), file=out)
     return 0
@@ -250,8 +271,9 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
                    as_json: bool, kinds: tuple[str, ...], selected: Sequence[DataRootInfo],
                    legacy_skills: bool = False) -> int:
     """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
-    svc = _service(config, now, err, selected)
+    svc = _service(config, selected)
     _print_roots_line(config, selected, err)
+    _print_last_ingest(svc, err)
     current, _, _ = resolve_periods(period, svc.today(now))
     rows = svc.top_extensions(current, kinds, top)
     if as_json:
@@ -287,8 +309,9 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
                 as_json: bool, kinds: tuple[str, ...] | None, selected: Sequence[DataRootInfo]) -> int:
     """Startup items with their estimated tokens per start and Startup context cost. Only data goes
     to stdout; the cut-list and empty-Period notes go to stderr."""
-    svc = _service(config, now, err, selected)
+    svc = _service(config, selected)
     _print_roots_line(config, selected, err)
+    _print_last_ingest(svc, err)
     current, _, _ = resolve_periods(period, svc.today(now))
     report = svc.startup(current, kinds)
     rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
@@ -351,7 +374,8 @@ _kinds = _kinds_parser(EXTENSION_KINDS)
 
 
 def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False) -> int:
-    svc = _service(config, now, err)
+    svc = _service(config)
+    _print_last_ingest(svc, err)
     if as_json:
         print(json.dumps({"prices": [{**dataclasses.asdict(r), "effective_from": r.effective_from.isoformat()}
                                      for r in svc.price_table()],
@@ -457,10 +481,12 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
             raise SpotlightError(f"no Spotlight named {args.name!r}")
         svc = _open(config, selected, schema=True)  # migrates an older store; still no ingest
     else:
-        svc = _service(config, now, err, selected)  # ingest first, so new Sessions can be picked
+        svc = _service(config, selected)  # reads the store as the last ingest left it
     if action in ("list", "show", "suggestions", "search") and not args.json \
             and not (action == "list" and args.dismissed):  # Dismissed keys are not per root
         _print_roots_line(config, selected, err)
+    if action in ("list", "show", "suggestions", "search"):
+        _print_last_ingest(svc, err)
     if action == "list" and args.dismissed:
         rows = svc.dismissed_key_rows()
         if args.json:
@@ -1004,7 +1030,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_cmd(sub, "prices", "list the price table in effect and unpriced models",
             "claude-cost prices", "claude-cost prices --json").add_argument("--json", action="store_true",
                                                                            help=json_help)
-    p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store",
+    p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store; every other command shows the store as of the last ingest, "
+                       "so run this for fresh figures",
                        "claude-cost ingest", "claude-cost ingest --rebuild")
     add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
     p_ingest.add_argument("--rebuild", action="store_true",

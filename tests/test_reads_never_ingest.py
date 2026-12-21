@@ -1,0 +1,106 @@
+"""Seam: CLI reads never ingest, print `Last ingest` on stderr, and refuse a store that isn't ready (#231, ADR-0018)."""
+import io
+import json
+import sqlite3
+
+import pytest
+
+from claude_cost import cli
+from conftest import NOW
+from helpers import DataRoot, req
+
+NO_DATA = "claude-cost: no data yet; run: claude-cost ingest"
+REREAD = "claude-cost: the store needs one re-read after the update; run: claude-cost ingest"
+READS = [["today"], ["week"], ["drains"], ["compact"], ["extensions"], ["startup"], ["prices"],
+         ["spotlight", "list"], ["spotlight", "list", "--dismissed"],
+         ["spotlight", "suggestions"], ["spotlight", "search", "s1"]]
+
+
+def run(argv, env):
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def store_file(env):
+    return cli.load_config(env).store_path
+
+
+@pytest.fixture
+def cenv(root, configure):
+    root.write_transcript("p", "s1", [req("m1", "2026-10-30T01:00:00Z", output=1_000_000)])
+    return configure(root)
+
+
+def test_a_transcript_appended_after_ingest_is_not_counted_until_the_next_ingest(root, cenv):
+    assert run(["ingest"], cenv)[0] == 0
+    root.write_transcript("p", "s2", [req("m2", "2026-10-30T02:00:00Z", output=1_000_000)])
+    assert json.loads(run(["today", "--json"], cenv)[1])["requests"] == 1
+    assert run(["ingest"], cenv)[0] == 0
+    assert json.loads(run(["today", "--json"], cenv)[1])["requests"] == 2
+
+
+@pytest.mark.parametrize("argv", READS)
+def test_every_read_prints_last_ingest_on_stderr_in_the_configured_timezone(cenv, argv):
+    cfg = store_file(cenv).parent.parent / "config" / "config.toml"
+    cfg.write_text(cfg.read_text().replace('timezone = "UTC"', 'timezone = "Asia/Tokyo"'))
+    run(["ingest"], cenv)
+    code, out, err = run(argv, cenv)
+    assert code == 0
+    assert "Last ingest: 2026-10-30 21:00" in err.splitlines()
+    assert "Last ingest" not in out
+
+
+def test_json_stdout_is_the_same_with_or_without_the_stderr_line(cenv):
+    run(["ingest"], cenv)
+    code, out, err = run(["today", "--json"], cenv)
+    assert json.loads(out)["requests"] == 1 and err.count("Last ingest:") == 1
+
+
+@pytest.mark.parametrize("argv", [["ingest"], ["config"], ["root", "list"]])
+def test_other_commands_do_not_print_last_ingest(cenv, argv):
+    run(["ingest"], cenv)
+    assert "Last ingest" not in run(argv, cenv)[2]
+
+
+@pytest.mark.parametrize("argv", READS)
+def test_a_never_ingested_store_is_no_data_yet_and_is_not_created(cenv, argv):
+    code, out, err = run(argv, cenv)
+    assert (code, out, err.splitlines()) == (1, "", [NO_DATA])
+    assert not store_file(cenv).exists()
+
+
+def test_an_empty_store_file_is_no_data_yet(cenv):
+    store_file(cenv).parent.mkdir(parents=True)
+    sqlite3.connect(store_file(cenv)).close()
+    code, out, err = run(["today"], cenv)
+    assert (code, out, err.splitlines()) == (1, "", [NO_DATA])
+
+
+@pytest.mark.parametrize("argv", READS)
+def test_a_pending_reread_exits_1_naming_ingest(cenv, argv):
+    run(["ingest"], cenv)
+    raw = sqlite3.connect(store_file(cenv))
+    raw.execute("DELETE FROM meta WHERE key = 'tool_calls'")
+    raw.commit()
+    raw.close()
+    code, out, err = run(argv, cenv)
+    assert (code, out, err.splitlines()) == (1, "", [REREAD])
+    assert run(["ingest"], cenv)[0] == 0
+    assert run(argv, cenv)[0] == 0
+
+
+def test_show_prints_last_ingest_too(cenv):
+    run(["ingest"], cenv)
+    assert run(["spotlight", "create", "Sprint"], cenv)[0] == 0
+    code, out, err = run(["spotlight", "show", "Sprint", "--json"], cenv)
+    assert code == 0 and "Last ingest: 2026-10-30 12:00" in err.splitlines()
+
+
+def test_a_first_partial_ingest_leaves_the_store_pending_a_full_one(root, cenv, tmp_path):
+    other = DataRoot(tmp_path / "other")
+    other.write_transcript("p", "s9", [req("m9", "2026-10-30T03:00:00Z", output=1_000_000)])
+    assert run(["root", "add", str(other.path)], cenv)[0] == 0  # reads only the new root
+    assert run(["today"], cenv)[2].splitlines() == [REREAD]
+    assert run(["ingest"], cenv)[0] == 0
+    assert run(["today"], cenv)[0] == 0

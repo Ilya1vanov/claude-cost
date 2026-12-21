@@ -405,3 +405,26 @@ def page_rows(html: str) -> dict[str, list[list[str]]]:
 
     Rows().feed(html)
     return {name: [r for r in rows if r] for name, rows in tables.items()}
+
+
+_NOT_READS = {"ingest", "config", "root", "update", "uninstall", "migrate", "serve"}
+
+
+def ingested_main(argv, *, env, **kw):
+    """`cli.main`, ingesting first when the command reads a store that was never ingested: reads
+    don't ingest (ADR-0018), so a test builds its store the way a user does."""
+    import io
+    from claude_cost import cli
+    from claude_cost import releases as releases_mod
+    from claude_cost.config import ConfigError, load_config
+    command = argv[0] if argv else ""
+    reads = command not in _NOT_READS and not command.startswith("-") \
+        and not (command == "spotlight" and argv[1:2] in (["delete"], []))
+    try:
+        config = load_config(env)
+    except ConfigError:  # the test is about the broken config
+        config = None
+    if reads and config is not None and not config.store_path.exists():
+        cli.main(["ingest"], env=env, now=kw.get("now"), out=io.StringIO(), err=io.StringIO())
+        (config.store_path.parent / releases_mod.CACHE_FILE).unlink(missing_ok=True)  # the update-check day
+    return cli.main(argv, env=env, **kw)

@@ -6,7 +6,7 @@ import pytest
 from claude_cost import compact, pricing
 from claude_cost.compact import WindowClamp
 from claude_cost.query import QueryService
-from helpers import compact_line, req
+from helpers import ingested_main, compact_line, req
 
 # claude-opus-5-5: cache read $0.20/M, output $20/M, 1h write $8/M.
 # A compaction to 10K tokens costs 10K x (20 + 8) / 1M = $0.28. With context growing 5K per
@@ -169,7 +169,7 @@ def test_cli_compact_and_pages(root, configure):
                           extra_lines=[compact_line("nc", "2026-10-25T11:03:00Z", 200_000, 8_000, "auto")])
     env = configure(root)
     out = io.StringIO()
-    assert cli.main(["compact"], env=env, now=NOW, out=out) == 0
+    assert ingested_main(["compact"], env=env, now=NOW, out=out) == 0
     text = out.getvalue()
     assert "claude-opus-5-5: Compact threshold 130,000 tokens (model)" in text and "payback" in text
     assert "autoCompactWindow 163,000" in text
@@ -205,7 +205,7 @@ def test_cli_and_page_show_the_clamp_note_and_global_badge(root, configure):
     _ramp_to(root, [5_000 * (k + 1) for k in range(10)], 10_000)
     env = configure(root)
     out = io.StringIO()
-    assert cli.main(["compact"], env=env, now=NOW, out=out) == 0
+    assert ingested_main(["compact"], env=env, now=NOW, out=out) == 0
     assert "(raised to 100,000: autocompact fires at 67,000)" in out.getvalue()
 
     cfg = cli.load_config(env)

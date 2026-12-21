@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from helpers import ingested_main
 from claude_cost import cli, releases, store
 
 
@@ -80,7 +81,7 @@ def test_a_store_newer_than_the_code_is_refused(tmp_path):
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, out=out, err=err)
+    code = ingested_main(argv, env=env, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -107,6 +108,10 @@ def test_migrate_command_fails_non_zero_with_a_message_and_the_reinstall_command
 
 def test_other_commands_migrate_an_outdated_store_first(env, tmp_path):
     path = make_unversioned_store(tmp_path / "data" / "store.sqlite")
+    raw = sqlite3.connect(path)
+    raw.execute("INSERT INTO meta VALUES ('last_ingest_epoch', '0')")  # an ingested store
+    raw.commit()
+    raw.close()
     code, out, _ = run(["today"], env)
     assert code == 0 and out.startswith("Today (")
     assert version(path) == store.LATEST_VERSION

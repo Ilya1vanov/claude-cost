@@ -845,6 +845,14 @@ def is_first_run(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM meta WHERE key = 'last_ingest_epoch'").fetchone() is None
 
 
+def pending_reread(conn: sqlite3.Connection) -> bool:
+    """An ingested store from before one of the REBUILD_MARKERS (Explore attributes, Turns, Subagent
+    compactions): its next ingest re-reads every transcript once."""
+    return bool(conn.execute("SELECT 1 FROM ingest_files LIMIT 1").fetchone()) and any(
+        not conn.execute("SELECT 1 FROM meta WHERE key = ?", (marker,)).fetchone()
+        for marker in REBUILD_MARKERS)
+
+
 def last_ingest_epoch(conn: sqlite3.Connection) -> float | None:
     row = conn.execute("SELECT value FROM meta WHERE key = 'last_ingest_epoch'").fetchone()
     return float(row["value"]) if row else None
@@ -911,10 +919,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
     now = now or datetime.now(timezone.utc)
     touched: set[str] = set()
     mcp_streams: set[tuple[str, str]] = set()  # Streams whose MCP shares are computed again
-    if not rebuild and conn.execute("SELECT 1 FROM ingest_files LIMIT 1").fetchone():
-        # a store from before one of these (Explore attributes, Turns, Subagent compactions): re-read once
-        rebuild = any(not conn.execute("SELECT 1 FROM meta WHERE key = ?", (marker,)).fetchone()
-                      for marker in REBUILD_MARKERS)
+    rebuild = rebuild or pending_reread(conn)
     changed = rebuild
     with conn:
         if not conn.execute("SELECT 1 FROM meta WHERE key = 'turns_from'").fetchone():

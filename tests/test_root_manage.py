@@ -10,15 +10,15 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import DataRoot, req
+from helpers import ingested_main, DataRoot, req
 
 M = 1_000_000  # $20 on opus-5-5
 
 
 def run(argv, env, **kw):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err, **kw)
-    return code, out.getvalue(), [l for l in err.getvalue().splitlines() if not l.startswith("warning:")]
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err, **kw)
+    return code, out.getvalue(), [l for l in err.getvalue().splitlines() if not l.startswith(("warning:", "Last ingest:"))]
 
 
 def ok(argv, env):
@@ -116,6 +116,7 @@ def test_add_refuses_a_name_that_is_taken(two):
 def test_rename_changes_only_the_name_and_keeps_the_data(two):
     a, b, env = two
     ok(["root", "add", str(b.path)], env)
+    ok(["ingest"], env)  # a partial first ingest leaves the store pending its full one
     ok(["spotlight", "create", "S", "--session", "bbbb2222"], env)
     ok(["root", "rename", "b", "second"], env)
     assert names(env) == ["a", "second"]
@@ -149,6 +150,7 @@ def test_roots_are_given_by_name_or_path_and_unknown_ones_list_the_choices(two):
 def test_remove_drops_the_root_and_its_requests_but_keeps_spotlight_picks(two):
     a, b, env = two
     ok(["root", "add", str(b.path)], env)
+    ok(["ingest"], env)  # a partial first ingest leaves the store pending its full one
     ok(["spotlight", "create", "S", "--session", "aaaa1111", "--session", "bbbb2222"], env)
     assert spotlight_total(env, "S") == 40.0
     ok(["root", "remove", "b", "--yes"], env)

@@ -11,7 +11,7 @@ from claude_cost import ingest as ingest_mod
 from claude_cost.query import QueryService
 
 from conftest import NOW
-from helpers import DataRoot, prompt_line, req, skill_listing_line, tool_use_line
+from helpers import ingested_main, DataRoot, prompt_line, req, skill_listing_line, tool_use_line
 from test_compact import _ramp_sessions
 from test_subagent_opportunities import READ, WRITE, _wide, _wide_finding
 from test_unused_listing import _by_id, _session, _skill
@@ -139,7 +139,7 @@ def test_turns_count_only_the_selected_roots(pair, service_for):
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
