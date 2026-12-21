@@ -204,3 +204,74 @@ def test_a_change_of_the_token_rates_refreshes_every_stream_at_the_next_ingest(r
     monkeypatch.setitem(tokens.NEWER_RATES, "startup", 5.6)
     ingest.ingest(conn, [root.path])
     assert rates() == [5.6]
+
+
+def test_a_rebuild_repairs_segment_tables_that_were_tampered_with(root, tmp_path):
+    root.write_transcript("p", "s1", [req("a", "2026-10-30T10:00:00Z", write_1h=100_000),
+                                      req("b", "2026-10-30T10:05:00Z", cache_read=100_000)],
+                          extra_lines=[skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))])
+    db = tmp_path / "store.sqlite"
+    conn = store.connect(db)
+    ingest.ingest(conn, [root.path])
+    tables = ("startup_streams", "startup_segments", "startup_segment_items", "startup_request_rates")
+    dump = lambda: {t: sorted(tuple(r) for r in conn.execute(f"SELECT * FROM {t}")) for t in tables}
+    good = dump()
+    with conn:
+        conn.execute("DELETE FROM startup_segment_items")
+        conn.execute("UPDATE startup_segments SET whole_rate = whole_rate * 7")
+        conn.execute("UPDATE startup_request_rates SET rate_front = 1.0, sum_rest = 3.0")
+        conn.execute("INSERT INTO startup_streams VALUES ('ghost', '', 0, 0.0, 'm', 0, 0, 0)")
+    assert dump() != good
+    ingest.ingest(conn, [root.path], rebuild=True)
+    assert dump() == good
+    assert _sees(QueryService(conn, "UTC"), D30, D30) == pytest.approx(10_000 * 8e-6 + 10_000 * READ)
+
+
+def test_a_period_cutting_a_stream_with_a_request_above_the_tier_matches_the_slow_way(root, service_for):
+    """Haiku 5.5 charges 5x above 100K prompt tokens: each of the two Requests is 110K, and 90K without
+    the 20K item, so each carries the surcharge on the rest of its cost."""
+    root.write_transcript("p", "s1", [req("r1", "2026-10-29T10:00:00Z", model=HAIKU, input=110_000),
+                                      req("r2", "2026-10-30T10:00:00Z", model=HAIKU, input=110_000)],
+                          extra_lines=[skill_listing_line("2026-10-29T09:59:00Z", _skill("a", 20_000))])
+    svc = service_for(root)
+    full = 110_000 * 0.1e-6 * 5  # what one Request cost
+    per_day = {d: (lambda cost: cost + (full - cost) * 4 / 5)(_report_cost(svc, d)) for d in (D29, D30)}
+    assert per_day[D30] == pytest.approx(per_day[D29])
+    assert _sees(svc, D29, D29) == pytest.approx(per_day[D29])
+    assert _sees(svc, D30, D30) == pytest.approx(per_day[D30])
+    assert _sees(svc, D29, D30) == pytest.approx(per_day[D29] + per_day[D30])
+    assert _report_cost(svc, D29, D30) == pytest.approx(_report_cost(svc, D29) + _report_cost(svc, D30))
+
+
+def test_a_stream_owned_by_one_root_and_copied_to_another_reads_as_the_report_does_under_each_selection(
+        tmp_path, service_for):
+    from helpers import DataRoot
+    a, b = DataRoot(tmp_path / "a"), DataRoot(tmp_path / "b")
+    listing = [skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))]
+    for r in (a, b):  # b holds a copy of the whole transcript; a, first in the order, owns it
+        r.write_transcript("p", "s1", [req("m1", "2026-10-30T10:00:00Z", write_1h=100_000),
+                                       req("m2", "2026-10-30T10:05:00Z", cache_read=100_000)], extra_lines=listing)
+    seen = {}
+    for name, roots in (("all", None), ("a", [a.path]), ("b", [b.path])):
+        svc = service_for(a, b, selection=roots)
+        seen[name] = _sees(svc, D30, D30)
+        assert seen[name] == pytest.approx(_report_cost(svc, D30))
+        assert seen[name] == pytest.approx(_sees(svc))
+    assert seen["all"] == pytest.approx(10_000 * 8e-6 + 10_000 * READ)
+    assert seen["a"] == pytest.approx(seen["all"]) and seen["b"] == 0.0
+
+
+@pytest.mark.parametrize("first, second", [(("p1", "z"), ("p2", "a")), (("p2", "a"), ("p1", "z")),
+                                           (("p1", "a"), ("p2", "z")), (("p2", "z"), ("p1", "a"))])
+def test_two_requests_at_one_instant_charge_the_project_of_the_lower_message_id(root, tmp_path, first, second):
+    """What develop's `reqs[0]` picked: of equal timestamps, the lower message id, whatever the project
+    or the order the transcripts were read in."""
+    listing = [skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))]
+    for project, message_id in (first, second):
+        root.write_transcript(project, "s1", [req(message_id, "2026-10-30T10:00:00Z", write_1h=100_000)],
+                              extra_lines=listing)
+    conn = store.connect(tmp_path / "store.sqlite")
+    ingest.ingest(conn, [root.path])
+    charged = startup.charge_items(conn, float("-inf"), float("inf"), lambda p, k, n: True)
+    project = min((first, second), key=lambda x: x[1])[0]
+    assert set(charged.items) == {(project, "skill", "big")}
