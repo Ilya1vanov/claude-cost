@@ -992,10 +992,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     env = os.environ if env is None else env
     out = out or sys.stdout
     err = err or sys.stderr
-    parser = argparse.ArgumentParser(prog="claude-cost")
+    parser = argparse.ArgumentParser(
+        prog="claude-cost",
+        epilog="Multi-value flags (--root, --session, --include, --kind) repeat the flag: --root a --root b. "
+               "Only --kind, which has a fixed list of values, also takes commas: --kind skill,mcp.")
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {_version()}")
     sub = parser.add_subparsers(dest="command")
-    root_help = "count only this Data root, by name or path (repeatable; default: all)"
+    root_help = "use only this Data root, by name or path (default: all)"
 
     def add_root(p, help=root_help):
         p.add_argument("--root", action="append", default=[], help=help)
@@ -1061,14 +1064,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     period_help = "the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")"
     since_help = "a custom Period from this date (2026-10-01) or N days back (7d) through today, or --until; not with --period"
     until_help = "end the custom Period on this date (2026-10-31), included; needs --since"
-    kind_help = "comma-separated kinds: " + ",".join(EXTENSION_KINDS) + " (default all)"
+    kind_help = "only this kind: " + ", ".join(EXTENSION_KINDS) + " (default all)"
+    startup_kind_help = "only this kind: " + ", ".join(STARTUP_KINDS) + " (default all)"
     for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
         p_cmd.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE, help=period_help)
         add_top(p_cmd, f"only the N costliest {noun}")
         p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
     p_ext.set_defaults(period=None)  # None: not given, so `list` can refuse it next to --since/--until
-    p_ext.add_argument("--kind", type=_kinds, default=EXTENSION_KINDS, metavar="KINDS", help=kind_help)
+    p_ext.add_argument("--kind", action="append", type=_kinds, metavar="KIND", help=kind_help)
     # `list` repeats the flags without defaults, so `extensions --top 3 list` keeps what the parent read
     keep = argparse.SUPPRESS
     p_ext_list.add_argument("--period", choices=PERIOD_MODES, default=keep, help=period_help)
@@ -1077,7 +1081,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_top(p_ext_list, "only the first N rows, after sorting", default=keep)
     p_ext_list.add_argument("--json", action="store_true", default=keep, help=json_help)
     p_ext_list.add_argument("--root", action="append", default=keep, help=root_help)
-    p_ext_list.add_argument("--kind", type=_kinds, default=keep, metavar="KINDS", help=kind_help)
+    p_ext_list.add_argument("--kind", action="append", type=_kinds, dest="list_kind", metavar="KIND", help=kind_help)
     add_sort(p_ext_list, nouns.ExtensionsReport, "default cost", "; sorting happens before --top")
     p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations",
                          "claude-cost extensions show grilling",
@@ -1108,8 +1112,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
                            help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
     p_startup.set_defaults(period=None)
-    p_startup.add_argument("--kind", type=_startup_kinds, metavar="KINDS",
-                           help="comma-separated kinds: " + ",".join(STARTUP_KINDS) + " (default all)")
+    p_startup.add_argument("--kind", action="append", type=_startup_kinds, metavar="KIND", help=startup_kind_help)
     startup_rows = p_startup.add_mutually_exclusive_group()
     add_top(startup_rows, f"only the N costliest items (default {STARTUP_TOP})")
     startup_rows.add_argument("--all", action="store_true", help="every item, however many")
@@ -1118,8 +1121,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     # `list` repeats the flags without defaults, so `startup --top 3 list` keeps what the parent read
     p_startup_list.add_argument("--period", choices=PERIOD_MODES, default=keep,
                                 help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
-    p_startup_list.add_argument("--kind", type=_startup_kinds, metavar="KINDS", default=keep,
-                                help="comma-separated kinds: " + ",".join(STARTUP_KINDS) + " (default all)")
+    p_startup_list.add_argument("--kind", action="append", type=_startup_kinds, dest="list_kind", metavar="KIND",
+                                help=startup_kind_help)
     p_startup_list.add_argument("--since", metavar="DATE|Nd", help=since_help)
     p_startup_list.add_argument("--until", metavar="DATE", help=until_help)
     startup_list_rows = p_startup_list.add_mutually_exclusive_group()
@@ -1183,7 +1186,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store",
                        "claude-cost ingest", "claude-cost ingest --rebuild", "claude-cost ingest --json")
     p_ingest.add_argument("--json", action="store_true", help=json_help)
-    add_root(p_ingest, help="read only this Data root, by name or path (repeatable)")
+    add_root(p_ingest, help="use only this Data root, by name or path (default: all)")
     p_ingest.add_argument("--rebuild", action="store_true",
                           help="re-read every transcript that still exists and recompute all requests")
     p_update = add_cmd(sub, "update", "install the latest Release", "claude-cost update", "claude-cost update --dry-run", "claude-cost update --yes")
@@ -1298,6 +1301,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     cfg_set.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                          help=json_help)
     args = parser.parse_args(argv)
+    if args.command in ("extensions", "startup"):
+        # `--kind` may come before and after the subcommand: both lists count, each kind once
+        given = [k for group in (args.kind or []) + (getattr(args, "list_kind", None) or []) for k in group]
+        args.kind = tuple(dict.fromkeys(given)) or (EXTENSION_KINDS if args.command == "extensions" else None)
     for missing, group in ((args.command is None, parser),
                            (args.command == "spotlight" and args.spotlight_action is None, spot),
                            (args.command == "root" and args.root_action is None, root)):
@@ -1437,6 +1444,12 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         return cmd_prices(config, now_fn(), out, err, args.json, clock)
     if args.command == "spotlight":
         try:
+            if args.spotlight_action == "list" and args.dismissed:
+                for flag, given in (("--sort", args.sort), ("--order", args.order), ("--root", args.root)):
+                    if given:
+                        print(f"claude-cost: --dismissed lists Dismissed keys, which {flag} does not apply to; "
+                              f"drop {flag}", file=err)
+                        return 2
             selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
             if args.spotlight_action == "list" and not args.dismissed:
                 return nouns.run_list(
