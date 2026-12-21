@@ -226,6 +226,10 @@ _Avoid_: stale cache, cache miss
 The context size, derived from the user's own history, above which compacting would have cost less than carrying the context on.
 _Avoid_: context limit, compact window
 
+**Compact analysis**:
+What the user's own history says about when to compact: the Compact threshold of each model and of all models together, with the replayed costs they were chosen from. It is learned from every Request, not only those near a compaction.
+_Avoid_: compact stats, threshold report
+
 **Unused startup item**:
 A skill, agent, MCP server or built-in tool that is a Startup item in a project's sessions but was never used in that project during the Period; the system prompt, reminders and instruction files are never one, because their use cannot be seen.
 _Avoid_: unused listing, dead listing, idle skill
