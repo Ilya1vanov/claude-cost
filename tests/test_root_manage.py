@@ -99,10 +99,20 @@ def test_add_refuses_a_path_without_a_projects_folder(two, tmp_path):
     assert names(env) == ["a"]
 
 
-def test_add_refuses_a_path_that_is_already_a_root(two):
+def test_add_of_an_existing_root_reads_it_again(two):
     a, b, env = two
-    fails(["root", "add", str(a.path)], env, "already")
+    first = run(["root", "add", str(a.path)], env)
+    again = run(["root", "add", str(a.path)], env)
+    assert first[:2] == again[:2] == (0, first[1]) and again[1].startswith("Added Data root a")
     assert names(env) == ["a"]
+
+
+def test_add_of_an_existing_root_with_another_name_or_store_is_refused(two):
+    a, b, env = two
+    fails(["root", "add", str(a.path), "--name", "other"], env, "already")
+    fails(["root", "add", str(a.path), "--desktop-store", str(a.path / "ds")], env, "already")
+    assert names(env) == ["a"]
+    assert run(["root", "add", str(a.path), "--name", "a"], env)[0] == 0
 
 
 def test_add_refuses_a_name_that_is_taken(two):
@@ -274,7 +284,6 @@ def test_an_unknown_root_reference_exits_1(two, argv):
 def test_other_root_refusals_exit_1(two):
     a, b, env = two
     assert run(["root", "remove", "a", "--yes"], env)[0] == 1  # the last root
-    assert run(["root", "add", str(a.path)], env)[0] == 1  # already a root
 
 
 def test_remove_of_an_unknown_root_is_refused(two):
