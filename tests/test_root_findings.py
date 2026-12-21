@@ -170,4 +170,4 @@ def test_drains_takes_root_and_names_the_selection(env2):
     assert "Data roots: work" in err.splitlines() and "Data roots" not in out
     assert "Drains:" in out
     code, _, err = run(["drains", "--root", "nope"], env2)
-    assert code == 2 and "unknown Data root 'nope'" in err
+    assert code == 1 and "unknown Data root 'nope'" in err

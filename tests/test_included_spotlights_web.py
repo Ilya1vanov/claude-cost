@@ -53,6 +53,7 @@ def test_list_page_shows_the_include_count(root, tmp_path):
 def test_create_form_allows_a_taken_name_but_rejects_an_unknown_session(root, tmp_path):
     client, new = _included_client(root, tmp_path)
     assert client.post("/spotlights", data={"name": "Spare"}).status_code == 302  # names need not be unique
-    assert client.post("/spotlights", data={"name": "Fresh", "session": "ghost"}).status_code == 400
+    bad = client.post("/spotlights", data={"name": "Fresh", "session": "ghost"})
+    assert bad.status_code == 400 and "claude-cost ingest" not in bad.get_data(as_text=True)  # no CLI advice
     assert [i.name for i in new().spotlight("Sprint").included] == ["PROJ-12"]
     assert "Fresh" not in {s.name for s in new().spotlights()}

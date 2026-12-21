@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass, field
 import calendar
-from typing import Iterable, NamedTuple, Sequence
+from typing import Callable, Iterable, NamedTuple, Sequence
 from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -22,6 +22,7 @@ from . import pricing, session_graph, spotlights, store
 from . import timeline_rows as timeline_rows_mod
 from .findings import cold_resume as cold_resume_mod
 from .localtime import day_end, day_start, local_day, today
+from .progress import quiet
 from .projects import project_display_names
 from .sql import (COMPONENTS, CONTEXT_SQL, COST_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL,
                   SESSION_JOIN)
@@ -1210,17 +1211,21 @@ class QueryService:
         return [explore.SkillInvocation(f"agent:{agent}", mid, ts)
                 for agent, ts, mid in first.values() if lo <= ts < hi]
 
-    def startup(self, p: Period, kinds: tuple[str, ...] | None = None) -> startup_ledger.Report:
+    def startup(self, p: Period, kinds: tuple[str, ...] | None = None,
+                progress: Callable[[str, float | None], None] = quiet) -> startup_ledger.Report:
         """The Startup items of the Period's Streams, costliest first, with their estimated tokens
         per start and Startup context cost (`kinds` narrows them; `None` means all)."""
+        progress("Working out Startup costs", None)
         return startup_ledger.report(self._conn, *self._bounds(p), kinds)
 
     def top_extensions(self, p: Period, kinds: tuple[str, ...] = EXTENSION_KINDS,
-                       limit: int | None = None) -> tuple[ExtensionSpend, ...]:
+                       limit: int | None = None,
+                       progress: Callable[[str, float | None], None] = quiet) -> tuple[ExtensionSpend, ...]:
         """The Extensions of `kinds` ranked by cost in the Period, costliest first; "(none)" is left
         out and an Extension invoked without cost ranks last. A skill's row is its `top_skills`
         row; an agent's cost is its Subagents' requests and its invocations are their runs.
         `limit` keeps the first N."""
+        progress("Ranking Extensions", None)
         total = self._conn.execute(
             f"SELECT COALESCE(SUM({COST_SQL}), 0) FROM requests r "
             "WHERE r.ts_epoch >= ? AND r.ts_epoch < ?", tuple(self._bounds(p))).fetchone()[0]
@@ -1342,16 +1347,18 @@ class QueryService:
         return sorted(out, key=lambda e: e.event)
 
 
-    def findings(self, since: date | None = None,
-                 until: date | None = None) -> list[findings_mod.Finding]:
+    def findings(self, since: date | None = None, until: date | None = None,
+                 progress: Callable[[str, float | None], None] = quiet) -> list[findings_mod.Finding]:
         """Every Drain, then every Opportunity, over requests from local day `since` through
         `until` (all history when None). Findings overlap: never sum their avoidable figures."""
-        return self._detect(findings_mod.all_findings(), since, until)
+        return self._detect(findings_mod.all_findings(), since, until, progress)
 
-    def _detect(self, defs, since: date | None, until: date | None = None) -> list[findings_mod.Finding]:
+    def _detect(self, defs, since: date | None, until: date | None = None,
+                progress: Callable[[str, float | None], None] = quiet) -> list[findings_mod.Finding]:
         """The findings of `defs` alone: no other detector runs."""
         lo = day_start(since, self._tz) if since else None
         hi = day_end(until, self._tz) if until else None
+        progress("Finding Drains and Opportunities", 0.0)
         rows = findings_mod.load_rows(self._conn, self._tz, lo, hi)
         by_id = {r.message_id: r for r in rows}
         ctx = findings_mod.FindingContext(rows, self._thresholds, findings_mod.all_thresholds(),
@@ -1360,7 +1367,12 @@ class QueryService:
                                           median_first_context=cache.median_first_context(self._conn, self._roots),
                                           graph=self.graph,
                                           period_start=lo, period_end=hi, roots=self._roots)
-        return [findings_mod.build_finding(d, d.detect(ctx), by_id) for d in defs]
+        found = []
+        for i, d in enumerate(defs):  # one step per detector
+            progress("Finding Drains and Opportunities", i / len(defs))
+            found.append(findings_mod.build_finding(d, d.detect(ctx), by_id))
+        progress("Finding Drains and Opportunities", 1.0)
+        return found
 
     def top_findings(self, mode: str, now: datetime, include_today: bool = True,
                      top_n: int = 10, custom: Period | None = None) -> list[findings_mod.Finding]:
@@ -1881,7 +1893,7 @@ class QueryService:
         known = self._session_infos()
         for sid in session_ids:
             if self.graph.session_of(sid) not in known:
-                raise spotlights.SpotlightError(f"no Session with id {sid!r}")
+                raise spotlights.UnknownSessionError(f"no Session with id {sid!r}")
 
     def create_spotlight(self, name: str, session_ids: Iterable[str] = (),
                          includes: Iterable[str] = ()) -> str:
@@ -2171,6 +2183,19 @@ class QueryService:
                            for e in self._with_requests(lo, hi, "mcp")]
         return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels(),
                            invocations=events)
+
+    def item_breakdown(self, p: Period, item: tuple[str, str], by: str,
+                       progress: Callable[[str, float | None], None] = quiet,
+                       noun: str = "extensions") -> tuple[explore.ExploreRow, ...]:
+        """One item split by a dimension (see `explore.item_breakdown`), over the selected Data roots."""
+        return explore.item_breakdown(self._conn, self._local_day, p, self._roots, item, by, progress,
+                                      noun, self.session_labels())
+
+    def finding_breakdown(self, finding: findings_mod.Finding, by: str,
+                          progress: Callable[[str, float | None], None] = quiet) -> tuple[explore.ExploreRow, ...]:
+        """A found Drain or Opportunity's spend split by a dimension (see `explore.finding_breakdown`)."""
+        return explore.finding_breakdown(self._conn, self._local_day, finding, self._roots, by, progress,
+                                         self.session_labels())
 
     def sessions(self, spec: explore.ExploreSpec) -> explore.SessionsResult:
         """One row per logical Session over the requests the filters keep (the group-by is ignored)."""

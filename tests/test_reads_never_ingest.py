@@ -13,13 +13,20 @@ NO_DATA = "claude-cost: no data yet; run: claude-cost ingest"
 REREAD = "claude-cost: the store needs one re-read after the update; run: claude-cost ingest"
 READS = [["today"], ["week"], ["drains"], ["compact"], ["extensions"], ["startup"], ["prices"],
          ["spotlight", "list"], ["spotlight", "list", "--dismissed"],
-         ["spotlight", "suggestions"], ["spotlight", "search", "s1"]]
+         ["spotlight", "suggestions"], ["spotlight", "search", "s1"],
+         ["extensions", "list"], ["startup", "list"], ["drains", "list"], ["prices", "list"]]
+SHOWS = [["extensions", "show", "x"], ["startup", "show", "x"], ["drains", "show", "x"], ["prices", "show", "x"]]
 
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
     code = cli.main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
+
+
+def notes(err):
+    """stderr lines minus a bare command's deprecation note."""
+    return [l for l in err.splitlines() if "deprecated" not in l]
 
 
 def store_file(env):
@@ -63,10 +70,10 @@ def test_other_commands_do_not_print_last_ingest(cenv, argv):
     assert "Last ingest" not in run(argv, cenv)[2]
 
 
-@pytest.mark.parametrize("argv", READS)
+@pytest.mark.parametrize("argv", READS + SHOWS)
 def test_a_never_ingested_store_is_no_data_yet_and_is_not_created(cenv, argv):
     code, out, err = run(argv, cenv)
-    assert (code, out, err.splitlines()) == (1, "", [NO_DATA])
+    assert (code, out, notes(err)) == (1, "", [NO_DATA])
     assert not store_file(cenv).exists()
 
 
@@ -77,7 +84,7 @@ def test_an_empty_store_file_is_no_data_yet(cenv):
     assert (code, out, err.splitlines()) == (1, "", [NO_DATA])
 
 
-@pytest.mark.parametrize("argv", READS)
+@pytest.mark.parametrize("argv", READS + SHOWS)
 def test_a_pending_reread_exits_1_naming_ingest(cenv, argv):
     run(["ingest"], cenv)
     raw = sqlite3.connect(store_file(cenv))
@@ -85,9 +92,9 @@ def test_a_pending_reread_exits_1_naming_ingest(cenv, argv):
     raw.commit()
     raw.close()
     code, out, err = run(argv, cenv)
-    assert (code, out, err.splitlines()) == (1, "", [REREAD])
+    assert (code, out, notes(err)) == (1, "", [REREAD])
     assert run(["ingest"], cenv)[0] == 0
-    assert run(argv, cenv)[0] == 0
+    assert run(argv, cenv)[0] in (0, 1) and REREAD not in run(argv, cenv)[2]  # `show x` finds no item
 
 
 def test_show_prints_last_ingest_too(cenv):

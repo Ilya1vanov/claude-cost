@@ -164,7 +164,7 @@ def cenv(root, configure):
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
     code = ingested_main(["spotlight", *argv], env=env, now=NOW, out=out, err=err)
-    return code, out.getvalue(), [l for l in err.getvalue().splitlines() if not l.startswith(("warning:", "Last ingest:"))]
+    return code, out.getvalue(), [l for l in err.getvalue().splitlines() if not l.startswith(("warning:", "Period:", "Sort:", "Data roots:", "Last ingest:"))]
 
 
 def ok(argv, env):

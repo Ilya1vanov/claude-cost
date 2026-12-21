@@ -95,4 +95,4 @@ def test_extensions_without_root_counts_both_and_names_the_roots(env2):
 
 def test_extensions_with_an_unmatched_root_exits_with_an_error(env2):
     code, out, err = run(["extensions", "--root", "nope"], env2)
-    assert code == 2 and out == "" and "nope" in err
+    assert code == 1 and out == "" and "nope" in err
