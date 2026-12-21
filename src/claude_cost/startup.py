@@ -20,6 +20,7 @@ import sqlite3
 import statistics
 from dataclasses import dataclass, field
 
+from . import tokens
 from . import usage as usage_ledger
 from .startup_records import base_part
 from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL
@@ -368,6 +369,7 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
 
 # --- the segment tables (ADR-0019): filled at ingest, read by `charge_items` -----------------------------
 
+_RATES_KEY = "startup_token_rates"
 _RATE_TABLES = ("startup_request_rates", "startup_streams")
 _STREAM_REQUESTS_SQL = f"""
 SELECT r.message_id, r.ts_epoch, r.model, r.data_root, r.input_tokens, r.cache_read_tokens,
@@ -387,6 +389,7 @@ def refresh(conn: sqlite3.Connection, streams=None) -> None:
             conn.execute(f"DELETE FROM {table}")
         streams = [(r[0], r[1]) for r in conn.execute("SELECT DISTINCT stem, agent_id FROM startup_items")]
         stored = True
+        conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (_RATES_KEY, tokens.fingerprint()))
     else:
         stored = False
     ids = {(r[1], r[2]): r[0] for r in conn.execute("SELECT id, kind, name FROM startup_item_ids")}
@@ -396,6 +399,16 @@ def refresh(conn: sqlite3.Connection, streams=None) -> None:
         ts, model, context, skipped = facts[key]
         conn.execute("INSERT INTO startup_streams VALUES (?,?,?,?,?,?,?,?)",
                      (*key, multi_root, ts, model, skipped, _unaccounted(conn, key, ts, model, context, prompt), prompt))
+
+
+def refresh_for_rates(conn: sqlite3.Connection) -> bool:
+    """Work out every Stream again when the token rates differ from those the stored rows were built
+    on (`refresh` of every Stream notes them), in the caller's transaction. True when it did."""
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (_RATES_KEY,)).fetchone()
+    if row and row[0] == tokens.fingerprint():
+        return False
+    refresh(conn)
+    return True
 
 
 def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, stored: bool):

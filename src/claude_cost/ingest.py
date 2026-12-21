@@ -933,6 +933,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
     startup_streams: set[tuple[str, str]] = set()  # Streams whose Startup segments are worked out again
     results_stale = rebuild  # data the computed results use changed: they are cleared in this transaction
     with conn:
+        if startup.refresh_for_rates(conn):  # the token rates changed since the stored rows were built
+            results_stale = True
         if not conn.execute("SELECT 1 FROM meta WHERE key = 'turns_from'").fetchone():
             # Turn coverage: Turns are known from this epoch on. A fresh store sees every
             # transcript (0); a store from before Turns only has what the transcripts that

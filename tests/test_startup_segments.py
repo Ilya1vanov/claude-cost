@@ -190,3 +190,17 @@ def test_items_of_kinds_the_drain_ignores_never_pass_for_another_projects_items(
     charged = startup.charge_items(conn, float("-inf"), float("inf"), lambda project, kind, name: project == "p2")
     assert set(charged.requests) == {"a-p2", "b-p2"}
     assert sum(c.cost for c in charged.requests.values()) == pytest.approx(sum(i.cost for i in charged.items.values()))
+
+
+def test_a_change_of_the_token_rates_refreshes_every_stream_at_the_next_ingest(root, tmp_path, monkeypatch):
+    from claude_cost import tokens
+    root.write_transcript("p", "s1", [req("a", "2026-10-30T10:00:00Z", write_1h=100_000)],
+                          extra_lines=[skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))])
+    conn = store.connect(tmp_path / "store.sqlite")
+    ingest.ingest(conn, [root.path])
+    ingest.ingest(conn, [root.path])  # the rates did not change: nothing is worked out again
+    rates = lambda: [r[0] for r in conn.execute("SELECT chars_per_token FROM startup_request_rates")]
+    assert rates() == [tokens.NEWER_RATES["startup"]]
+    monkeypatch.setitem(tokens.NEWER_RATES, "startup", 5.6)
+    ingest.ingest(conn, [root.path])
+    assert rates() == [5.6]
