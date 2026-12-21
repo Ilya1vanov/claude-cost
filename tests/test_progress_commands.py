@@ -94,7 +94,7 @@ def test_root_add_shows_the_ingest_on_stderr(tmp_path, root, configure):
     other.write_transcript("p", "s2", [req("m2", T.format(2))])
     code, out, err = run(["root", "add", str(other.path), "--name", "side"], configure(root))
     assert code == 0 and "reading transcripts" in err
-    assert out.startswith("Added Data root side") and "transcripts" not in out
+    assert out == "side\n" and "transcripts" not in out
 
 
 def test_startup_show_by_reports_progress_slice_by_slice(root, configure):
