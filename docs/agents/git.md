@@ -34,4 +34,6 @@ Re-running the workflow after a failure finishes the Release where it stopped (`
 
 Only the workflow's deploy key (secret `RELEASE_DEPLOY_KEY`) can move `main` or create `v*` tags; the owner sets up the matching rulesets by hand. To make an exceptional push to `main`, disable the ruleset for that one push and enable it again.
 
+Only the owner writes to the repo, and two rulesets guard `develop`: one lets only the owner and the deploy key push, the other blocks force-pushes and deletion for everyone (ADR-0020). Pin every action to a full commit SHA with its tag in a comment, and never trigger a workflow on `pull_request_target`.
+
 Every user-facing change adds a Changelog fragment, `changelog.d/<branch with / replaced by ->.md`, in the same commit as the change.
