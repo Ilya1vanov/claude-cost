@@ -10,7 +10,7 @@ import pytest
 from claude_cost import cli, ingest, store
 from claude_cost.query import Period, QueryService
 from conftest import NOW
-from helpers import (agent_listing_line, instructions_line, mcp_listing_line, prompt_snapshot_line,
+from helpers import (ingested_main, agent_listing_line, instructions_line, mcp_listing_line, prompt_snapshot_line,
                      reminder_line, skill_body_line, skill_listing_line, slash_command_line, req)
 
 T = "2026-10-29T10:0{}:00Z"
@@ -138,7 +138,7 @@ def test_uses_are_bounded_by_the_periods_own_start_and_end(root, service_for):
 # ---- the CLI ----
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    return cli.main(argv, env=env, now=NOW, out=out, err=err), out.getvalue(), err.getvalue()
+    return ingested_main(argv, env=env, now=NOW, out=out, err=err), out.getvalue(), err.getvalue()
 
 
 @pytest.fixture
@@ -179,6 +179,6 @@ def test_an_existing_store_migrates_and_rebuilds_once_by_itself(root, tmp_path):
     raw.commit()
     raw.close()
     conn = store.connect(db)  # migrates
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 13
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 15
     ingest.ingest(conn, [root.path])  # re-reads every transcript, by itself
     assert _rows(QueryService(conn, "UTC"))[("tool", "Bash")].uses == 1

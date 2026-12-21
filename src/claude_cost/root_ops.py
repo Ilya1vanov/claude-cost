@@ -15,7 +15,7 @@ from typing import Callable, Mapping
 
 from . import config as config_mod
 from . import ingest as ingest_mod
-from . import cache, pricing, store
+from . import cache, computed_results, pricing, startup, store
 from .compact import MIN_SAMPLE, STEP
 from .config import Config
 from .findings import all_thresholds
@@ -195,6 +195,7 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
             conn.execute("INSERT OR IGNORE INTO _gone VALUES (?)", (m,))
             conn.execute("INSERT OR IGNORE INTO _gone SELECT message_id FROM requests "
                          "WHERE message_id >= ? AND message_id < ?", (m + "#advisor-", m + "#advisor."))
+        streams = ingest_mod._streams_of(conn, doomed | kept)  # whose Startup segments change
         for t in ("requests", *_REQUEST_TABLES):
             conn.execute(f"DELETE FROM {t} WHERE message_id IN (SELECT message_id FROM _gone)")
         conn.execute("DROP TABLE _gone")
@@ -202,12 +203,17 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
         ingest_mod._recompute(conn, sorted(kept), table)  # the other root's copy owns it now
         gone = [s for s in stems if not conn.execute(
             "SELECT 1 FROM ingest_files WHERE file_stem = ?", (s,)).fetchone()]  # no other root holds it
+        streams |= ingest_mod._streams_of(conn, kept)
+        streams |= {(r[0], r[1]) for s in gone for r in conn.execute(
+            "SELECT stem, agent_id FROM startup_streams WHERE stem = ?", (s,))}
         for s in gone:
             for t in _STEM_TABLES:
                 conn.execute(f"DELETE FROM {t} WHERE stem = ?", (s,))
             conn.execute("DELETE FROM session_relations WHERE child_stem = ? OR parent_stem = ?", (s, s))
+        startup.refresh(conn, streams)
         ingest_mod._regroup_sessions(conn)
         cache.classify_all(conn)  # also refreshes the lifetime baselines
+        computed_results.clear(conn)
         ingest_mod._store_compact(conn, table, compact_settings, True)
 
 

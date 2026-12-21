@@ -10,7 +10,7 @@ import pytest
 from claude_cost import cli
 
 from conftest import NOW
-from helpers import (agent_listing_line, instructions_line, mcp_listing_line, page_rows, prompt_snapshot_line, req,
+from helpers import (ingested_main, agent_listing_line, instructions_line, mcp_listing_line, page_rows, prompt_snapshot_line, req,
                      skill_listing_line, tool_use_line)
 
 # claude-opus-5-5 per token: input 4e-6, 1h write 8e-6, read 2e-7. A skill listing line is
@@ -249,7 +249,7 @@ def test_drains_command_says_unused_startup_item_with_one_estimated_figure(root,
     _session(root, "proj-a", "a1", listing)
     _session(root, "proj-b", "b1", listing)
     out = io.StringIO()
-    assert cli.main(["drains"], env=configure(root), now=NOW, out=out) == 0
+    assert ingested_main(["drains"], env=configure(root), now=NOW, out=out) == 0
     text = out.getvalue()
     assert "Unused startup item" in text and "isting" not in text
     assert "avoidable ~$0.17 " in text
@@ -260,7 +260,7 @@ def test_drains_command_says_unused_startup_item_with_one_estimated_figure(root,
 def test_drains_json_keeps_its_fields_with_equal_low_and_high(root, configure):
     _session(root, "p", "s1", [skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))])
     out = io.StringIO()
-    cli.main(["drains", "--json"], env=configure(root), now=NOW, out=out)
+    ingested_main(["drains", "--json"], env=configure(root), now=NOW, out=out)
     item = next(f for f in json.loads(out.getvalue()) if f["id"] == "unused-listing")
     assert set(item) == {"id", "kind", "title", "attributed", "avoidable_low", "avoidable_high",
                          "estimated", "requests", "sessions", "formula", "detail"}

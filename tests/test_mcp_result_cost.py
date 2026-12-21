@@ -10,7 +10,7 @@ import pytest
 from claude_cost import cli, ingest, store
 from claude_cost.query import Period, QueryService
 from conftest import NOW
-from helpers import compact_line, mcp_result_line, req, tool_use_line
+from helpers import ingested_main, compact_line, mcp_result_line, req, tool_use_line
 
 T = "2026-10-29T10:0{}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -118,7 +118,7 @@ def test_the_extensions_command_lists_mcp_servers_by_default_and_by_kind(root, c
     for argv in (["extensions", "--json"], ["extensions", "--kind", "mcp", "--json"],
                  ["extensions", "--kind", "skill,mcp", "--json"]):
         out = io.StringIO()
-        assert cli.main(argv, env=env, now=NOW, out=out, err=io.StringIO()) == 0
+        assert ingested_main(argv, env=env, now=NOW, out=out, err=io.StringIO()) == 0
         rows = json.loads(out.getvalue())
         assert [(r["kind"], r["name"]) for r in rows] == [("mcp", "figma")]
         assert rows[0]["cost"] == pytest.approx(TENTH)
@@ -136,7 +136,7 @@ def test_a_store_in_the_previous_shape_migrates_and_reingests_mcp_figures(root, 
     raw.commit()
     raw.close()
     conn = store.connect(db)  # migrates
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 13
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 15
     ingest.ingest(conn, [root.path])
     assert _mcp(QueryService(conn, "UTC"))["figma"].cost == pytest.approx(TENTH)
 
@@ -196,10 +196,10 @@ def test_mcp_amounts_are_estimates_marked_with_a_tilde_in_text_and_on_the_dashbo
     root.write_transcript("p", "s1", _reqs(1, 3, 4), extra_lines=_call(1, 2))
     env = configure(root)
     out = io.StringIO()
-    assert cli.main(["extensions", "--kind", "mcp"], env=env, now=NOW, out=out, err=io.StringIO()) == 0
+    assert ingested_main(["extensions", "--kind", "mcp"], env=env, now=NOW, out=out, err=io.StringIO()) == 0
     assert out.getvalue().splitlines()[1].split() == ["mcp", "figma", "~$0.08", "2", "6.7%", "1", "~$0.08"]
     out = io.StringIO()
-    cli.main(["extensions", "--kind", "mcp", "--json"], env=env, now=NOW, out=out, err=io.StringIO())
+    ingested_main(["extensions", "--kind", "mcp", "--json"], env=env, now=NOW, out=out, err=io.StringIO())
     assert json.loads(out.getvalue())[0]["cost"] == pytest.approx(0.08)  # JSON stays a plain number
     cfg = cli.load_config(env)
 

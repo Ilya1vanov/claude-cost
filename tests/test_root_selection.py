@@ -12,7 +12,7 @@ from claude_cost import cli
 from claude_cost.explore import ExploreSpec
 
 from conftest import NOW
-from helpers import DataRoot, req
+from helpers import ingested_main, DataRoot, req
 
 D30 = date(2026, 10, 30)
 M = 1_000_000  # output tokens = $20 on opus-5-5
@@ -57,7 +57,7 @@ def test_no_selection_reports_every_root(two, service_for):
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 

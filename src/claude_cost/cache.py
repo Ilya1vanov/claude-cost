@@ -111,11 +111,13 @@ def classify_all(conn: sqlite3.Connection) -> None:
         _store_baseline(conn, key)
 
 
-def store_missing_baselines(conn: sqlite3.Connection) -> None:
-    """Compute only the lifetime baselines (`meta` rows) a store lacks, from the stored Stream facts."""
-    for key in META_ROWS:
-        if not conn.execute("SELECT 1 FROM meta WHERE key = ?", (key,)).fetchone():
-            _store_baseline(conn, key)
+def store_missing_baselines(conn: sqlite3.Connection) -> bool:
+    """Compute only the lifetime baselines (`meta` rows) a store lacks, from the stored Stream facts.
+    Returns whether it stored any."""
+    missing = [k for k in META_ROWS if not conn.execute("SELECT 1 FROM meta WHERE key = ?", (k,)).fetchone()]
+    for key in missing:
+        _store_baseline(conn, key)
+    return bool(missing)
 
 
 def _store_baseline(conn: sqlite3.Connection, key: str) -> None:

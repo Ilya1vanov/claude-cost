@@ -13,7 +13,7 @@ from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import cache
+from . import cache, computed_results
 from . import compact as compact_mod
 from . import explore
 from . import startup as startup_ledger
@@ -21,7 +21,7 @@ from . import findings as findings_mod
 from . import pricing, session_graph, spotlights, store
 from . import timeline_rows as timeline_rows_mod
 from .findings import cold_resume as cold_resume_mod
-from .localtime import day_end, day_start, local_day, today
+from .localtime import day_end, day_start, local_day, today, zone_in_effect
 from .progress import quiet
 from .projects import project_display_names
 from .sql import (COMPONENTS, CONTEXT_SQL, COST_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL,
@@ -363,7 +363,8 @@ class SessionTimeline:
 
 # stem-keyed tables a root selection narrows to the selected roots' transcripts, like `requests`
 STEM_TABLES = ("turns", "tool_uses", "compactions", "subagent_compactions",
-               "skill_commands", "startup_items")
+               "skill_commands", "startup_streams", "startup_segments",
+               "startup_request_rates")
 CONCURRENCY_SLOT_SECONDS = 5 * 60  # the clock-aligned slot Concurrency is counted in
 PERIOD_MODES = ("last7", "week", "month")
 DEFAULT_PERIOD_MODE = PERIOD_MODES[0]
@@ -748,6 +749,14 @@ class QueryService:
                 self._conn, self._roots, "compact:" + key,
                 lambda: compact_mod.to_json(compact_mod.analyze(self._conn, self._table, min_sample, step))))
         return compact_mod.stored(self._conn, key) or compact_mod.analyze(self._conn, self._table, min_sample, step)
+
+    def _computed(self, method: str, args: list, compute: Callable):
+        """The computed result of this query, or `compute()` stored for the next one. The key holds
+        what the figures depend on besides the data; Spotlights and `top_n` are not among it."""
+        inputs = {"roots": self._roots, "zone": zone_in_effect(self._tz),
+                  "prices": pricing.fingerprint(self._table), "compare": self._compare_model,
+                  "thresholds": {n: self._threshold(n) for n in findings_mod.all_thresholds()}}
+        return computed_results.fetch(self._conn, computed_results.key(method, args, inputs), compute)
 
     def _threshold(self, name: str) -> int:
         return self._thresholds.get(name, findings_mod.all_thresholds()[name].default)
@@ -1214,8 +1223,12 @@ class QueryService:
                 progress: Callable[[str, float | None], None] = quiet) -> startup_ledger.Report:
         """The Startup items of the Period's Streams, costliest first, with their estimated tokens
         per start and Startup context cost (`kinds` narrows them; `None` means all)."""
-        progress("Working out Startup costs", None)
-        return startup_ledger.report(self._conn, *self._bounds(p), kinds)
+        kinds = None if kinds is None or set(kinds) >= set(startup_ledger.KINDS) else sorted(set(kinds))
+
+        def compute():
+            progress("Working out Startup costs", None)
+            return startup_ledger.report(self._conn, *self._bounds(p), kinds)
+        return self._computed("startup", [*self._bounds(p), kinds], compute)
 
     def top_extensions(self, p: Period, kinds: tuple[str, ...] = EXTENSION_KINDS,
                        limit: int | None = None,
@@ -1350,7 +1363,8 @@ class QueryService:
                  progress: Callable[[str, float | None], None] = quiet) -> list[findings_mod.Finding]:
         """Every Drain, then every Opportunity, over requests from local day `since` through
         `until` (all history when None). Findings overlap: never sum their avoidable figures."""
-        return self._detect(findings_mod.all_findings(), since, until, progress)
+        return self._computed("findings", [since, until],
+                              lambda: self._detect(findings_mod.all_findings(), since, until, progress))
 
     def _detect(self, defs, since: date | None, until: date | None = None,
                 progress: Callable[[str, float | None], None] = quiet) -> list[findings_mod.Finding]:
@@ -1384,7 +1398,7 @@ class QueryService:
     def finding(self, finding_id: str, since: date | None = None) -> findings_mod.Finding:
         for d in findings_mod.all_findings():
             if d.id == finding_id:
-                return self._detect([d], since)[0]
+                return self._computed("finding", [finding_id, since], lambda: self._detect([d], since)[0])
         raise KeyError(finding_id)
 
     def first_request_day(self) -> date | None:
@@ -1911,7 +1925,7 @@ class QueryService:
         known = self._session_infos()
         for sid in session_ids:
             if self.graph.session_of(sid) not in known:
-                raise spotlights.SpotlightError(f"no Session with id {sid!r}")
+                raise spotlights.UnknownSessionError(f"no Session with id {sid!r}")
 
     def create_spotlight(self, name: str, session_ids: Iterable[str] = (),
                          includes: Iterable[str] = ()) -> str:
@@ -2193,6 +2207,12 @@ class QueryService:
     # Explore: the dimension registry and slicing live in explore.py
     def explore(self, spec: explore.ExploreSpec) -> explore.ExploreResult:
         """Cost and requests per value of `spec.group`, over the requests the filters keep."""
+        if spec.group == "startup_item":  # the only grouping slow enough to keep
+            return self._computed("explore", [spec.group, sorted(spec.filters.items()), spec.sort, spec.kinds],
+                                  lambda: self._explore(spec))
+        return self._explore(spec)
+
+    def _explore(self, spec: explore.ExploreSpec) -> explore.ExploreResult:
         events = None
         if spec.group == "extension":  # values are `kind:name`; MCP tool calls join in with the MCP kind
             days = spec.date_range()

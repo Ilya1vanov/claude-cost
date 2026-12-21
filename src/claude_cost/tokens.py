@@ -15,6 +15,11 @@ _VERSION_BEFORE_FAMILY = re.compile(r"claude-(\d+)(?:-(\d{1,2}))?-(?:opus|sonnet
 NEWER_FROM = (4, 7)
 
 
+def fingerprint() -> str:
+    """Identifies the rates in effect: stored figures built on them (ADR-0019) are stale when it changes."""
+    return repr((sorted(NEWER_RATES.items()), OLDER_RATE, NEWER_FROM))
+
+
 def _version(model: str) -> tuple[int, int] | None:
     m = _VERSION_AFTER_FAMILY.match(model) or _VERSION_BEFORE_FAMILY.match(model)
     return (int(m.group(1)), int(m.group(2) or 0)) if m else None

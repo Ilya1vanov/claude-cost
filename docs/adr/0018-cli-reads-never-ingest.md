@@ -4,7 +4,7 @@ Every reporting command used to ingest before it read the store. An active Claud
 
 - `ingest` reads new or changed transcripts, as before.
 - `serve` ingests on start, on page loads that find the last ingest older than the refresh setting, and on Refresh.
-- `root add` ingests only the root it adds.
+- `root add` ingests only the root it adds, or every Data root when the store was never ingested, so that figures never leave out a configured root unnoticed.
 - Every other command reads the store as the last ingest left it, `spotlight` included. It prints `Last ingest: <local date and time>` on stderr, in the configured timezone, next to the filter lines of ADR-0017. stdout and `--json` keep their shapes.
 - A store that was never ingested, or that still needs the one-off re-read after an update, makes a read exit 1 with one `claude-cost:` line naming `claude-cost ingest`, and prints nothing on stdout.
 

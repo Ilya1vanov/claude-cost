@@ -6,12 +6,13 @@ import pytest
 
 from claude_cost import cli, findings
 from conftest import NOW
+from helpers import ingested_main
 from test_findings import _cold_session
 
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -131,6 +132,7 @@ def test_bare_drains_still_prints_everything_with_a_deprecation_note(env):
 def test_list_and_show_keep_the_per_detector_progress_line(env, argv):
     from test_progress_commands import Ticking
     out, err = io.StringIO(), io.StringIO()
+    assert ingested_main(["today"], env=env, now=NOW, out=io.StringIO(), err=io.StringIO()) == 0  # builds the store
     assert cli.main(argv, env=env, now=NOW, out=out, err=err, clock=Ticking()) == 0
     assert err.getvalue().count("claude-cost: finding Drains and Opportunities\n") == 1
     assert "finding Drains" not in out.getvalue()

@@ -23,7 +23,7 @@ from enum import Enum
 from functools import cached_property
 from typing import ClassVar, Mapping
 
-from . import cache, pricing
+from . import cache, computed_results, pricing
 from .localtime import price_day
 from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL, SESSION_JOIN
 
@@ -302,6 +302,7 @@ def store(conn: sqlite3.Connection, key: str, analysis: CompactAnalysis) -> None
         cache.drop_scoped(conn)  # the selections' analyses were made from the data this replaces
         conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (_ANALYSIS_META, to_json(analysis)))
         conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (_KEY_META, key))
+        computed_results.clear(conn)  # findings read the analysis
 
 
 def to_json(a: CompactAnalysis) -> str:

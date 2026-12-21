@@ -7,14 +7,15 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import deferred_tools_line, instructions_line, mcp_listing_line, prompt_snapshot_line, req
+from helpers import ingested_main, deferred_tools_line, instructions_line, mcp_listing_line, prompt_snapshot_line, req
 
+LAST_INGEST = "Last ingest: 2026-10-30 12:00"
 T = "2026-10-29T10:0{}:00Z"
 
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -62,21 +63,22 @@ def test_kind_narrows_and_a_cut_list_says_so_on_stderr(root, configure):
     assert code == 0 and len(out.splitlines()) == 31  # header and 30 rows
     assert "30 of 35" in err and "--top" in err and "--all" in err
     code, out, err = run(["startup", "list", "--all", "--json"], env)
-    assert json.loads(out)["items_total"] == 35 and len(json.loads(out)["items"]) == 35 and "30 of 35" not in err
+    assert json.loads(out)["items_total"] == 35 and len(json.loads(out)["items"]) == 35 and "30 of 35" not in err \
+        and LAST_INGEST in err.splitlines()
     code, out, _ = run(["startup", "--top", "2", "--json"], env)
     assert len(json.loads(out)["items"]) == 2 and json.loads(out)["items_total"] == 35
 
 
 def test_top_with_all_is_a_usage_error(started, capsys):
     with pytest.raises(SystemExit) as e:
-        cli.main(["startup", "--top", "3", "--all"], env=started, now=NOW)
+        ingested_main(["startup", "--top", "3", "--all"], env=started, now=NOW)
     assert e.value.code == 2
     assert "not allowed with" in capsys.readouterr().err
 
 
 def test_a_wrong_kind_exits_2_lists_the_kinds_and_shows_an_example(started, capsys):
     with pytest.raises(SystemExit) as e:
-        cli.main(["startup", "--kind", "nope"], env=started, now=NOW)
+        ingested_main(["startup", "--kind", "nope"], env=started, now=NOW)
     assert e.value.code == 2
     err = capsys.readouterr().err
     assert "system, tool, mcp, skill, agent, instructions, reminders" in err
@@ -169,6 +171,7 @@ def test_list_keeps_the_cut_list_empty_period_and_unaccounted_notes_on_stderr(ro
     root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)],
                           extra_lines=[deferred_tools_line(T.format(0), names)])
     env = configure(root)
+    assert run(["ingest"], env)[0] == 0  # reads don't ingest
     code, out, err = run(["startup", "list", "--kind", "tool"], env)
     assert len(out.splitlines()) == 31 and "30 of 35" in err and "unaccounted tokens" in err
     code, out, err = run(["startup", "list", "--all", "--json"], env)

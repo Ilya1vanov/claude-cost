@@ -38,8 +38,10 @@ from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodCo
                     resolve_periods)
 from .root_ops import RootManager
 from .roots import DataRootInfo, RootError, match_root, select_roots
-from .spotlights import AmbiguousSpotlightError, SpotlightError
+from .spotlights import AmbiguousSpotlightError, SpotlightError, UnknownSessionError
 
+NO_DATA = "no data yet; run: claude-cost ingest"
+NEEDS_REREAD = "the store needs one re-read after the update; run: claude-cost ingest"
 UPDATE_NOTICE = "Update available: run `claude-cost update`"
 HOST = "127.0.0.1"  # never bind anywhere else: prompts and titles stay on the machine
 
@@ -111,11 +113,11 @@ def findings_json(findings) -> list[dict]:
 def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
                selected: Sequence[DataRootInfo] | None = None, as_json: bool = False, clock=None) -> int:
     with _reporting(err, clock) as progress:
-        svc = _service(config, now, err, selected, progress, clock)
+        svc = _service(config, selected)
         today = svc.today(now)
         start = parse_since(since, today) if since else None
         _echo_filters(selected if selected is not None else config.roots, err,
-                      f"Period: {start} to {today} (custom)" if start else "Period: all time")
+                      f"Period: {start} to {today} (custom)" if start else "Period: all time", svc=svc)
         found = svc.findings(start, progress=progress)
     print(json.dumps(findings_json(found), indent=2) if as_json else format_findings(found), file=out)
     return 0
@@ -143,10 +145,10 @@ def format_compact(analysis) -> str:
     return "\n".join(lines)
 
 
-def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo] | None = None,
-                as_json: bool = False, clock=None) -> int:
-    svc = _service(config, now, err, selected, clock=clock)
-    _echo_filters(selected if selected is not None else config.roots, err, "Period: all time")
+def cmd_compact(config: Config, out, err, selected: Sequence[DataRootInfo] | None = None,
+                as_json: bool = False) -> int:
+    svc = _service(config, selected)
+    _echo_filters(selected if selected is not None else config.roots, err, "Period: all time", svc=svc)
     analysis = svc.compact_thresholds()
     print(compact_mod.to_json(analysis) if as_json else format_compact(analysis), file=out)
     return 0
@@ -161,10 +163,9 @@ def _reporting(err, clock: Callable[[], float] | None = None):
 
 
 def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
-            roots: list[Path] | None = None, progress=None, clock=None) -> int:
+            roots: list[Path] | None = None, clock=None) -> int:
     """Run ingest (of `roots`, default every Data root); on the first run print retention warnings to
-    `err`, and show progress there when it takes a while (through `progress` when the command
-    already has one for its later steps)."""
+    `err`, and show progress there when it takes a while."""
     conn = store.connect(config.store_path)
     try:
         if err is not None and ingest_mod.is_first_run(conn):
@@ -177,19 +178,35 @@ def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
                                              for n in ("compact_min_sample", "compact_step")),
                       key_pattern=config.spotlight_key_pattern,
                       root_order=config.data_roots)
-        if progress is not None:
-            return run(progress=progress)
-        if err is None:
-            return run()
         with _reporting(err, clock) as progress:
             return run(progress=progress)
     finally:
         conn.close()
 
 
-def _service(config: Config, now: datetime, err=None,
-             selected: Sequence[DataRootInfo] | None = None, progress=None, clock=None) -> QueryService:
-    _ingest(config, now, err, progress=progress, clock=clock)
+def _never_ingested(config: Config) -> bool:
+    if not config.store_path.exists():
+        return True
+    conn = store.connect(config.store_path)
+    try:
+        return ingest_mod.is_first_run(conn)
+    finally:
+        conn.close()
+
+
+def _service(config: Config, selected: Sequence[DataRootInfo] | None = None) -> QueryService:
+    """A service on the store as the last ingest left it (ADR-0018): reads never ingest. A store that
+    was never ingested, or that still needs its one re-read after an update, is not ready."""
+    if not config.store_path.exists():  # connect would create it
+        raise store.StoreError(NO_DATA)
+    conn = store.connect(config.store_path)  # migrates an older store
+    try:
+        if ingest_mod.is_first_run(conn):
+            raise store.StoreError(NO_DATA)
+        if ingest_mod.pending_reread(conn):
+            raise store.StoreError(NEEDS_REREAD)
+    finally:
+        conn.close()
     return _open(config, selected)
 
 
@@ -203,24 +220,31 @@ def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: li
     return 0
 
 
-def _echo_filters(selected: Sequence[DataRootInfo], err, *lines: str) -> None:
+def _echo_last_ingest(svc: QueryService, err) -> None:
+    """`Last ingest:` on stderr, in the configured timezone: the store is as that ingest left it."""
+    print(nouns.last_ingest_line(svc), file=err)
+
+
+def _echo_filters(selected: Sequence[DataRootInfo], err, *lines: str, svc: QueryService) -> None:
     """The filters a command used, on stderr so stdout is unchanged for scripts: its own `lines`,
-    then `Data roots:` (even with one root)."""
+    then `Data roots:` (even with one root), then `Last ingest:`."""
     for line in (*lines, nouns.roots_line([r.name for r in selected])):
         print(line, file=err)
+    _echo_last_ingest(svc, err)
 
 
-def _echo_scope(scope: nouns.Scope, err) -> None:
+def _echo_scope(scope: nouns.Scope, err, svc: QueryService) -> None:
     """A deprecated bare command's filters, the same lines its `list` prints (without a Sort line)."""
     for line in scope.header_lines():
         print(line, file=err)
+    _echo_last_ingest(svc, err)
 
 
 def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
-              as_json: bool = False, clock=None) -> int:
-    svc = _service(config, now, err, selected, clock=clock)
+              as_json: bool = False) -> int:
+    svc = _service(config, selected)
     day = svc.today(now)
-    _echo_filters(selected, err, f"Period: {day.isoformat()} (today)")
+    _echo_filters(selected, err, f"Period: {day.isoformat()} (today)", svc=svc)
     spend = svc.daily_spend(day, day)[0]
     if as_json:
         print(json.dumps({"date": day.isoformat(), "cost": spend.cost, "requests": spend.requests}, indent=2),
@@ -265,11 +289,11 @@ def week_json(c: PeriodComparison) -> dict:
 
 
 def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
-             as_json: bool = False, clock=None) -> int:
-    service = _service(config, now, err, selected, clock=clock)
+             as_json: bool = False) -> int:
+    service = _service(config, selected)
     c = service.period_comparison("week", now, top_n=config.top_n)
     _echo_filters(selected, err, f"Period: {c.current.start} to {c.current.end} (week) "
-                                 f"vs Baseline {c.baseline.start} to {c.baseline.end}")
+                                 f"vs Baseline {c.baseline.start} to {c.baseline.end}", svc=service)
     print(json.dumps(week_json(c), indent=2) if as_json else format_week(c), file=out)
     return 0
 
@@ -279,10 +303,10 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
                    legacy_skills: bool = False, clock=None) -> int:
     """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
     with _reporting(err, clock) as progress:
-        svc = _service(config, now, err, selected, progress, clock)
+        svc = _service(config, selected)
         current, _, _ = resolve_periods(period, svc.today(now))
         _echo_scope(nouns.Scope(current, period, kinds, EXTENSION_KINDS, None, None,
-                                tuple(r.name for r in selected)), err)
+                                tuple(r.name for r in selected)), err, svc)
         rows = svc.top_extensions(current, kinds, top, progress)
     if as_json:
         dicts = [dataclasses.asdict(r) for r in rows]
@@ -317,10 +341,10 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
     """Startup items with their estimated tokens per start and Startup context cost. Only data goes
     to stdout; the cut-list and empty-Period notes go to stderr."""
     with _reporting(err, clock) as progress:
-        svc = _service(config, now, err, selected, progress, clock)
+        svc = _service(config, selected)
         current, _, _ = resolve_periods(period, svc.today(now))
         _echo_scope(nouns.Scope(current, period, kinds or STARTUP_KINDS, STARTUP_KINDS, None, None,
-                                tuple(r.name for r in selected)), err)
+                                tuple(r.name for r in selected)), err, svc)
         report = svc.startup(current, kinds, progress)
     rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
     day = lambda epoch: svc.local_time(epoch).date().isoformat()
@@ -363,8 +387,9 @@ _startup_kinds = _kinds_parser(STARTUP_KINDS, "claude-cost startup --kind tool,s
 _kinds = _kinds_parser(EXTENSION_KINDS)
 
 
-def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False, clock=None) -> int:
-    svc = _service(config, now, err, clock=clock)
+def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False) -> int:
+    svc = _service(config)
+    _echo_last_ingest(svc, err)
     if as_json:
         print(json.dumps({"prices": [{**dataclasses.asdict(r), "effective_from": r.effective_from.isoformat()}
                                      for r in svc.price_table()],
@@ -483,9 +508,9 @@ def _ask_on_stderr(prompt: str) -> str:
     return input()
 
 
-def cmd_spotlight(args, config: Config, now: datetime, out, err,
+def cmd_spotlight(args, config: Config, out, err,
                   selected: Sequence[DataRootInfo] | None = None, ask: Callable[[str], str] = _ask_on_stderr,
-                  is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty(), clock=None) -> int:
+                  is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty()) -> int:
     """`spotlight` group: each subcommand calls the QueryService operation the web uses, which
     validates names and Sessions and raises SpotlightError."""
     action = args.spotlight_action
@@ -494,9 +519,13 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
             raise SpotlightError(f"no Spotlight named {args.name!r}")
         svc = _open(config, selected, schema=True)  # migrates an older store; still no ingest
     else:
-        svc = _service(config, now, err, selected, clock=clock)  # ingest first, so new Sessions can be picked
-    if action in ("show", "suggestions", "search") and not args.json:  # Dismissed keys are not per root
-        _echo_filters(selected if selected is not None else config.roots, err)
+        svc = _service(config, selected)  # reads the store as the last ingest left it
+    if action in ("list", "show", "suggestions", "search"):
+        dismissed = action == "list" and args.dismissed
+        if args.json or dismissed:  # Dismissed keys are not per root
+            _echo_last_ingest(svc, err)
+        else:
+            _echo_filters(selected if selected is not None else config.roots, err, svc=svc)
     if action == "list" and args.dismissed:
         rows = svc.dismissed_key_rows()
         if args.json:
@@ -945,7 +974,8 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
         print(f"Data root {root.name} is already configured; reading it again" if repeat
               else f"Added Data root {root.name} ({root.path}); reading it now", file=err)
         try:
-            _ingest(new, now, err, roots=[root.path], clock=clock)
+            # A first ingest reads every Data root, or reads would leave the others out unnoticed.
+            _ingest(new, now, err, roots=None if _never_ingested(new) else [root.path], clock=clock)
         except (sqlite3.Error, OSError, store.StoreError) as e:  # the root stays configured
             raise root_ops.read_failed(root, e, "run `claude-cost ingest` to retry") from e
         _print_root(root, args.json, out)
@@ -1259,7 +1289,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                             "claude-cost prices show claude-opus-5-5", "claude-cost prices show claude-opus-5-5 --json")
     p_prices_show.add_argument("item", metavar="model", help="a model id exactly as `prices list` prints it")
     p_prices_show.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
-    p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store",
+    p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store; the reporting commands and `spotlight` show the store "
+                       "as of the last ingest, so run this for fresh figures",
                        "claude-cost ingest", "claude-cost ingest --rebuild", "claude-cost ingest --json")
     p_ingest.add_argument("--json", action="store_true", help=json_help)
     add_root(p_ingest, help="use only this Data root, by name or path (default: all)")
@@ -1448,7 +1479,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
 
 def _run_drains(args, config, now_fn, err, out, selected, clock) -> int:
-    common = dict(open_service=lambda progress: _service(config, now_fn(), err, selected, progress, clock),
+    common = dict(open_service=lambda progress: _service(config, selected),
                   today=lambda svc: svc.today(now_fn()), preset=getattr(args, "period", None),
                   as_json=args.json, selected=selected, out=out, err=err, reporting=lambda: _reporting(err, clock))
     if args.drains_action == "show":
@@ -1475,7 +1506,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command in ("today", "week", "drains", "compact"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.command == "compact":
-            return cmd_compact(config, now_fn(), out, err, selected, args.json, clock)
+            return cmd_compact(config, out, err, selected, args.json)
         if args.command == "drains":
             if args.drains_action:
                 return _run_drains(args, config, now_fn, err, out, selected, clock)
@@ -1488,18 +1519,18 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 print(f"claude-cost: {e}", file=err)
                 return 2
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected,
-                                                                    args.json, clock)
+                                                                    args.json)
     if args.command == "startup":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.startup_action == "show":
             return nouns.run_show(
-                nouns.StartupReport(), args.item, open_service=lambda progress: _service(config, now_fn(), err, selected, progress, clock),
+                nouns.StartupReport(), args.item, open_service=lambda progress: _service(config, selected),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 by=args.by)
         if args.startup_action == "list":
             return nouns.run_list(
-                nouns.StartupReport(), open_service=lambda progress: _service(config, now_fn(), err, selected, progress, clock),
+                nouns.StartupReport(), open_service=lambda progress: _service(config, selected),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until)
@@ -1511,13 +1542,13 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.extensions_action == "show":
             return nouns.run_show(
-                nouns.ExtensionsReport(), args.item, open_service=lambda progress: _service(config, now_fn(), err, selected, progress, clock),
+                nouns.ExtensionsReport(), args.item, open_service=lambda progress: _service(config, selected),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 by=args.by)
         if args.extensions_action == "list":
             return nouns.run_list(
-                nouns.ExtensionsReport(), open_service=lambda progress: _service(config, now_fn(), err, selected, progress, clock),
+                nouns.ExtensionsReport(), open_service=lambda progress: _service(config, selected),
                 today=lambda svc: svc.today(now_fn()), preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 reporting=lambda: _reporting(err, clock), since=args.since, until=args.until)
@@ -1533,7 +1564,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                               selected, legacy_skills=True, clock=clock)
     if args.command == "prices":
         if args.prices_action:
-            common = dict(open_service=lambda progress: _service(config, now_fn(), err, None, progress, clock),
+            common = dict(open_service=lambda progress: _service(config, None),
                           today=lambda svc: svc.today(now_fn()), preset=None, as_json=args.json, selected=[],
                           out=out, err=err, reporting=lambda: _reporting(err, clock))
             if args.prices_action == "show":
@@ -1542,7 +1573,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                                   **common)
         print("claude-cost: `claude-cost prices` without a subcommand is deprecated; "
               "use `claude-cost prices list`. It will be removed in the next major release.", file=err)
-        return cmd_prices(config, now_fn(), out, err, args.json, clock)
+        return cmd_prices(config, now_fn(), out, err, args.json)
     if args.command == "spotlight":
         try:
             if args.spotlight_action == "list" and args.dismissed:
@@ -1554,11 +1585,14 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             selected = select_roots(config.roots, getattr(args, "root", []), config_mod.home(env))
             if args.spotlight_action == "list" and not args.dismissed:
                 return nouns.run_list(
-                    nouns.SpotlightsReport(), open_service=lambda progress: _service(config, now_fn(), err, selected, progress, clock),
+                    nouns.SpotlightsReport(), open_service=lambda progress: _service(config, selected),
                     today=lambda svc: svc.today(now_fn()), preset=DEFAULT_PERIOD_MODE, kinds=None,
                     sort=args.sort, order=args.order, top=None, as_json=args.json, selected=selected,
                     out=out, err=err, reporting=lambda: _reporting(err, clock))
-            return cmd_spotlight(args, config, now_fn(), out, err, selected, ask, is_terminal, clock)
+            return cmd_spotlight(args, config, out, err, selected, ask, is_terminal)
+        except UnknownSessionError as e:  # the store is as the last ingest left it: the Session may be new
+            print(f"claude-cost: {e}; if it is a new session, run: claude-cost ingest", file=err)
+            return 1
         except AmbiguousSpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 2

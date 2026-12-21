@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import cache, compact, ownership, pricing, sources, spotlight_migration, startup_records
+from . import cache, compact, computed_results, ownership, pricing, sources, spotlight_migration, startup, startup_records
 from .startup_records import server_key
 from .localtime import price_day
 from .spotlights import PROMPT_LIMIT
@@ -731,7 +731,7 @@ def reprice(conn: sqlite3.Connection, table: dict) -> None:
     row = conn.execute("SELECT fingerprint FROM pricing_state").fetchone()
     if row and row["fingerprint"] == fp:
         return
-    updates = []
+    updates, changed = [], set()
     rows = conn.execute(
         "SELECT r.*, a.speed, a.inference_geo FROM requests r "
         "LEFT JOIN request_attrs a ON a.message_id = r.message_id").fetchall()
@@ -743,12 +743,20 @@ def reprice(conn: sqlite3.Connection, table: dict) -> None:
             speed=r["speed"], inference_geo=r["inference_geo"],
             web_searches=r["web_searches"], table=table)
         c = cost or pricing.CostComponents()
-        updates.append((1 if cost else 0, *_cost_values(c), r["message_id"]))
+        new = (1 if cost else 0, *_cost_values(c))
+        if new != (r["priced"], *(r[col] for _, col in COMPONENTS)):
+            changed.add(r["message_id"])
+        updates.append((*new, r["message_id"]))
     with conn:
         conn.executemany(
             "UPDATE requests SET priced=?, " + ", ".join(f"{col}=?" for _, col in COMPONENTS)
             + " WHERE message_id=?", updates)
+        # Startup rates come from Request costs. They are worked out in the same transaction as the
+        # new costs and the fingerprint: if the process dies before it, the fingerprint is still old
+        # and the next ingest re-prices and works them out again.
+        startup.refresh(conn, _streams_of(conn, changed))
         conn.execute("INSERT OR REPLACE INTO pricing_state VALUES (1, ?)", (fp,))
+        computed_results.clear(conn)
 
 
 def _store_compact(conn: sqlite3.Connection, table: dict, settings: tuple[int, int],
@@ -845,6 +853,14 @@ def is_first_run(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM meta WHERE key = 'last_ingest_epoch'").fetchone() is None
 
 
+def pending_reread(conn: sqlite3.Connection) -> bool:
+    """An ingested store from before one of the REBUILD_MARKERS (Explore attributes, Turns, Subagent
+    compactions): its next ingest re-reads every transcript once."""
+    return bool(conn.execute("SELECT 1 FROM ingest_files LIMIT 1").fetchone()) and any(
+        not conn.execute("SELECT 1 FROM meta WHERE key = ?", (marker,)).fetchone()
+        for marker in REBUILD_MARKERS)
+
+
 def last_ingest_epoch(conn: sqlite3.Connection) -> float | None:
     row = conn.execute("SELECT value FROM meta WHERE key = 'last_ingest_epoch'").fetchone()
     return float(row["value"]) if row else None
@@ -911,12 +927,14 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
     now = now or datetime.now(timezone.utc)
     touched: set[str] = set()
     mcp_streams: set[tuple[str, str]] = set()  # Streams whose MCP shares are computed again
-    if not rebuild and conn.execute("SELECT 1 FROM ingest_files LIMIT 1").fetchone():
-        # a store from before one of these (Explore attributes, Turns, Subagent compactions): re-read once
-        rebuild = any(not conn.execute("SELECT 1 FROM meta WHERE key = ?", (marker,)).fetchone()
-                      for marker in REBUILD_MARKERS)
+    fresh = not conn.execute("SELECT 1 FROM ingest_files LIMIT 1").fetchone()  # nothing read by an older version
+    rebuild = rebuild or pending_reread(conn)
     changed = rebuild
+    startup_streams: set[tuple[str, str]] = set()  # Streams whose Startup segments are worked out again
+    results_stale = rebuild  # data the computed results use changed: they are cleared in this transaction
     with conn:
+        if startup.refresh_for_rates(conn):  # the token rates changed since the stored rows were built
+            results_stale = True
         if not conn.execute("SELECT 1 FROM meta WHERE key = 'turns_from'").fetchone():
             # Turn coverage: Turns are known from this epoch on. A fresh store sees every
             # transcript (0); a store from before Turns only has what the transcripts that
@@ -946,6 +964,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
             touched.update(r[0] for r in conn.execute(
                 "SELECT c.message_id FROM request_copies c JOIN ingest_files f ON f.path = c.path "
                 "GROUP BY c.message_id HAVING COUNT(DISTINCT f.data_root) > 1"))
+            results_stale = True
             conn.execute("INSERT OR REPLACE INTO meta VALUES ('root_order', ?)", (order,))
         stored_mcp = {r[0] for r in conn.execute("SELECT tool_use_id FROM tool_uses WHERE kind = 'mcp'")}
         found = [(root, _transcripts(root)) for root in roots]
@@ -955,10 +974,19 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         for root, transcripts in found:
             for path, project, stem, sub in transcripts:
                 if sub is not None:  # Subagent metadata may be written after the transcript
+                    is_fork = 1 if sub.get("isFork") is True or sub.get("agentType") == "fork" else 0
+                    was = conn.execute("SELECT agent_id, agent_type, is_fork, tool_use_id, parent_agent_id, description "
+                                       "FROM subagent_files WHERE path = ?", (str(path),)).fetchone()
+                    sub_row = (sub["agent_id"], _str(sub, "agentType"), is_fork, _str(sub, "toolUseId"),
+                            _str(sub, "parentAgentId"), _str(sub, "description"))
+                    if tuple(was or ()) != sub_row:
+                        results_stale = True  # Subagent metadata is data the results use
+                    if was is not None and (was[0], was[2]) != (sub_row[0], is_fork):
+                        # its Stream's facts (whether it is a fork) change though its transcript did not
+                        startup_streams.update({(stem, was[0]), (stem, sub["agent_id"])})
                     conn.execute(
                         "INSERT OR REPLACE INTO subagent_files VALUES (?,?,?,?,?,?,?)",
-                        (str(path), sub["agent_id"], _str(sub, "agentType"),
-                         1 if sub.get("isFork") is True or sub.get("agentType") == "fork" else 0,
+                        (str(path), sub["agent_id"], _str(sub, "agentType"), is_fork,
                          _str(sub, "toolUseId"), _str(sub, "parentAgentId"),
                          _str(sub, "description")))
                 row = conn.execute("SELECT offset FROM ingest_files WHERE path = ?",
@@ -974,10 +1002,11 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                     _sync_web_searches(conn, gone)  # other copies lose the fee too
                     touched.update(gone)
                     offset = 0
+                    results_stale = True
                 lines, new_offset = _read_new(path, offset)
                 if row and new_offset == offset:
                     continue
-                changed = True
+                changed = results_stale = True
                 parsed = _parse_lines(lines, stem, stored_mcp)
                 first = min((r["ts"].timestamp() for r in parsed.reqs.values()), default=None)
                 conn.execute(
@@ -1013,6 +1042,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                     conn.executemany("INSERT OR IGNORE INTO subagent_compactions VALUES (?,?,?,?)",
                                      [(u, stem, sub["agent_id"], ts) for u, ts, *_ in parsed.compactions])
                 agent = sub["agent_id"] if sub is not None else ""
+                startup_streams.add((stem, agent))
                 _store_startup(conn, stem, agent, parsed.startup + (
                     [(startup_records.Item("prompt", "first prompt", "text", "rest", parsed.prompt_chars, False), 0.0)]
                     if parsed.prompt_chars else []))
@@ -1039,8 +1069,11 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         progress("Working out costs", None)
         # A file with no requests yet has no first_ts; it has no copies either, so the
         # join in _recompute never sees it.
+        startup_streams.update(_streams_of(conn, touched))  # where a Request was: it may move
         _recompute(conn, sorted(touched), price_table)
         mcp_streams.update(_streams_of(conn, touched))
+        startup_streams.update(mcp_streams)
+        startup.refresh(conn, None if rebuild else startup_streams)
         _recompute_mcp(conn, mcp_streams)
         cache.invalidate(conn, touched)  # their Streams are classified again below
         desktop_changed = False
@@ -1054,12 +1087,17 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         if changed or desktop_changed or not conn.execute("SELECT 1 FROM session_links LIMIT 1").fetchone():
             _regroup_sessions(conn)
         if changed or desktop_changed or cache.needs_classification(conn):
+            results_stale = True
             cache.classify_all(conn)
-        else:
-            cache.store_missing_baselines(conn)
+        elif cache.store_missing_baselines(conn):
+            results_stale = True
+        if touched or desktop_changed or startup_streams:
+            results_stale = True
+        if results_stale:
+            computed_results.clear(conn)
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('last_ingest_epoch', ?)",
                      (str(now.timestamp()),))
-        if set(root_order or roots) <= set(roots):  # a partial ingest leaves the other roots to rebuild
+        if fresh or set(root_order or roots) <= set(roots):  # a partial ingest leaves the other roots to rebuild
             for marker in REBUILD_MARKERS:
                 conn.execute("INSERT OR REPLACE INTO meta VALUES (?, '1')", (marker,))
     reprice(conn, price_table)

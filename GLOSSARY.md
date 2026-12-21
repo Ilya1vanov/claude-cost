@@ -301,3 +301,7 @@ _Avoid_: diff
 **Baseline**:
 The period in a comparison that the others are measured against.
 _Avoid_: reference period
+
+**Computed results**:
+The results of the slowest queries (Drains and Opportunities, the Startup report, Explore grouped by Startup item), kept in the store and served again until ingest changes the data they use, a setting that shapes them changes, or the 64 MB limit evicts the least recently used. Spotlight queries are never kept.
+_Avoid_: cache (that is the prompt cache here)

@@ -6,12 +6,12 @@ import io
 from claude_cost import cli
 
 from conftest import NOW
-from helpers import DataRoot, req
+from helpers import ingested_main, DataRoot, req
 
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 

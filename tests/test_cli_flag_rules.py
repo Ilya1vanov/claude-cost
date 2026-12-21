@@ -5,12 +5,13 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
+from helpers import ingested_main
 from test_findings import _cold_session
 
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 

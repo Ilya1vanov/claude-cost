@@ -17,6 +17,8 @@ def test_uv_tool_install_exposes_command(tmp_path):
     (tmp_path / "home").mkdir(exist_ok=True)
     subprocess.run(["uv", "tool", "install", "--no-config", str(REPO)], env=env, check=True,
                    capture_output=True, text=True)
+    subprocess.run([str(tmp_path / "bin" / "claude-cost"), "ingest"], env=env, check=True,
+                   capture_output=True, text=True)
     done = subprocess.run([str(tmp_path / "bin" / "claude-cost"), "today"], env=env,
                           capture_output=True, text=True)  # HOME is empty: no ~/.claude, spend 0
     assert done.returncode == 0, done.stderr

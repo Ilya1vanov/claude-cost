@@ -10,7 +10,7 @@ import pytest
 from claude_cost import cli, ingest, store
 from claude_cost.query import Period, QueryService
 from conftest import NOW
-from helpers import caveat_line, meta_line, req, skill_body_line, slash_command_line
+from helpers import ingested_main, caveat_line, meta_line, req, skill_body_line, slash_command_line
 
 M = 1_000_000  # claude-opus-5-5 output: $20 per M
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -161,7 +161,7 @@ def test_only_the_periods_requests_and_invocations_count(root, service_for):
 
 def _run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(["skills", *argv], env=env, now=NOW, out=out, err=err)
+    code = ingested_main(["skills", *argv], env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -269,6 +269,6 @@ def test_a_v6_store_keyed_by_promptid_is_rebuilt_and_counts_by_parent_link(root,
     raw.commit()
     raw.close()
     conn = store.connect(db)  # migrates to the latest
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 13
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 15
     ingest.ingest(conn, [root.path])
     assert QueryService(conn, "UTC").skill_invocations(WEEK) == {"impl": 1}

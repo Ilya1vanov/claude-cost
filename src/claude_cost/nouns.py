@@ -50,6 +50,11 @@ def roots_line(names: Sequence[str]) -> str:
     return "Data roots: " + ", ".join(names)
 
 
+def last_ingest_line(svc) -> str:
+    """The echo line after `Data roots`: when the store was last read, in the configured timezone."""
+    return f"Last ingest: {svc.local_time(svc.last_ingest_epoch()):%Y-%m-%d %H:%M}"
+
+
 @dataclass(frozen=True)
 class Scope:
     """Everything a command line chose, read once: the same value drives the query and the stderr lines,
@@ -540,7 +545,7 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
     scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sort, order,
                   tuple(r.name for r in selected) if report.roots else (), until=end,
                   **({"model": model, "today": today(svc), "dated": False} if report.has_model else {}))
-    for line in scope.header_lines():
+    for line in (*scope.header_lines(), last_ingest_line(svc)):
         print(line, file=err)
     return svc, scope
 

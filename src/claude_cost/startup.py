@@ -1,22 +1,26 @@
-"""Startup ledger (#201, ADR-0015, ADR-0016): the one place that prices Startup items.
+"""Startup ledger (#201, ADR-0015, ADR-0016, ADR-0019): the one place that prices Startup items.
 
-It works per Stream and never builds a row per Request and item. For each Request of the Period it
-splits the Request's own tokens between the Stream's items at the front of the prompt (tools, system
-prompt) and the rest (reminders): the cache read covers the front first, what is written follows
-the read, the remainder was sent uncached. Each zone's cost per character is added up over the
-Stream's Requests in spans, one span per moment the item set changes; an item's cost is then its
-characters times the sums of the spans that carried it. Output is never charged."""
+It works per Stream and never builds a row per Request and item. For each Request it splits the
+Request's own tokens between the Stream's items at the front of the prompt (tools, system prompt)
+and the rest (reminders): the cache read covers the front first, what is written follows the read,
+the remainder was sent uncached. Output is never charged.
+
+Ingest prices that once, for the Streams it changed (`refresh`), and stores it by segment: the
+items of one Stream and zone loaded and removed at the same moments share a segment, and each
+Request keeps its characters per zone and a running sum of the Stream's cost per character. The
+reads (`report`, `charge_items`) take a segment's cost per character over a Period from those sums.
+`price_slice` (Explore) prices a slice of Requests whose costs a filter narrowed, so it cannot use
+the stored rates: it takes each Request's stored characters per zone and prices them again, then
+sums a segment's rate over the slice's Requests. Only `refresh` reads the stored item parts."""
 from __future__ import annotations
 
 import bisect
-import contextlib
-import functools
-import gc
 import json
 import sqlite3
 import statistics
 from dataclasses import dataclass, field
 
+from . import tokens
 from . import usage as usage_ledger
 from .startup_records import base_part
 from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL
@@ -26,40 +30,31 @@ KINDS = ("system", "tool", "mcp", "skill", "agent", "instructions", "reminders")
 DEFAULT_TOP = 30  # rows `claude-cost startup` shows unless told otherwise
 ZONES = ("front", "rest")
 
-_REQUESTS_SQL = f"""
-SELECT r.message_id, r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.ts_epoch, r.model,
-       r.input_tokens, r.cache_read_tokens, r.cache_write_5m_tokens, r.cache_write_1h_tokens,
-       r.cost_input, r.cost_cache_write_5m, r.cost_cache_write_1h, r.cost_cache_read,
-       {CONTEXT_SQL} AS context
-FROM requests r LEFT JOIN request_surface s ON s.message_id = r.message_id
-WHERE r.ts_epoch >= ? AND r.ts_epoch < ? AND {NOT_ADVISOR_SQL}
-  AND EXISTS (SELECT 1 FROM startup_items i WHERE i.stem = r.session_id
-              AND i.agent_id = COALESCE(s.agent_id, ''))
-ORDER BY r.session_id, COALESCE(s.agent_id, ''), r.ts_epoch"""
-
-# each Stream's first Request, whatever the Period: tokens per start use its model, and Unaccounted
+# each given Stream's first Request, whatever the Period: tokens per start use its model, and Unaccounted
 # tokens its context. One that called the advisor reports the sum of two executor passes (#127),
 # not its real context: it is flagged and left out of Unaccounted tokens. So is a Stream whose first
 # own Request carries copied history: a Fork or resumed session (its transcript holds copied
-# records) or a fork Subagent. Those Streams are listed once: looked up per Request it takes seconds.
-_FIRST_SQL = f"""
+# records) or a fork Subagent. It reads the Streams in `_fact_keys`, which it needs listed.
+_FACTS_SQL = f"""
 WITH inherited AS MATERIALIZED (
-  SELECT f.file_stem AS stem, '' AS agent FROM ingest_files f JOIN request_copies c ON c.path = f.path
-  WHERE (c.is_copy = 1 OR c.session_id <> f.file_stem) AND f.path NOT IN (SELECT path FROM subagent_files)
+  SELECT f.file_stem AS stem, '' AS agent FROM ingest_files f
+  WHERE f.file_stem IN (SELECT stem FROM _fact_keys) AND f.path NOT IN (SELECT path FROM subagent_files)
+    AND EXISTS (SELECT 1 FROM request_copies c WHERE c.path = f.path
+                AND (c.is_copy = 1 OR c.session_id <> f.file_stem))
   UNION
   SELECT f.file_stem, sf.agent_id FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path
-  WHERE sf.is_fork = 1)
+  WHERE sf.is_fork = 1 AND f.file_stem IN (SELECT stem FROM _fact_keys))
 SELECT stem, agent, model, ts_epoch, context,
        (stem, agent) IN (SELECT stem, agent FROM inherited)
        OR EXISTS (SELECT 1 FROM requests a WHERE a.is_advisor = 1
                   AND a.message_id >= q.message_id || '#advisor-'
                   AND a.message_id < q.message_id || '#advisor.') AS skipped
 FROM (
-  SELECT r.message_id, r.session_id AS stem, COALESCE(s.agent_id, '') AS agent, r.model, r.ts_epoch,
-         {CONTEXT_SQL} AS context,
-         ROW_NUMBER() OVER (PARTITION BY r.session_id, COALESCE(s.agent_id, '') ORDER BY r.ts_epoch) AS n
-  FROM requests r LEFT JOIN request_surface s ON s.message_id = r.message_id
-  WHERE {NOT_ADVISOR_SQL}) q WHERE n = 1"""
+  SELECT k.stem, k.agent, r.message_id, r.model, r.ts_epoch, {CONTEXT_SQL} AS context,
+         ROW_NUMBER() OVER (PARTITION BY k.stem, k.agent ORDER BY r.ts_epoch, r.message_id) AS n
+  FROM _fact_keys k CROSS JOIN requests r ON r.session_id = k.stem
+  LEFT JOIN request_surface s ON s.message_id = r.message_id
+  WHERE {NOT_ADVISOR_SQL} AND COALESCE(s.agent_id, '') = k.agent) q WHERE n = 1"""
 
 
 @dataclass(frozen=True)
@@ -120,16 +115,6 @@ class Report:
         return sum(r.subagent_cost for r in self.rows)
 
 
-@dataclass
-class _Agg:
-    parts: dict[str, list] = field(default_factory=dict)  # MCP part -> [tokens per start, cost]
-    tokens: list[int] = field(default_factory=list)
-    main: float = 0.0
-    sub: float = 0.0
-    last: float = 0.0
-    sessions: set[str] = field(default_factory=set)
-
-
 def _split(req, front: float, rest: float) -> tuple[float, float]:
     """Cost of the front and rest zones of one Request, given their estimated tokens."""
     total = front + rest
@@ -184,31 +169,16 @@ def _sub(part: str) -> str | None:
     return part.partition(":")[2] or None
 
 
-def _prefix(values) -> list[float]:
-    """Running sums of `values`, starting at 0: entry j is the total of the values before j."""
-    out = [0.0]
-    for v in values:
-        out.append(out[-1] + v)
-    return out
-
-
 class _Spans:
     """One Stream's Requests priced span by span: a span lasts from one moment the item set changes
-    to the next. `before[z][j]` is the cost per character of zone z over the spans before j,
-    `last[j]` the time of the span's last Request (0 when it had none), `count[j]` its Requests
-    and `charged[i]` what Request i paid for the items, all together. `k[i]` is the span of
-    Request i (None before the first) and `costs[i]` its (front, rest) cost. `priced(request)` is
-    the mapping whose token and cost columns price a Request (the Request itself by default)."""
+    to the next. `cum[z][j]` is the characters of zone z loaded in span j. `k[i]` is the span of
+    Request i (None before the first) and `costs[i]` its (front, rest) cost."""
 
-    def __init__(self, parts, reqs, priced=lambda r: r):
+    def __init__(self, parts, reqs):
         self.marks = marks = sorted({p["ts_epoch"] for p in parts}
                                     | {p["end"] for p in parts if p["end"] != float("inf")})
         self.index = {m: j for j, m in enumerate(marks)}
         self.cum = {z: self.live(parts, z) for z in ZONES}
-        rate = {z: [0.0] * len(marks) for z in ZONES}
-        self.last = [0.0] * len(marks)
-        self.count = [0] * len(marks)
-        self.charged = [0.0] * len(reqs)
         self.k: list[int | None] = [None] * len(reqs)
         self.costs: list[tuple[float, float] | None] = [None] * len(reqs)
         for i, r in enumerate(reqs):
@@ -216,18 +186,7 @@ class _Spans:
             if k is None:
                 continue
             cpt = chars_per_token(r["model"], "startup")
-            front, rest = self.cum["front"][k], self.cum["rest"][k]
-            cost = self.costs[i] = _split(priced(r), front / cpt, rest / cpt)
-            for z, c, chars in zip(ZONES, cost, (front, rest)):
-                if chars:
-                    rate[z][k] += c / chars
-            self.charged[i] = sum(cost)
-            self.last[k] = r["ts_epoch"]
-            self.count[k] += 1
-        self.upto = [0]  # upto[j]: Requests in the spans before j
-        for n in self.count:
-            self.upto.append(self.upto[-1] + n)
-        self.before = {z: _prefix(rate[z]) for z in ZONES}
+            self.costs[i] = _split(r, self.cum["front"][k] / cpt, self.cum["rest"][k] / cpt)
 
     def live(self, parts, zone: str) -> list[int]:
         """Characters of `parts` in `zone` that are loaded in each span: each part adds its
@@ -249,108 +208,113 @@ class _Spans:
         k = bisect.bisect_right(self.marks, ts)
         return k - 1 if k else None
 
-    def span(self, part) -> tuple[int, int]:
-        """The spans [j0, j1) a part was loaded in."""
-        j0 = self.index[part["ts_epoch"]]
-        return j0, self.index[part["end"]] if part["end"] != float("inf") else len(self.marks)
 
-    def cost(self, part, j0: int, j1: int) -> float:
-        return part["chars"] * (self.before[part["zone"]][j1] - self.before[part["zone"]][j0])
-
-
-def _stream_items(conn: sqlite3.Connection, streams) -> dict[tuple[str, str], list]:
-    """The stored Startup item parts of the given Streams' Sessions, by (stem, agent id): each a
-    plain tuple (kind, name, part, zone, ts_epoch, chars), as a large store holds millions."""
-    items: dict[tuple[str, str], list] = {}
+def _stream_items(conn: sqlite3.Connection, key: tuple[str, str]) -> list:
+    """The stored Startup item parts of one Stream: each a plain tuple (kind, name, part, zone,
+    ts_epoch, chars), as a large store holds millions."""
     cur = conn.cursor()
     cur.row_factory = None  # a named row costs more to build and to read than the tuple
-    for stem, agent, *part in cur.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars "
-                                          "FROM startup_items WHERE stem IN (SELECT value FROM json_each(?))",
-                                          (json.dumps(sorted({stem for stem, _ in streams})),)):
-        items.setdefault((stem, agent), []).append(part)
-    return items
+    return cur.execute("SELECT kind, name, part, zone, ts_epoch, chars FROM startup_items "
+                       "WHERE stem = ? AND agent_id = ?", key).fetchall()
+
+
+def _median(counts: list[tuple[int, int]]) -> float:
+    """The median of values given as sorted (value, how many) pairs."""
+    n = sum(c for _, c in counts)
+    at, seen, picked = [(n - 1) // 2, n // 2], 0, []
+    for value, count in counts:
+        seen += count
+        while at and at[0] < seen:
+            picked.append(value)
+            at.pop(0)
+    return (picked[0] + picked[1]) / 2 if picked[0] != picked[1] else picked[0]
 
 
 def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report:
-    """The Startup items of the Streams that made a Request in [lo, hi), costliest first."""
-    links = usage_ledger.session_links(conn)
-    first = {(r["stem"], r["agent"]): r for r in conn.execute(_FIRST_SQL)}
-    aggs: dict[tuple[str, str], _Agg] = {}
-    requests: dict[tuple[str, str], list] = {}
-    for r in conn.execute(_REQUESTS_SQL, (lo, hi)):
-        requests.setdefault((r["stem"], r["agent"]), []).append(r)
-    items = _stream_items(conn, requests)
-    unaccounted = []
-    starts: tuple[list[int], list[int]] = ([], [])  # per Stream: all its items' tokens, main then Subagent
-    for key, reqs in requests.items():
-        parts, prompt_chars = _live_parts(items[key])
-        spans = _Spans(parts, reqs)
-        last = spans.last
-        per_item: dict[tuple[str, str], list[float]] = {}  # (kind, name) -> [cost, last]
-        per_part: dict[tuple[str, str], dict[str | None, list[float]]] = {}  # -> sub -> [chars, cost]
-        for p in parts:
-            j0, j1 = spans.span(p)
-            seen = max(last[j0:j1], default=0.0)
-            if not seen:
-                continue  # no Request of the Period carried this part
-            cost = spans.cost(p, j0, j1)
-            acc = per_item.setdefault((p["kind"], p["name"]), [0.0, 0.0])
-            acc[0] += cost
-            acc[1] = max(acc[1], seen)
-            sub = per_part.setdefault((p["kind"], p["name"]), {}).setdefault(
-                _sub(p["part"]) if p["kind"] == "mcp" else None, [0, 0.0])
-            # a server's part loaded again after a removal is one part of one size, paid for twice
-            sub[0] = max(sub[0], p["chars"]) if p["kind"] == "mcp" else sub[0] + p["chars"]
-            sub[1] += cost
-        model = first[key]["model"] if key in first else reqs[0]["model"]
-        stream_tokens = 0
-        for item, (cost, seen) in per_item.items():
-            agg = aggs.setdefault(item, _Agg())
-            subs = per_part[item]
-            tokens = {sub: estimate_tokens(chars, model, "startup") for sub, (chars, _) in subs.items()}
-            agg.tokens.append(sum(tokens.values()))  # parts rounded one by one: the server is their sum
-            stream_tokens += agg.tokens[-1]
-            if item[0] == "mcp":
-                for sub, (_, sub_cost) in subs.items():
-                    entry = agg.parts.setdefault(sub, [[], 0.0])
-                    entry[0].append(tokens[sub])
-                    entry[1] += sub_cost
-            if key[1]:
-                agg.sub += cost
-            else:
-                agg.main += cost
-            agg.last = max(agg.last, seen)
-            agg.sessions.add(links.get(key[0], key[0]))
-        if per_item:
-            starts[bool(key[1])].append(stream_tokens)
-        head = first.get(key)
-        if head and lo <= head["ts_epoch"] < hi and not head["skipped"]:
-            at = head["ts_epoch"]
-            chars = sum(p["chars"] for p in parts if p["ts_epoch"] <= at < p["end"])
-            explained = estimate_tokens(chars, head["model"], "startup") + estimate_tokens(
-                prompt_chars, head["model"], "startup")
-            unaccounted.append(max(0, head["context"] - explained))
+    """The Startup items of the Streams that made a Request in [lo, hi), costliest first, read from
+    the segment tables. A part no Request of the Period carried is left out, tokens included."""
+    bounds = {"lo": lo, "hi": hi}
+    try:
+        conn.execute(_CARRIED_SQL, bounds)
+        conn.execute(_RATED_SQL, bounds)
+        # a Stream filed under more than one Data root has facts that a root selection changes
+        # (its first Request may be another root's): they are read as the selection sees them
+        live = _live_facts(conn)
+        models = {r[0] for r in conn.execute("SELECT DISTINCT model FROM _report_rated")} | {f[1] for f in live.values()}
+        for table, rows in (("_report_cpt", [(m, chars_per_token(m, "startup")) for m in models]),
+                            ("_report_live", [(*key, chars_per_token(f[1], "startup")) for key, f in live.items()])):
+            conn.execute(f"CREATE TEMP TABLE {table} AS SELECT "
+                         + ("CAST(json_extract(value, '$[0]') AS TEXT) AS model, CAST(json_extract(value, '$[1]') AS REAL) AS cpt"
+                            if table == "_report_cpt" else
+                            "CAST(json_extract(value, '$[0]') AS TEXT) AS stem, CAST(json_extract(value, '$[1]') AS TEXT) AS agent, "
+                            "CAST(json_extract(value, '$[2]') AS REAL) AS cpt")
+                         + " FROM json_each(?)", (json.dumps(rows),))
+        conn.execute("CREATE INDEX temp._report_live_stream ON _report_live (stem, agent)")
+        conn.execute(_PARTS_SQL)
+        names = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT id, kind, name FROM startup_item_ids")}
+        items = conn.execute(_ITEMS_SQL).fetchall()
+        tokens: dict[int, list[tuple[int, int]]] = {}
+        for item, count, n in conn.execute(_TOKENS_SQL):
+            tokens.setdefault(item, []).append((count, n))
+        mcp: dict[int, dict[str | None, list]] = {}  # item -> part -> [(tokens, Streams)], cost
+        for item, sub, count, n, cost in conn.execute(_MCP_PARTS_SQL):
+            part = mcp.setdefault(item, {}).setdefault(sub, [[], 0.0])
+            part[0].append((count, n))
+            part[1] += cost
+        starts: tuple[dict, dict] = ({}, {})  # per Stream: all its items' tokens, main then Subagent
+        for stem, agent, count in conn.execute(_STARTS_SQL):
+            starts[bool(agent)][stem, agent] = count
+        unaccounted = [tuple(r) for r in conn.execute(_UNACCOUNTED_SQL, bounds)]
+    finally:
+        for table in _REPORT_TABLES:
+            conn.execute(f"DROP TABLE IF EXISTS temp.{table}")
+    unaccounted += [(*key, fact[3]) for key, fact in live.items() if lo <= fact[0] < hi and not fact[2]]
     usage = usage_ledger.collect(conn, lo, hi)
     rows = []
-    for (kind, name), a in aggs.items():
+    for item, main, sub_cost, seen, sessions in items:
+        kind, name = names[item]
         if kinds is not None and kind not in kinds:
             continue
+        counts = sorted(tokens[item])
         def part(sub, entry):
-            return PartRow(sub, round(statistics.median(entry[0])), entry[1])
-        tools = tuple(part(sub, e) for sub, e in sorted(a.parts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
+            return PartRow(sub, round(_median(sorted(entry[0]))), entry[1])
+        parts = mcp.get(item, {})
+        tools = tuple(part(sub, e) for sub, e in sorted(parts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
                       if sub is not None)
-        instructions = part("instructions", a.parts[None]) if None in a.parts else None
+        instructions = part("instructions", parts[None]) if None in parts else None
         used, uses = usage.of(kind, name) if kind in usage_ledger.KINDS else (None, None)
-        rows.append(ItemRow(kind, name, round(statistics.median(a.tokens)), min(a.tokens), max(a.tokens),
-                            a.main + a.sub, a.main, a.sub, a.last, tools, instructions,
-                            len(a.sessions), used, uses))
-    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)), tuple(unaccounted),
-                  tuple(starts[0]), tuple(starts[1]))
+        main, sub_cost = main or 0.0, sub_cost or 0.0
+        rows.append(ItemRow(kind, name, round(_median(counts)), counts[0][0], counts[-1][0],
+                            main + sub_cost, main, sub_cost, seen, tools, instructions, sessions, used, uses))
+    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)),
+                  tuple(n for *_, n in sorted(unaccounted)),
+                  tuple(starts[0][k] for k in sorted(starts[0])), tuple(starts[1][k] for k in sorted(starts[1])))
 
 
 _COSTS = ("cost_input", "cost_cache_write_5m", "cost_cache_write_1h", "cost_cache_read")
-_SLICE_REQUESTS_SQL = _REQUESTS_SQL.replace("r.ts_epoch >= ? AND r.ts_epoch < ? AND",
-                                           "r.message_id IN (SELECT value FROM json_each(?)) AND")
+_SLICE_REQUESTS_SQL = f"""
+SELECT rr.stem, rr.agent_id, r.message_id, r.ts_epoch, rr.chars_front, rr.chars_rest, rr.chars_per_token,
+       r.input_tokens, r.cache_read_tokens, r.cache_write_5m_tokens, r.cache_write_1h_tokens,
+       {CONTEXT_SQL} AS context
+FROM json_each(?) j JOIN requests r ON r.message_id = j.value
+JOIN startup_request_rates rr ON rr.message_id = r.message_id
+WHERE {NOT_ADVISOR_SQL}
+ORDER BY rr.stem, rr.agent_id, r.ts_epoch"""
+_SLICE_SEGMENTS_SQL = """
+SELECT id, stem, agent_id, zone, loaded_from, loaded_until FROM startup_segments
+WHERE stem IN (SELECT value FROM json_each(?))"""
+# a segment's rate and the span of the slice's Requests that carried it (s.first up to s.last), per
+# item: its cost is its characters times the rate, and the Requests that carried any of its segments
+# count once, so each segment adds only what the ones before it (by start) did not cover
+_SLICE_ITEMS_SQL = """
+SELECT ids.kind, ids.name, SUM(cost), SUM(n) FROM (
+  SELECT item, SUM(cost) AS cost, SUM(MAX(0, last - MAX(first, seen))) AS n FROM (
+    SELECT si.item, si.chars * s.rate AS cost, s.first, s.last,
+           COALESCE(MAX(s.last) OVER (PARTITION BY s.stream, si.item ORDER BY s.first, s.last
+                                      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS seen
+    FROM _slice_segments s CROSS JOIN startup_segment_items si ON si.segment = s.id)
+  GROUP BY item) per
+JOIN startup_item_ids ids ON ids.id = per.item GROUP BY per.item"""
 
 
 @dataclass(frozen=True)
@@ -365,36 +329,171 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
     component column, as filters left it). A price is the narrowed cost over the Request's own
     tokens, so a filter on a Cost component or Cache event narrows an item's cost the same way."""
     requests: dict[tuple[str, str], list] = {}
-    for r in conn.execute(_SLICE_REQUESTS_SQL, (json.dumps(list(slice_)),)):
-        requests.setdefault((r["stem"], r["agent"]), []).append(r)
-    items = _stream_items(conn, requests)
-    priced_items: dict[tuple[str, str], list] = {}
+    cur = conn.cursor()
+    cur.row_factory = None  # a named row costs more to build and to read than the tuple
+    for stem, agent, *r in cur.execute(_SLICE_REQUESTS_SQL, (json.dumps(list(slice_)),)):
+        requests.setdefault((stem, agent), []).append(r)
     charged: dict[str, float] = {}
-    for key, reqs in requests.items():
-        parts, _ = _live_parts(items[key])
-        spans = _Spans(parts, reqs, lambda r: {**dict(r), **{c: slice_[r["message_id"]].get(c, 0.0) for c in _COSTS}})
-        charged.update((r["message_id"], c) for r, c in zip(reqs, spans.charged))
-        carried: dict[tuple[str, str], list] = {}  # item -> [cost, spans of its parts]
-        for p in parts:
-            j0, j1 = spans.span(p)
-            if spans.upto[j1] == spans.upto[j0]:
-                continue  # no Request of the slice carried this part
-            acc = carried.setdefault((p["kind"], p["name"]), [0.0, []])
-            acc[0] += spans.cost(p, j0, j1)
-            acc[1].append((j0, j1))
-        for item, (cost, ranges) in carried.items():
-            # Requests that carried any part: the ranges' union, counted span by span
-            n = sum(spans.count[j] for j in {j for j0, j1 in ranges for j in range(j0, j1)})
-            total = priced_items.setdefault(item, [0.0, 0])
-            total[0] += cost
-            total[1] += n
-    return SlicePricing({k: (c, n) for k, (c, n) in priced_items.items()}, charged)
+    streams: dict[tuple[str, str], tuple] = {}  # Stream -> its number, Request times and rate sums
+    spans = []  # (segment, Stream, first, last, rate): where the slice's Requests carried it, and at what rate
+    for stream, (key, reqs) in enumerate(requests.items()):
+        times = [r[1] for r in reqs]
+        prefix = {z: [0.0] for z in ZONES}  # prefix[z][i]: the zone's rates of the first i Requests, summed
+        for mid, _, front, rest, cpt, input_, read, write_5m, write_1h, context in reqs:
+            narrowed = {"input_tokens": input_, "cache_read_tokens": read, "cache_write_5m_tokens": write_5m,
+                        "cache_write_1h_tokens": write_1h, "context": context,
+                        **{c: slice_[mid].get(c, 0.0) for c in _COSTS}}
+            cost = _split(narrowed, front / cpt, rest / cpt)
+            charged[mid] = sum(cost)
+            for z, c, chars in zip(ZONES, cost, (front, rest)):
+                prefix[z].append(prefix[z][-1] + (c / chars if chars else 0.0))
+        streams[key] = stream, times, prefix
+    for seg, stem, agent, zone, start, end in conn.execute(
+            _SLICE_SEGMENTS_SQL, (json.dumps(sorted({stem for stem, _ in requests})),)):
+        if (stem, agent) in streams:
+            stream, times, prefix = streams[stem, agent]
+            i0, i1 = bisect.bisect_left(times, start), bisect.bisect_left(times, end)
+            if i0 < i1:  # else no Request of the slice carried these parts
+                spans.append((seg, stream, i0, i1, prefix[zone][i1] - prefix[zone][i0]))
+    try:
+        # filled by CREATE, not INSERT: an INSERT would leave a transaction open, which locks out an ingest
+        conn.execute("CREATE TEMP TABLE _slice_segments AS SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS id, "
+                     "CAST(json_extract(value, '$[1]') AS INTEGER) AS stream, CAST(json_extract(value, '$[2]') AS INTEGER) AS first, "
+                     "CAST(json_extract(value, '$[3]') AS INTEGER) AS last, CAST(json_extract(value, '$[4]') AS REAL) AS rate "
+                     "FROM json_each(?)", (json.dumps(spans),))
+        priced = {(kind, name): (cost, n) for kind, name, cost, n in conn.execute(_SLICE_ITEMS_SQL)}
+    finally:
+        conn.execute("DROP TABLE IF EXISTS temp._slice_segments")
+    return SlicePricing(priced, charged)
+
+
+# --- the segment tables (ADR-0019): filled at ingest, read by `charge_items` -----------------------------
+
+_RATES_KEY = "startup_token_rates"
+_RATE_TABLES = ("startup_request_rates", "startup_streams")
+_STREAM_REQUESTS_SQL = f"""
+SELECT r.message_id, r.ts_epoch, r.model, r.data_root, r.input_tokens, r.cache_read_tokens,
+       r.cache_write_5m_tokens, r.cache_write_1h_tokens, r.cost_input, r.cost_cache_write_5m,
+       r.cost_cache_write_1h, r.cost_cache_read, {CONTEXT_SQL} AS context
+FROM requests r LEFT JOIN request_surface s ON s.message_id = r.message_id
+WHERE r.session_id = ? AND COALESCE(s.agent_id, '') = ? AND {NOT_ADVISOR_SQL}"""
+
+
+def refresh(conn: sqlite3.Connection, streams=None) -> None:
+    """Work out the segment tables again for `streams` ((transcript stem, agent id) pairs), or for
+    every Stream with Startup items when None. Their rows are replaced, so a Stream whose Requests or
+    items are gone ends with none. Call it inside the transaction that changed them: ingest does,
+    for each Stream whose Requests, costs, models, context, agent id or items changed."""
+    if streams is None:
+        for table in (*_RATE_TABLES, "startup_segments", "startup_segment_items"):
+            conn.execute(f"DELETE FROM {table}")
+        streams = [(r[0], r[1]) for r in conn.execute("SELECT DISTINCT stem, agent_id FROM startup_items")]
+        stored = True
+        conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (_RATES_KEY, tokens.fingerprint()))
+    else:
+        stored = False
+    ids = {(r[1], r[2]): r[0] for r in conn.execute("SELECT id, kind, name FROM startup_item_ids")}
+    done = {key: got for key in sorted(set(streams)) if (got := _refresh_stream(conn, key, ids, stored))}
+    facts = _facts(conn, done)
+    for key, (multi_root, prompt) in done.items():
+        ts, model, context, skipped = facts[key]
+        conn.execute("INSERT INTO startup_streams VALUES (?,?,?,?,?,?,?,?)",
+                     (*key, multi_root, ts, model, skipped, _unaccounted(conn, key, ts, model, context, prompt), prompt))
+
+
+def refresh_for_rates(conn: sqlite3.Connection) -> bool:
+    """Work out every Stream again when the token rates differ from those the stored rows were built
+    on (`refresh` of every Stream notes them), in the caller's transaction. True when it did."""
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (_RATES_KEY,)).fetchone()
+    if row and row[0] == tokens.fingerprint():
+        return False
+    refresh(conn)
+    return True
+
+
+def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, stored: bool):
+    """Replace the Stream's rates and segments; (multi_root, first prompt's length) for its row in
+    `startup_streams`, which `refresh` adds once their facts are read, or None when it has none."""
+    stem, agent = key
+    if not stored:
+        for table in _RATE_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE stem = ? AND agent_id = ?", key)
+        conn.execute("DELETE FROM startup_segment_items WHERE segment IN "
+                     "(SELECT id FROM startup_segments WHERE stem = ? AND agent_id = ?)", key)
+        conn.execute("DELETE FROM startup_segments WHERE stem = ? AND agent_id = ?", key)
+    rows = _stream_items(conn, key)
+    reqs = sorted(conn.execute(_STREAM_REQUESTS_SQL, key), key=lambda r: (r["ts_epoch"], r["message_id"]))
+    if not rows or not reqs:
+        return None
+    parts, prompt = _live_parts(rows)
+    spans = _Spans(parts, reqs)
+    times = [r["ts_epoch"] for r in reqs]
+    prefix = {z: [0.0] for z in ZONES}  # prefix[z][i]: the zone's rates of the first i Requests, summed
+    out = []
+    for r, k, cost in zip(reqs, spans.k, spans.costs):
+        chars, rate, scale = (0, 0), (0.0, 0.0), 1.0
+        cpt = chars_per_token(r["model"], "startup")
+        if k is not None:
+            chars = (spans.cum["front"][k], spans.cum["rest"][k])
+            rate = tuple(c / n if n else 0.0 for c, n in zip(cost, chars))
+            if sum(chars):  # never charge more than the Request's context
+                scale = min(1.0, r["context"] / (sum(chars) / cpt))
+        for z, v in zip(ZONES, rate):
+            prefix[z].append(prefix[z][-1] + v)
+        out.append((stem, agent, r["ts_epoch"], r["message_id"], *chars, cpt, scale, *rate,
+                    prefix["front"][-1], prefix["rest"][-1]))
+    conn.executemany("INSERT INTO startup_request_rates VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", out)
+    segments: dict[tuple[str, float, float], list[dict]] = {}
+    for p in parts:
+        segments.setdefault((p["zone"], p["ts_epoch"], p["end"]), []).append(p)
+    for (zone, start, end), group in segments.items():
+        i0, i1 = bisect.bisect_left(times, start), bisect.bisect_left(times, end)
+        seg = conn.execute("INSERT INTO startup_segments (stem, agent_id, zone, loaded_from, loaded_until, "
+                           "whole_rate) VALUES (?,?,?,?,?,?)",
+                           (stem, agent, zone, start, end, prefix[zone][i1] - prefix[zone][i0])).lastrowid
+        items = []
+        for p in group:
+            item = (p["kind"], p["name"])
+            if item not in ids:
+                ids[item] = conn.execute("INSERT INTO startup_item_ids (kind, name) VALUES (?,?)", item).lastrowid
+            items.append((seg, ids[item], _sub(p["part"]) if p["kind"] == "mcp" else None, p["chars"]))
+        conn.executemany("INSERT INTO startup_segment_items VALUES (?,?,?,?)", items)
+    return int(len({r["data_root"] for r in reqs}) > 1), prompt
+
+
+def _facts(conn: sqlite3.Connection, keys) -> dict[tuple[str, str], tuple]:
+    """(first Request's time, model and context, skipped) of each Stream in `keys` that has Requests,
+    as the Requests visible on `conn` show them."""
+    conn.execute("CREATE TEMP TABLE _fact_keys AS SELECT CAST(json_extract(value, '$[0]') AS TEXT) AS stem, "
+                 "CAST(json_extract(value, '$[1]') AS TEXT) AS agent FROM json_each(?)", (json.dumps(sorted(keys)),))
+    try:
+        conn.execute("CREATE UNIQUE INDEX temp._fact_keys_stream ON _fact_keys (stem, agent)")
+        return {(r[0], r[1]): (r[3], r[2], r[4], bool(r[5])) for r in conn.execute(_FACTS_SQL)}
+    finally:
+        conn.execute("DROP TABLE temp._fact_keys")
+
+
+def _unaccounted(conn: sqlite3.Connection, key: tuple[str, str], ts: float, model: str, context: int,
+                 prompt: int) -> int:
+    """The tokens of a Stream's first Request that no item and no first prompt explains."""
+    chars = conn.execute("SELECT COALESCE(SUM(si.chars), 0) FROM startup_segments g "
+                         "JOIN startup_segment_items si ON si.segment = g.id "
+                         "WHERE g.stem = ? AND g.agent_id = ? AND g.loaded_from <= ? AND ? < g.loaded_until",
+                         (*key, ts, ts)).fetchone()[0]
+    return max(0, context - estimate_tokens(chars, model, "startup") - estimate_tokens(prompt, model, "startup"))
+
+
+def _live_facts(conn: sqlite3.Connection) -> dict[tuple[str, str], tuple]:
+    """(first Request's time, model, skipped, unaccounted) of the Streams filed under more than one
+    Data root, worked out from the Requests `conn` shows, which a root selection narrows."""
+    keys = [(r[0], r[1]) for r in conn.execute("SELECT stem, agent_id FROM startup_streams WHERE multi_root = 1")]
+    prompts = {(r[0], r[1]): r[2] for r in conn.execute(
+        "SELECT stem, agent_id, prompt_chars FROM startup_streams WHERE multi_root = 1")}
+    return {key: (ts, model, skipped, _unaccounted(conn, key, ts, model, context, prompts[key]))
+            for key, (ts, model, context, skipped) in _facts(conn, keys).items()}
 
 
 # --- what given items cost on each Request (the Unused startup item Drain, #207) -------------------
-
-_CHARGE_SQL = _REQUESTS_SQL.replace("SELECT r.message_id,", "SELECT r.message_id, r.project,")
-
 
 @dataclass(frozen=True)
 class RequestCharge:
@@ -416,69 +515,172 @@ class Charges:
     items: dict[tuple[str, str, str], ItemCharge]     # (project, kind, name) -> charge
 
 
-@contextlib.contextmanager
-def _gc_paused():
-    """No cycle collection inside: a large store builds millions of short-lived parts, and the
-    collector would rescan them all again and again. They hold no cycles."""
-    enabled = gc.isenabled()
-    gc.disable()
-    try:
-        yield
-    finally:
-        if enabled:
-            gc.enable()
+_RUNNING_SUM = ("(SELECT CASE g.zone WHEN 'front' THEN rr.sum_front ELSE rr.sum_rest END "
+                "FROM startup_request_rates rr WHERE rr.stem = g.stem AND rr.agent_id = g.agent_id "
+                "AND rr.ts_epoch < {x} ORDER BY rr.ts_epoch DESC, rr.message_id DESC LIMIT 1)")
+# a segment's cost per character over [:lo, :hi): its stored total when the Period holds it all, the
+# difference of two running sums when a Period edge cuts it, and the visible Requests' own rates
+# summed when a Data root selection can hide some Requests of its Stream
+_SEGMENT_RATE_SQL = f"""
+CASE WHEN g.multi_root THEN COALESCE((
+       SELECT SUM(CASE g.zone WHEN 'front' THEN rr.rate_front ELSE rr.rate_rest END)
+       FROM startup_request_rates rr JOIN requests r ON r.message_id = rr.message_id
+       WHERE rr.stem = g.stem AND rr.agent_id = g.agent_id
+         AND rr.ts_epoch >= MAX(g.loaded_from, :lo) AND rr.ts_epoch < MIN(g.loaded_until, :hi)), 0.0)
+     WHEN g.loaded_from >= :lo AND g.loaded_until <= :hi THEN g.whole_rate
+     ELSE COALESCE({_RUNNING_SUM.format(x="MIN(g.loaded_until, :hi)")}, 0.0)
+        - COALESCE({_RUNNING_SUM.format(x="MAX(g.loaded_from, :lo)")}, 0.0) END"""
+_FIRST_PROJECTS_SQL = """
+SELECT stem, agent_id, project FROM (
+  SELECT st.stem, st.agent_id, (
+    SELECT r.project FROM startup_request_rates rr JOIN requests r ON r.message_id = rr.message_id
+    WHERE rr.stem = st.stem AND rr.agent_id = st.agent_id AND rr.ts_epoch >= :lo AND rr.ts_epoch < :hi
+      AND r.ts_epoch >= :lo AND r.ts_epoch < :hi
+    ORDER BY rr.ts_epoch, rr.message_id LIMIT 1) AS project FROM startup_streams st) WHERE project IS NOT NULL"""
+_CARRIED_SQL = """
+CREATE TEMP TABLE _report_segments AS
+SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, g.whole_rate, g.multi_root, g.model,
+       MAX(g.loaded_from, :lo) AS start,
+       CASE g.multi_root WHEN 1 THEN (
+              SELECT MAX(rr.ts_epoch) FROM startup_request_rates rr JOIN requests r ON r.message_id = rr.message_id
+              WHERE rr.stem = g.stem AND rr.agent_id = g.agent_id
+                AND rr.ts_epoch >= MAX(g.loaded_from, :lo) AND rr.ts_epoch < MIN(g.loaded_until, :hi))
+            ELSE (  -- the Stream's last Request before the segment's end; it is hidden when its root is
+              SELECT CASE WHEN EXISTS (SELECT 1 FROM requests r WHERE r.message_id = t.message_id) THEN t.ts_epoch END
+              FROM startup_request_rates t WHERE t.stem = g.stem AND t.agent_id = g.agent_id
+                AND t.ts_epoch < MIN(g.loaded_until, :hi) ORDER BY t.ts_epoch DESC, t.message_id DESC LIMIT 1) END AS last
+FROM (SELECT g.*, st.multi_root, st.first_model AS model FROM startup_segments g
+      JOIN startup_streams st ON st.stem = g.stem AND st.agent_id = g.agent_id
+      WHERE g.loaded_until > :lo AND g.loaded_from < :hi) g"""
+_RATED_SQL = f"""
+CREATE TEMP TABLE _report_rated AS SELECT g.*, {_SEGMENT_RATE_SQL} AS rate FROM _report_segments g WHERE g.last >= g.start"""
+# one row per Stream, item and MCP part that a Request of the Period carried, with its tokens: a
+# server's part that was loaded again after a removal is one part of its largest size, paid for twice
+_PARTS_SQL = """
+CREATE TEMP TABLE _report_parts AS
+SELECT stem, agent_id, item, kind, sub, cost, last,
+       CASE WHEN chars / cpt - CAST(chars / cpt AS INTEGER) = 0.5 AND CAST(chars / cpt AS INTEGER) % 2 = 0
+            THEN CAST(chars / cpt AS INTEGER) ELSE CAST(ROUND(chars / cpt) AS INTEGER) END AS tokens FROM (  -- half to even, as `round`
+  SELECT g.stem, g.agent_id, si.item, ids.kind, si.sub,
+         CASE WHEN ids.kind = 'mcp' THEN MAX(si.chars) ELSE SUM(si.chars) END AS chars,
+         SUM(si.chars * g.rate) AS cost, MAX(g.last) AS last, COALESCE(l.cpt, c.cpt) AS cpt
+  FROM _report_rated g
+  CROSS JOIN startup_segment_items si ON si.segment = g.id
+  CROSS JOIN startup_item_ids ids ON ids.id = si.item
+  JOIN _report_cpt c ON c.model = g.model
+  LEFT JOIN _report_live l ON l.stem = g.stem AND l.agent = g.agent_id
+  GROUP BY g.stem, g.agent_id, si.item, si.sub)"""
+_ITEMS_SQL = """
+SELECT p.item, SUM(CASE WHEN p.agent_id = '' THEN p.cost END), SUM(CASE WHEN p.agent_id <> '' THEN p.cost END),
+       MAX(p.last), COUNT(DISTINCT COALESCE(sl.logical_session_id, p.stem))
+FROM _report_parts p LEFT JOIN session_links sl ON sl.stem = p.stem GROUP BY p.item"""
+# per item, how many Streams had each token count (an item's tokens in one Stream are its parts' sum)
+_TOKENS_SQL = """
+SELECT item, tokens, COUNT(*) FROM (SELECT item, SUM(tokens) AS tokens FROM _report_parts
+                                    GROUP BY stem, agent_id, item) GROUP BY item, tokens"""
+_MCP_PARTS_SQL = """
+SELECT item, sub, tokens, COUNT(*), SUM(cost) FROM _report_parts WHERE kind = 'mcp' GROUP BY item, sub, tokens"""
+_STARTS_SQL = "SELECT stem, agent_id, SUM(tokens) FROM _report_parts GROUP BY stem, agent_id"
+_UNACCOUNTED_SQL = """
+SELECT st.stem, st.agent_id, st.unaccounted FROM startup_streams st
+WHERE st.multi_root = 0 AND st.skipped = 0 AND st.first_ts >= :lo AND st.first_ts < :hi
+  AND EXISTS (SELECT 1 FROM startup_request_rates rr JOIN requests r ON r.message_id = rr.message_id
+              WHERE rr.stem = st.stem AND rr.agent_id = st.agent_id AND rr.ts_epoch = st.first_ts)"""
+
+
+_REPORT_TABLES = ("_report_segments", "_report_rated", "_report_cpt", "_report_live", "_report_parts")
+_TEMP_TABLES = ("_charge_streams", "_charge_wanted", "_charge_segments", "_charge_rated", "_charge_plus")
+# a segment's wanted characters: its items that `_charge_wanted` holds, keyed project number * :n + item
+_MINE_SQL = ("(SELECT SUM(si.chars) FROM startup_segment_items si CROSS JOIN _charge_wanted w "
+             "ON w.k = cs.pid * :n + si.item WHERE si.segment = g.id)")
+_SEGMENTS_SQL = f"""
+CREATE TEMP TABLE _charge_segments AS
+SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, g.whole_rate, st.multi_root, cs.pid, cs.sid,
+       {_MINE_SQL} AS mine
+FROM _charge_streams cs CROSS JOIN startup_segments g ON g.stem = cs.stem AND g.agent_id = cs.agent_id
+JOIN startup_streams st ON st.stem = g.stem AND st.agent_id = g.agent_id
+WHERE g.loaded_until > :lo AND g.loaded_from < :hi"""
+# one row per Request of the Period that a wanted segment covers: its wanted characters per zone
+_COVERAGE_SQL = """
+SELECT rr.message_id, rr.stem, rr.agent_id, rr.ts_epoch,
+       SUM(CASE g.zone WHEN 'front' THEN g.mine ELSE 0 END), SUM(CASE g.zone WHEN 'rest' THEN g.mine ELSE 0 END),
+       rr.rate_front, rr.rate_rest, rr.chars_per_token, rr.scale
+FROM startup_request_rates rr CROSS JOIN _charge_rated g ON g.stem = rr.stem
+  AND g.agent_id = rr.agent_id AND rr.ts_epoch >= g.loaded_from AND rr.ts_epoch < g.loaded_until
+JOIN requests r ON r.message_id = rr.message_id
+WHERE rr.ts_epoch >= :lo AND rr.ts_epoch < :hi
+GROUP BY rr.stem, rr.agent_id, rr.ts_epoch, rr.message_id"""
+# per (project number, item, session number): the items' cost and surcharge, keyed (pid * :n + item) * :s + sid
+_ITEM_COSTS_SQL = """
+SELECT (g.pid * :n + si.item) * :s + g.sid, SUM(si.chars * g.rate), SUM(si.chars * COALESCE(p.plus, 0.0))
+FROM _charge_rated g CROSS JOIN startup_segment_items si ON si.segment = g.id
+LEFT JOIN _charge_plus p ON p.segment = g.id
+GROUP BY 1"""
 
 
 def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surcharge=None) -> Charges:
     """The tokens and cost of the items `wanted(project, kind, name)` accepts, on each Request of
-    [lo, hi). Priced exactly as `report` does. `surcharge(message_id, tokens, cost)` gives the extra
-    dollars a Request would also save without them; it counts once per Request and is split across
-    the items it carried by token share. `wanted` must be pure: its answers are cached."""
-    with _gc_paused():
-        return _charge(conn, lo, hi, wanted, surcharge)
-
-
-def _charge(conn: sqlite3.Connection, lo: float, hi: float, wanted, surcharge) -> Charges:
-    links = usage_ledger.session_links(conn)
-    requests: dict[tuple[str, str], list] = {}
-    for r in conn.execute(_CHARGE_SQL, (lo, hi)):
-        requests.setdefault((r["stem"], r["agent"]), []).append(r)
-    items = _stream_items(conn, requests)
-    wanted = functools.cache(wanted)  # an item recurs in every Stream of its project
-    by_request: dict[str, RequestCharge] = {}
+    [lo, hi), read from the segment tables. Priced as `report` prices items. `surcharge(message_id,
+    tokens, cost)` gives the extra dollars a Request would also save without them; it counts once per
+    Request and is split across the items it carried by token share. `wanted` must be pure."""
+    kinds = json.dumps(list(usage_ledger.KINDS))
+    kind_of = {r[0]: (r[1], r[2]) for r in conn.execute(  # item id -> (kind, name)
+        "SELECT id, kind, name FROM startup_item_ids WHERE kind IN (SELECT value FROM json_each(?))", (kinds,))}
+    n = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM startup_item_ids").fetchone()[0]  # item ids are below n
+    # each Stream is charged to the Project of its first Request in the Period
+    first = conn.execute(_FIRST_PROJECTS_SQL, {"lo": lo, "hi": hi}).fetchall()
+    session_of = dict(conn.execute("SELECT stem, logical_session_id FROM session_links"))
+    pids = {p: i for i, p in enumerate(sorted({r[2] for r in first}))}
+    sids: dict[str, int] = {}  # session -> number
+    streams = [(stem, agent, pids[project], sids.setdefault(session_of.get(stem, stem), len(sids)))
+               for stem, agent, project in first]
+    session_names = list(sids)
+    want = {pid * n + item for project, pid in pids.items() for item, (kind, name) in kind_of.items()
+            if wanted(project, kind, name)}
     by_item: dict[tuple[str, str, str], ItemCharge] = {}
-    for key, reqs in requests.items():
-        parts, _ = _live_parts(items[key])
-        project = reqs[0]["project"]
-        mine = [p for p in parts if p["kind"] in usage_ledger.KINDS and wanted(project, p["kind"], p["name"])]
-        if not mine:
-            continue
-        spans = _Spans(parts, reqs)
-        own = {z: spans.live(mine, z) for z in ZONES}
-        extra = [0.0] * len(spans.marks)  # surcharge per character of the given items
-        for r, k, costs in zip(reqs, spans.k, spans.costs):
-            if k is None:
+    by_request: dict[str, RequestCharge] = {}
+    try:
+        conn.execute("CREATE TEMP TABLE _charge_streams AS SELECT CAST(json_extract(value, '$[0]') AS TEXT) AS stem, "
+                     "CAST(json_extract(value, '$[1]') AS TEXT) AS agent_id, CAST(json_extract(value, '$[2]') AS INTEGER) AS pid, "
+                     "CAST(json_extract(value, '$[3]') AS INTEGER) AS sid FROM json_each(?)", (json.dumps(streams),))
+        conn.execute("CREATE INDEX temp._charge_streams_stream ON _charge_streams (stem, agent_id)")
+        conn.execute("CREATE TEMP TABLE _charge_wanted AS SELECT CAST(value AS INTEGER) AS k FROM json_each(?)",
+                     (json.dumps(list(want)),))
+        conn.execute("CREATE UNIQUE INDEX temp._charge_wanted_key ON _charge_wanted (k)")
+        # the segments the Period reaches that hold wanted parts, with their cost per character
+        conn.execute(_SEGMENTS_SQL, {"lo": lo, "hi": hi, "n": n})
+        conn.execute(f"CREATE TEMP TABLE _charge_rated AS SELECT g.*, {_SEGMENT_RATE_SQL} AS rate "
+                     "FROM _charge_segments g WHERE g.mine > 0", {"lo": lo, "hi": hi})
+        conn.execute("CREATE INDEX temp._charge_rated_stream ON _charge_rated (stem, agent_id)")
+        plus_per_char: dict[int, float] = {}  # segment id -> surcharge per wanted character
+        for mid, stem, agent, ts, mf, mr, rf, rr, cpt, scale in conn.execute(_COVERAGE_SQL, {"lo": lo, "hi": hi}):
+            cost = rf * mf + rr * mr
+            tokens = (mf + mr) / cpt * scale
+            plus = surcharge(mid, tokens, cost) if surcharge else 0.0
+            by_request[mid] = RequestCharge(tokens, cost, plus)
+            if plus:
+                for (segment,) in conn.execute("SELECT id FROM _charge_rated WHERE stem = ? AND agent_id = ? "
+                                               "AND loaded_from <= ? AND ? < loaded_until", (stem, agent, ts, ts)):
+                    plus_per_char[segment] = plus_per_char.get(segment, 0.0) + plus / (mf + mr)
+        conn.execute("CREATE TEMP TABLE _charge_plus AS SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS segment, "
+                     "CAST(json_extract(value, '$[1]') AS REAL) AS plus FROM json_each(?)", (json.dumps(list(plus_per_char.items())),))
+        conn.execute("CREATE INDEX temp._charge_plus_segment ON _charge_plus (segment)")
+        charged: dict[tuple[int, int], list] = {}  # (project number, item) -> [cost, surcharge, sessions]
+        # a Session counts for an item when some Request of it carried a part of the item
+        for key, cost, plus in conn.execute(_ITEM_COSTS_SQL, {"n": n, "s": len(session_names)}):
+            rest, sid = divmod(key, len(session_names))
+            if rest not in want:
                 continue
-            mine_chars = (own["front"][k], own["rest"][k])
-            if not any(mine_chars):
-                continue
-            front, rest = spans.cum["front"][k], spans.cum["rest"][k]
-            cpt = chars_per_token(r["model"], "startup")
-            scale = min(1.0, r["context"] / ((front + rest) / cpt))
-            cost = sum(c * m / z for c, m, z in zip(costs, mine_chars, (front, rest)) if z)
-            tokens = sum(mine_chars) / cpt * scale
-            plus = surcharge(r["message_id"], tokens, cost) if surcharge else 0.0
-            by_request[r["message_id"]] = RequestCharge(tokens, cost, plus)
-            extra[k] += plus / sum(mine_chars)
-        xbefore = _prefix(extra)
-        for p in mine:
-            j0, j1 = spans.span(p)
-            cost = spans.cost(p, j0, j1)
-            plus = p["chars"] * (xbefore[j1] - xbefore[j0])
-            if not cost and not plus:
-                continue  # no Request of the Period carried this part
-            acc = by_item.setdefault((project, p["kind"], p["name"]), ItemCharge())
-            acc.cost += cost
-            acc.surcharge += plus
-            acc.sessions.add(links.get(key[0], key[0]))
+            entry = charged.setdefault(divmod(rest, n), [0.0, 0.0, set()])
+            entry[0] += cost
+            entry[1] += plus
+            if cost != 0 or plus != 0:
+                entry[2].add(session_names[sid])
+    finally:
+        for table in _TEMP_TABLES:
+            conn.execute(f"DROP TABLE IF EXISTS temp.{table}")
+    projects = list(pids)
+    for (pid, item), (cost, plus, sessions) in charged.items():
+        if sessions:  # else no Request of the Period carried this item
+            by_item[projects[pid], *kind_of[item]] = ItemCharge(cost, plus, sessions)
     return Charges(by_request, by_item)

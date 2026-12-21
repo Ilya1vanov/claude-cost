@@ -7,7 +7,7 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import DataRoot, req
+from helpers import DataRoot, ingested_main, req
 
 M = 1_000_000
 
@@ -28,7 +28,7 @@ def cenv(root, configure):
 
 def run(argv, env, **kw):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err, **kw)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err, **kw)
     return code, out.getvalue(), [l for l in err.getvalue().splitlines() if not l.startswith("warning:")]
 
 

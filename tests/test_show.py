@@ -6,7 +6,7 @@ import pytest
 
 from claude_cost import cli, nouns
 from conftest import NOW
-from helpers import (agent_listing_line, instructions_line, mcp_listing_line, prompt_snapshot_line,
+from helpers import (ingested_main, agent_listing_line, instructions_line, mcp_listing_line, prompt_snapshot_line,
                      req, skill_listing_line)
 
 T = "2026-10-29T10:0{}:00Z"
@@ -15,7 +15,7 @@ M = 1_000_000
 
 def run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env=env, now=NOW, out=out, err=err)
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
