@@ -114,11 +114,11 @@ def test_an_unmatched_root_exits_with_an_error_listing_the_configured_roots(env2
     assert "nope" in err and "home" in err and "work" in err
 
 
-def test_a_single_configured_root_prints_no_header_and_accepts_its_name(env2, two, configure):
+def test_a_single_configured_root_is_echoed_too_and_accepts_its_name(env2, two, configure):
     one, _ = two
     env = configure(one)
-    _, out, _ = run(["today"], env)
-    assert "Data roots:" not in out
+    _, out, err = run(["today"], env)
+    assert f"Data roots: {one.path.name}" in err.splitlines()
     assert out.startswith("Today (2026-10-30): $20.00 across 1 requests")
     _, out, err = run(["week", "--root", one.path.name], env)
-    assert "Data roots:" not in out + err
+    assert f"Data roots: {one.path.name}" in err.splitlines() and "Data roots" not in out
