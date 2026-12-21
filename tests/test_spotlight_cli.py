@@ -42,7 +42,7 @@ def errors(err):
 
 def ok(argv, env):
     code, out, err = run(argv, env)
-    assert (code, errors(err)) == (0, [])
+    assert code == 0 and not [l for l in errors(err) if l.startswith("claude-cost:")]  # sentences go to stderr (#242)
     return out
 
 
@@ -174,7 +174,7 @@ def test_remove_dismisses_a_key_match_and_restore_brings_it_back(cenv):
     ok(["restore", "PROJ-1", "aaaa1111"], cenv)
     data = show(cenv, "PROJ-1")
     assert [m["id"] for m in data["members"]] == ["aaaa1111"] and data["dismissed"] == []
-    fails(["restore", "PROJ-1", "aaaa1111"], cenv, "not dismissed")
+    ok(["restore", "PROJ-1", "aaaa1111"], cenv)  # nothing to undo
     fails(["restore", "Nope", "aaaa1111"], cenv, "Nope")
 
 
@@ -308,3 +308,63 @@ def test_list_json_keeps_its_shape_and_prints_the_filter_lines(cenv):
     assert {"id", "key", "name", "kind", "locked", "total", "requests", "sessions", "includes",
             "first_activity", "last_activity"} == set(rows[0])
     assert "Sort: total desc\n" in err
+
+
+# --- exit codes for names and safe repeats (#239) --------------------------------------------
+
+def _two_named(env, name="Twin"):
+    ok(["create", name, "--session", "aaaa1111"], env)
+    ok(["create", name, "--session", "bbbb2222"], env)
+    return sorted(r["id"] for r in json.loads(ok(["list", "--json"], env)) if r["name"] == name)
+
+
+@pytest.mark.parametrize("argv", [
+    ["show", "Twin"], ["rename", "Twin", "X"], ["delete", "Twin", "--yes"], ["add", "Twin", "cccc3333"],
+    ["remove", "Twin", "aaaa1111"], ["include", "Twin", "PROJ-1"], ["exclude", "Twin", "PROJ-1"],
+])
+def test_an_ambiguous_name_exits_2_and_lists_the_ids(cenv, argv):
+    ids = _two_named(cenv)
+    code, out, err = run(argv, cenv)
+    assert code == 2 and out == ""
+    assert all(i in err for i in ids)
+
+
+@pytest.mark.parametrize("argv", [
+    ["show", "Nope"], ["lock", "Nope"], ["unlock", "Nope"], ["delete", "Nope", "--yes"],
+    ["add", "Nope", "aaaa1111"], ["restore", "Nope", "aaaa1111"], ["dismiss-key", "Nope"],
+])
+def test_a_name_matching_nothing_exits_1(cenv, argv):
+    assert run(argv, cenv)[0] == 1
+
+
+def test_repeating_a_change_exits_0_with_the_same_stdout(cenv):
+    ok(["create", "S", "--session", "cccc3333"], cenv)
+    ok(["create", "T"], cenv)
+    for argv in (["add", "S", "aaaa1111"], ["include", "S", "T"], ["exclude", "S", "T"],
+                 ["lock", "PROJ-1"], ["unlock", "PROJ-1"], ["dismiss-key", "PROJ-2"],
+                 ["restore-key", "PROJ-2"], ["remove", "PROJ-1", "aaaa1111"],
+                 ["restore", "PROJ-1", "aaaa1111"]):
+        first = run(argv, cenv)
+        again = run(argv, cenv)
+        assert first[0] == again[0] == 0, argv
+        assert first[1] == again[1], argv
+
+
+def test_restore_errors_stay_for_unknown_sessions_and_non_auto_spotlights(cenv):
+    ok(["create", "S", "--session", "cccc3333"], cenv)
+    assert run(["restore", "PROJ-1", "zzzz9999"], cenv)[0] == 1
+    assert run(["restore", "S", "cccc3333"], cenv)[0] == 1
+    assert run(["restore-key", "NOPE-1"], cenv)[0] == 1
+
+
+def test_remove_rejects_an_unknown_session_and_changes_nothing(cenv):
+    ok(["create", "S", "--session", "aaaa1111", "--session", "bbbb2222"], cenv)
+    code, out, err = run(["remove", "S", "aaaa1111", "zzzz9999"], cenv)
+    assert code == 1 and out == ""
+    assert show(cenv, "S")["sessions"] == 2
+
+
+def test_a_delete_repeated_exits_1(cenv):
+    ok(["create", "S"], cenv)
+    assert run(["delete", "S", "--yes"], cenv)[0] == 0
+    assert run(["delete", "S", "--yes"], cenv)[0] == 1

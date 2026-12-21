@@ -1620,9 +1620,14 @@ class QueryService:
                 for key, defn, name, found in self._pending_by_key()
                 for s, hit in found if s == sid]
 
+    @staticmethod
+    def _key_of(ref: str) -> str:
+        """`ref` as an Auto-spotlight key: trimmed and upper-cased."""
+        return ref.strip().upper()
+
     def _carried_key(self, ref: str) -> str | None:
         """`ref` as a key some Session carries (upper-cased), for a key with no Auto-spotlight yet."""
-        key = ref.strip().upper()
+        key = self._key_of(ref)
         return key if key in self._carrier_index() else None
 
     def _find(self, ref: str, defs: list[spotlights.Definition] | None = None) -> spotlights.Definition | None:
@@ -1637,7 +1642,7 @@ class QueryService:
                 return d
         named = [d for d in defs if d.name == ref]
         if len(named) > 1:
-            raise spotlights.SpotlightError(
+            raise spotlights.AmbiguousSpotlightError(
                 f"{ref!r} is the name of several Spotlights; use an id: " + ", ".join(d.id for d in named))
         return named[0] if named else None
 
@@ -1651,6 +1656,20 @@ class QueryService:
         """The id of the Spotlight `ref` names (id, then key, then unique name); SpotlightError
         when there is none or a name is ambiguous (the message lists the candidate ids)."""
         return self._need(ref).id
+
+    def identify_spotlight(self, ref: str) -> spotlights.Definition | None:
+        """Who a reference means, for a command to name what it changed: the Spotlight, or the
+        Auto-spotlight of a Dismissed or carried key that is hidden or not created yet. None when
+        `ref` is neither. SpotlightError when a name is ambiguous."""
+        defn = self._find(ref)
+        if defn is not None:
+            return defn
+        key = self._key_of(ref.strip().removeprefix(spotlights.AUTO_PREFIX))
+        if key not in self.dismissed_keys() and key not in self._carrier_index():
+            return None
+        state = self._conn.execute("SELECT name, locked FROM auto_spotlights WHERE key = ?", (key,)).fetchone()
+        return spotlights.Definition(spotlights.auto_id(key), state["name"] if state else key, "auto", key,
+                                     locked=bool(state and state["locked"]))
 
     def _request_rows(self) -> list:
         return self._conn.execute(
@@ -2059,6 +2078,9 @@ class QueryService:
         unpicked); any other is just unpicked."""
         sid = self.graph.session_of(session_id)
         defn = self._find(ref)
+        if sid not in self._session_infos() and not (
+                defn is not None and (sid in defn.picked or session_id in defn.picked)):
+            raise spotlights.SpotlightError(f"no Session with id {session_id!r}")
         if defn is None and (key := self._carried_key(ref)) is not None:  # a suggestion for a key with no Auto-spotlight
             if key not in self.session_keys().get(sid, ()):
                 raise spotlights.SpotlightError(f"Session {session_id!r} does not carry {key}")
@@ -2095,9 +2117,12 @@ class QueryService:
             self._conn.execute("INSERT OR IGNORE INTO spotlight_dismissed_keys VALUES (?)", (key,))
 
     def restore_key(self, key: str) -> None:
-        """Show a Dismissed key's Auto-spotlight again, with everything it had."""
-        key = key.strip().upper()
+        """Show a Dismissed key's Auto-spotlight again, with everything it had. Does nothing for a
+        key that is carried by some Session but not dismissed."""
+        key = self._key_of(key)
         if key not in self.dismissed_keys():
+            if key in self._carrier_index():
+                return
             raise spotlights.SpotlightError(f"{key!r} is not a Dismissed key")
         with self._conn:
             self._conn.execute("DELETE FROM spotlight_dismissed_keys WHERE key = ?", (key,))
@@ -2108,8 +2133,10 @@ class QueryService:
         if defn.kind != "auto":
             raise spotlights.SpotlightError(f"{defn.name!r} is not an Auto-spotlight")
         sid = self.graph.session_of(session_id)
-        if sid not in defn.dismissed:
-            raise spotlights.SpotlightError(f"Session {session_id!r} is not dismissed from {defn.name!r}")
+        if sid not in defn.dismissed:  # a dismissal can always be undone, even once its Session left the store
+            if sid not in self._session_infos():
+                raise spotlights.SpotlightError(f"no Session with id {session_id!r}")
+            return  # nothing to undo
         with self._tx():
             self._conn.execute("DELETE FROM spotlight_dismissed WHERE key = ? AND session_id = ?",
                                (defn.key, sid))
