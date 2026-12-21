@@ -487,9 +487,28 @@ def _to_v14(conn: sqlite3.Connection) -> None:
     startup.refresh(conn)
 
 
+V15 = """
+-- Computed results (ADR-0019, #236); computed_results.py owns them. `stamp` is the data stamp a result
+-- was computed under; the one row of computed_results_stamp moves whenever the data they use changes.
+CREATE TABLE IF NOT EXISTS computed_results (
+  key TEXT PRIMARY KEY, stamp INTEGER NOT NULL, value BLOB NOT NULL, size INTEGER NOT NULL,
+  last_used INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS computed_results_used ON computed_results (last_used);
+CREATE TABLE IF NOT EXISTS computed_results_stamp (id INTEGER PRIMARY KEY CHECK (id = 1), stamp INTEGER NOT NULL);
+INSERT OR IGNORE INTO computed_results_stamp VALUES (1, 0);
+"""
+
+
+def _to_v15(conn: sqlite3.Connection) -> None:
+    """Computed results table. No rebuild marker: it starts empty and fills as queries run."""
+    for statement in _statements(V15):
+        conn.execute(statement)
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12, _to_v13, _to_v14]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12, _to_v13, _to_v14, _to_v15]
 LATEST_VERSION = len(MIGRATIONS)
 
 

@@ -29,6 +29,15 @@ def run(argv, env, err=None, **kw):
     return code, out.getvalue(), err.getvalue()
 
 
+def forget_results(env):
+    """Empty the computed results, so the next run computes (a hit shows no progress)."""
+    from claude_cost import config as config_mod, store
+    conn = store.connect(config_mod.load_config(env).store_path)
+    conn.execute("DELETE FROM computed_results")
+    conn.commit()
+    conn.close()
+
+
 def test_drains_show_a_bar_that_advances_once_per_detector(seeded):
     code, out, err = run(["drains"], seeded, Terminal())
     from claude_cost import findings
@@ -50,6 +59,7 @@ def test_drains_without_a_terminal_print_one_plain_line(seeded):
 def test_reports_show_a_spinner_on_a_terminal_and_a_line_otherwise(seeded, argv, line):
     _, out, err = run(argv, seeded)
     assert line in err and "Startup costs" not in out and "Ranking" not in out
+    forget_results(seeded)
     _, out, err = run(argv, seeded, Terminal())
     step = "Working out Startup costs" if argv == ["startup"] else "Ranking Extensions"
     assert f"{step} - 3s\r\x1b[K" in err and "\r" not in out  # shown, then erased before any note
@@ -60,6 +70,7 @@ def test_reports_show_a_spinner_on_a_terminal_and_a_line_otherwise(seeded, argv,
 def test_list_shows_the_same_spinner_as_the_bare_command(seeded, argv, line):
     _, out, err = run(argv, seeded)
     assert line in err and "Startup costs" not in out and "Ranking" not in out
+    forget_results(seeded)
     _, out, err = run(argv, seeded, Terminal())
     step = "Working out Startup costs" if argv[0] == "startup" else "Ranking Extensions"
     assert f"{step} - 3s\r\x1b[K" in err and "\r" not in out

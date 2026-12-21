@@ -269,6 +269,6 @@ def test_a_v6_store_keyed_by_promptid_is_rebuilt_and_counts_by_parent_link(root,
     raw.commit()
     raw.close()
     conn = store.connect(db)  # migrates to the latest
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 15
     ingest.ingest(conn, [root.path])
     assert QueryService(conn, "UTC").skill_invocations(WEEK) == {"impl": 1}

@@ -28,3 +28,4 @@ Every figure equals what the per-load computation gave.
 
 - Ingest does the pricing work for changed Streams, so an ingest with changes takes a little longer.
 - The store stays independent of the timezone: changing it rebuilds nothing.
+- The queries still over about 1 s after this are kept as computed results (#236), in the `computed_results` table. Each is valid only for the data it was computed from: a stamp read before computing is checked in the saving transaction, and every change to that data clears the table in its own transaction. A read never fails or waits for an ingest because of them, and results are stored as JSON.

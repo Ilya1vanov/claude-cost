@@ -15,7 +15,7 @@ from typing import Callable, Mapping
 
 from . import config as config_mod
 from . import ingest as ingest_mod
-from . import cache, pricing, startup, store
+from . import cache, computed_results, pricing, startup, store
 from .compact import MIN_SAMPLE, STEP
 from .config import Config
 from .findings import all_thresholds
@@ -213,6 +213,7 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
         startup.refresh(conn, streams)
         ingest_mod._regroup_sessions(conn)
         cache.classify_all(conn)  # also refreshes the lifetime baselines
+        computed_results.clear(conn)
         ingest_mod._store_compact(conn, table, compact_settings, True)
 
 

@@ -2,6 +2,8 @@
 (`tz`; None = the system's local time); price effective dates are UTC days (see price_day)."""
 from __future__ import annotations
 
+import os
+import time as _time
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 
 
@@ -45,3 +47,14 @@ def parse_since(text: str, today_: date) -> date:
         except OverflowError:
             raise ValueError("days back out of range") from None
     return date.fromisoformat(text)
+
+
+def zone_in_effect(tz: tzinfo | None) -> str:
+    """Names the zone reporting days are cut in, for a key that must change when it does: the
+    configured one, else the system's (`TZ`, or the zoneinfo file `/etc/localtime` points to) with
+    the offsets and names Python reads from it."""
+    key = getattr(tz, "key", None)
+    if tz is not None:
+        return f"zone:{key or tz}"
+    link = os.environ.get("TZ") or os.path.realpath("/etc/localtime").partition("zoneinfo/")[2]
+    return f"system:{link}:{_time.timezone}:{_time.altzone}:{_time.tzname}"
