@@ -146,6 +146,9 @@ def cmd_compact(config: Config, now: datetime, out, err, selected: Sequence[Data
     return 0
 
 
+_progress_clock: dict = {}  # set by main(clock=): the Progress clock, and no redraw thread
+
+
 def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
             roots: list[Path] | None = None) -> int:
     """Run ingest (of `roots`, default every Data root); on the first run print retention warnings to
@@ -164,7 +167,7 @@ def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
                       root_order=config.data_roots)
         if err is None:
             return run()
-        with Progress(err) as progress:
+        with Progress(err, **_progress_clock) as progress:
             return run(progress=progress)
     finally:
         conn.close()
@@ -930,10 +933,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
          run_editor: Callable[[list[str]], object] = subprocess.run,
          releases: releases_mod.Releases | None = None,
          installer: Installer | None = None, dashboard: Dashboard | None = None,
-         ask: Callable[[str], str] = input,
+         ask: Callable[[str], str] = input, clock: Callable[[], float] | None = None,
          is_terminal: Callable[[], bool] = lambda: sys.stdin.isatty()) -> int:
     """Entry point with injectable env/clock/server so tests never touch real state."""
     env = os.environ if env is None else env
+    _progress_clock.clear()
+    if clock is not None:
+        _progress_clock.update(clock=clock, redraw=False)
     out = out or sys.stdout
     err = err or sys.stderr
     parser = argparse.ArgumentParser(prog="claude-cost")
