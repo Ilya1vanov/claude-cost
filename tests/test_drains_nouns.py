@@ -37,6 +37,21 @@ def test_list_is_one_table_drains_then_opportunities_in_detector_order(env):
     assert "Period: all time" in err.splitlines() and "Data roots: claude" in err.splitlines()
 
 
+def test_list_default_is_detector_order_and_says_so_not_kind_asc(env):
+    _, _, err = run(["drains", "list"], env)
+    assert "Sort: detector order" in err.splitlines() and "Sort: kind asc" not in err
+    _, by_kind, err = run(["drains", "list", "--sort", "kind"], env)
+    assert "Sort: kind asc" in err.splitlines()
+    assert by_kind.splitlines()[0].split()[:2] == ["id", "kind"]
+
+
+def test_bare_drains_echoes_its_period_and_data_roots(env):
+    _, _, err = run(["drains"], env)
+    assert {"Period: all time", "Data roots: claude"} <= set(err.splitlines())
+    _, _, err = run(["drains", "--since", "2026-10-01"], env)
+    assert "Period: 2026-10-01 to 2026-10-30 (custom)" in err.splitlines()
+
+
 def test_list_sort_avoidable_ranks_by_the_lower_bound(env):
     _, out, _ = run(["drains", "list", "--sort", "avoidable", "--json"], env)
     lows = [r["avoidable_low"] for r in json.loads(out)]

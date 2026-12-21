@@ -298,3 +298,54 @@ def test_startup_unknown_by_exits_2(env, capsys):
 def test_startup_by_keeps_the_name_resolver_errors(env):
     code, _, err = run(["startup", "show", "nope", "--by", "model"], env)
     assert code == 1 and "no item named 'nope'" in err
+
+
+# --- startup show --by session ---
+
+def test_startup_by_session_lists_sessions_with_names_and_adds_up_to_the_items_cost(env):
+    code, out, _ = run(["startup", "show", "system prompt", "--by", "session", "--json"], env)
+    rows = json.loads(out)
+    assert code == 0 and [r["session"] for r in rows] == ["s1"]
+    assert set(rows[0]) == {"session", "name", "cost", "requests", "share"}
+    assert sum(r["cost"] for r in rows) == pytest.approx(startup_costs(env), abs=1e-3)
+    code, table, _ = run(["startup", "show", "system prompt", "--by", "session"], env)
+    head, row = table.splitlines()
+    assert head.split() == ["session", "name", "cost", "requests", "share"] and "~$" in row
+
+
+def test_startup_by_session_is_capped_like_extensions_and_prices_per_slice(env, monkeypatch):
+    from claude_cost import explore
+    monkeypatch.setattr(explore, "ROW_CAP", 0)
+    code, out, err = run(["startup", "show", "system prompt", "--by", "session"], env)
+    assert code == 0 and out.strip().count("\n") == 0 and "showing the top 0 of 1 sessions" in err
+
+
+def test_startup_help_lists_session_among_the_by_values(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["startup", "show", "--help"])
+    assert "session" in capsys.readouterr().out.rsplit("--by DIM", 1)[1]
+
+
+# --- --sort accepts a column's JSON key ---
+
+@pytest.mark.parametrize("argv,key", [(["extensions", "list", "--sort", "avg_per_invocation"], "avg_per_invocation"),
+                                      (["startup", "list", "--sort", "last_loaded"], "last_loaded"),
+                                      (["startup", "list", "--sort", "main_cost"], "main_cost")])
+def test_sort_takes_the_json_key_of_a_column(env, argv, key):
+    code, out, err = run(argv, env)
+    assert code == 0 and out
+    assert any(l.startswith("Sort: ") and key.split("_")[0] in l for l in err.splitlines())
+
+
+def test_sort_key_aliases_sort_like_the_header_name(env):
+    assert run(["extensions", "list", "--sort", "avg_per_invocation"], env)[1] == \
+        run(["extensions", "list", "--sort", "avg/invocation"], env)[1]
+
+
+def test_unknown_sort_key_and_help_list_the_shell_safe_keys(env, capsys):
+    _, _, err = run(["startup", "list", "--sort", "bogus"], env)
+    assert "last_loaded" in err and "last loaded" not in err
+    with pytest.raises(SystemExit):
+        cli.main(["extensions", "list", "--help"])
+    help_text = capsys.readouterr().out
+    assert "avg_per_invocation" in help_text and "avg/invocation" not in help_text

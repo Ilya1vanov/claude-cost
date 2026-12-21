@@ -27,7 +27,7 @@ def test_today_echoes_its_day_and_roots(tmp_path, configure):
     assert code == 0
     assert out.startswith("Today (2026-10-30): $20.00")
     assert [l for l in err.splitlines() if l.startswith(("Period:", "Data roots:"))] == [
-        "Period: 2026-10-30", f"Data roots: {name}"]
+        "Period: 2026-10-30 (today)", f"Data roots: {name}"]
 
 
 def test_week_echoes_current_period_against_baseline(tmp_path, configure):
@@ -35,7 +35,7 @@ def test_week_echoes_current_period_against_baseline(tmp_path, configure):
     code, out, err = run(["week"], env)
     assert code == 0 and "Period:" not in out and "Data roots" not in out
     lines = err.splitlines()
-    i = lines.index("Period: 2026-10-26 to 2026-10-30 vs Baseline 2026-10-19 to 2026-10-23")
+    i = lines.index("Period: 2026-10-26 to 2026-10-30 (week) vs Baseline 2026-10-19 to 2026-10-23")
     assert lines[i + 1] == f"Data roots: {name}"
 
 

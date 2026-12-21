@@ -652,20 +652,20 @@ def _split(conn, local_day, filters: dict, by: str, labels: dict[str, str], find
 
 
 def item_breakdown(conn, local_day, period, roots, item: tuple[str, str], by: str,
-                   progress: Callable[[str, float | None], None] = quiet, startup_item: bool = False,
+                   progress: Callable[[str, float | None], None] = quiet, noun: str = "extensions",
                    labels: dict[str, str] | None = None
                    ) -> tuple[ExploreRow, ...]:
     """One item's cost and requests per value of `by` (a key of `ITEM_BREAKDOWNS`) over the Period's
     local days, the rows the Explore page shows for the same filters. `item` is `(kind, name)`;
-    `roots` are the Data root paths to count, None for every root the connection holds. `startup_item`
-    says `item` is a Startup item, not an Extension: a skill, agent or MCP server is both."""
+    `roots` are the Data root paths to count, None for every root the connection holds. `noun` says
+    which `item` is: an `extensions` item or a `startup` one (a skill, agent or MCP server is both)."""
     progress("Splitting by " + by, None)
     kind, name = item
     dim = ITEM_BREAKDOWNS[by]
     days = {"date": (f"{period.start}..{period.end}",)}
     if roots is not None:
         days["data_root"] = tuple(str(r) for r in roots)
-    if startup_item:
+    if noun == "startup":
         return _startup_item_breakdown(conn, local_day, dim, days, f"{kind}:{name}", progress)
     if kind not in EXTENSION_KINDS:
         raise ValueError(f"cannot break down a {kind!r} item")

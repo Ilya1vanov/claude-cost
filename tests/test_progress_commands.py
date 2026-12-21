@@ -105,3 +105,5 @@ def test_startup_show_by_reports_progress_slice_by_slice(root, configure):
     code, out, err = run(["startup", "show", "system prompt", "--by", "model"], env, Terminal())
     shown = [p for p in err.split("\r\x1b[K") if "Splitting by" in p]
     assert code == 0 and "Splitting by" not in out and shown
+    code, out, err = run(["startup", "show", "system prompt", "--by", "session"], env, Terminal())
+    assert code == 0 and "Splitting by" not in out and [p for p in err.split("\r\x1b[K") if "Splitting by" in p]

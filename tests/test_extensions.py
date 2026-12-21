@@ -184,7 +184,7 @@ def test_list_unknown_sort_key_exits_2_and_lists_the_valid_keys(cenv):
     code, out, err = _list(["--sort", "bogus"], cenv)
     assert code == 2 and out == ""
     assert err == ("claude-cost: unknown sort key 'bogus'; choose from "
-                   "kind, name, cost, requests, share, invocations, avg/invocation\n")
+                   "kind, name, cost, requests, share, invocations, avg_per_invocation\n")
 
 
 def test_list_echoes_its_filters_on_stderr_even_with_one_root(cenv):
@@ -216,9 +216,10 @@ def test_flags_work_before_or_after_list(cenv):
     assert before == after and len(after.splitlines()) == 2
 
 
-def test_bare_extensions_prints_one_deprecation_note_and_list_none(cenv):
+def test_bare_extensions_prints_one_deprecation_note_and_the_filters(cenv):
     code, out, err = _run(["--period", "week"], cenv)
     assert code == 0 and out.splitlines()[1].split()[1] == "big"
     assert err.count("claude-cost:") == 1 and "`claude-cost extensions list`" in err
-    assert "Period:" not in err
+    assert {"Period: 2026-10-26 to 2026-10-30 (week)", "Kinds: all", "Data roots: claude"} <= set(err.splitlines())
+    assert "Sort:" not in err
     assert "deprecated" not in _list(["--period", "week"], cenv)[2]
