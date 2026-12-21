@@ -1,6 +1,6 @@
-"""The noun runner: one place for what every reporting noun's `list` shares (sorting, `--top`, the
-filter lines on stderr, the text table and `--json`). A noun supplies a `Report`; the runner does the rest
-(ADR-0017). `list` and `show` for `extensions` and `startup` so far; later nouns build on the same shapes."""
+"""The noun runner: one place for what every reporting noun's `list` and `show` share (sorting, `--top`,
+the filter lines on stderr, the text table, `--json` and `show --by`). A noun subclasses `Report`; the
+runner does the rest (ADR-0017). Used by `extensions`, `startup`, `drains`, `prices` and `spotlight`."""
 from __future__ import annotations
 
 import contextlib
@@ -9,7 +9,7 @@ import difflib
 import json
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Callable, Protocol, Sequence
+from typing import Any, Callable, Sequence
 
 from . import explore, localtime, pricing
 from .progress import quiet
@@ -78,22 +78,71 @@ class Scope:
         return lines
 
 
-class Report(Protocol):
+class Report:
+    """What a noun supplies to the runner. Set the fields and implement `rows` and `ident`; every other
+    hook has a default here, so a noun overrides only what differs."""
     noun: str
-    kinds: tuple[str, ...]          # () when the noun has none
     columns: tuple[Column, ...]
     default_sort: str
+    kinds: tuple[str, ...] = ()     # () when the noun has none
+    by: tuple[str, ...] = ()        # the Breakdowns `show --by` accepts
+    default_top: int | None = None  # rows `list` cuts to without `--top` or `--all`
+    all_time = False                # no Period options at all (Spotlight totals, prices)
+    all_time_default = False        # all time unless `--period` or `--since` says otherwise (drains)
+    has_model = False               # the Scope carries a model and no Period line (prices)
+    roots = True                    # False: the noun reads no Data root (prices)
+    all_rows = False                # `show` prints every row of the item, not one block
+    table_when_empty = True         # False: `list` prints no table when there are no rows
+    heading: str | None = None      # printed above the `list` table
 
-    def rows(self, svc, scope: Scope, progress) -> list: ...
+    def rows(self, svc, scope: Scope, progress) -> list:
+        raise NotImplementedError
+
+    def ident(self, r) -> tuple[str, str]:
+        """The `(kind, name)` a `show` name resolves to; nouns without kinds use `("", name)`."""
+        raise NotImplementedError
+
+    @staticmethod
+    def row_json(r) -> dict:
+        return dataclasses.asdict(r)
+
+    def to_json(self, svc, scope: Scope, all_rows: list, shown: Sequence) -> str:
+        return json.dumps([self.row_json(r) for r in shown], indent=2)
+
+    def item_json(self, svc, r) -> dict:
+        return dataclasses.asdict(r)
+
+    def detail(self, svc, scope: Scope, r) -> list[str]:
+        """Lines printed after `show`'s field block."""
+        return []
+
+    def split(self, svc, scope: Scope, r, by: str, progress):
+        """The rows of `show --by` for one item."""
+        return svc.item_breakdown(scope.period, self.ident(r), by, progress, self.noun)
+
+    def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
+        """Lines for stderr before the table."""
+        return []
+
+    def closing_notes(self, all_rows: list, shown: Sequence) -> list[str]:
+        """Lines for stderr after the table."""
+        return []
+
+    def footer(self, svc, scope: Scope) -> list[str]:
+        """Lines for stdout after the table."""
+        return []
+
+    def miss_note(self, svc, item: str) -> str | None:
+        """A better message than "no item named" for a name that did not resolve, or None."""
+        return None
 
 
 def _date(d: date | None) -> str | None:
     return d.isoformat() if d else None
 
 
-class SpotlightsReport:
+class SpotlightsReport(Report):
     noun = "spotlight"
-    kinds = ()
     all_time = True                 # Spotlight totals are lifetime: no Period
     default_sort = "total"
     columns = (
@@ -118,7 +167,7 @@ class SpotlightsReport:
                 "last_activity": _date(s.last_activity)}
 
 
-class ExtensionsReport:
+class ExtensionsReport(Report):
     noun = "extensions"
     kinds = EXTENSION_KINDS
     default_sort = "cost"
@@ -177,9 +226,8 @@ def finding_detail(f) -> list[str]:
     return lines
 
 
-class DrainsReport:
+class DrainsReport(Report):
     noun = "drains"
-    kinds = ()
     all_time_default = True         # no `--period`, `--since` or `--until`: every request
     by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
     default_sort = "kind"           # Drains before Opportunities; the stable sort keeps detector order
@@ -218,14 +266,13 @@ class DrainsReport:
         return finding_detail(r.finding)
 
     @staticmethod
-    def split(svc, r, by: str, progress):
+    def split(svc, scope: Scope, r, by: str, progress):
         return svc.finding_breakdown(r.finding, by, progress)
 
 
-class PricesReport:
+class PricesReport(Report):
     """The price table: one row per model and effective date. `show` takes a model id and prints all its rows."""
     noun = "prices"
-    kinds = ()
     all_time = True
     dated = False
     has_model = True
@@ -313,11 +360,12 @@ def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[
         "items": [startup_item_json(r, day) for r in rows]}, indent=2)
 
 
-class StartupReport:
+class StartupReport(Report):
     noun = "startup"
     kinds = STARTUP_KINDS
     default_sort = "cost"
     default_top = STARTUP_TOP
+    table_when_empty = False        # an empty Period prints the note on stderr, not a bare header
     by = tuple(b for b in explore.ITEM_BREAKDOWNS if b != "session")  # a Startup item is priced per slice, not per Session
     columns = (
         Column("kind", "kind", TEXT, lambda r: r.kind, 12),
@@ -353,7 +401,7 @@ class StartupReport:
         if r.kind != "mcp":
             return []
         parts = ([r.instructions] if r.instructions else []) + list(r.tools)
-        return ["", format_table(PARTS, parts)]
+        return ["", format_table(PART_COLUMNS, parts)]
 
     def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
         return startup_json(all_rows.ledger, shown, scope.period,
@@ -425,10 +473,10 @@ def parse_open_until(until: str | None, today: date) -> date | None:
     return end
 
 
-PARTS = type("Parts", (), {"columns": (
+PART_COLUMNS = (
     Column("part", "name", TEXT, lambda p: p.name),
     Column("tokens", "tokens", NUMBER, lambda p: fmt_tokens(p.tokens), 7),
-    Column("cost", "cost", NUMBER, lambda p: f"~${p.cost:.2f}", 8))})
+    Column("cost", "cost", NUMBER, lambda p: f"~${p.cost:.2f}", 8))
 
 
 def sort_keys(report: Report) -> list[str]:
@@ -443,32 +491,47 @@ def sort_rows(report: Report, rows: list, sort: str, order: str) -> list:
     return sorted(present, key=lambda r: getattr(r, col.key), reverse=order == "desc") + missing
 
 
-def format_table(report: Report, rows: Sequence) -> str:
-    cells = [[c.text(r) for c in report.columns] for r in rows]
-    widths = [max([c.width, len(c.name)] + [len(row[i]) for row in cells])
-              for i, c in enumerate(report.columns)]
-    fmt = lambda values: "  ".join(f"{v:{c.align}{w}}" for v, c, w in zip(values, report.columns, widths)).rstrip()
-    return "\n".join([fmt([c.name for c in report.columns])] + [fmt(row) for row in cells])
+def format_table(columns: Sequence[Column], rows: Sequence) -> str:
+    cells = [[c.text(r) for c in columns] for r in rows]
+    widths = [max([c.width, len(c.name)] + [len(row[i]) for row in cells]) for i, c in enumerate(columns)]
+    fmt = lambda values: "  ".join(f"{v:{c.align}{w}}" for v, c, w in zip(values, columns, widths)).rstrip()
+    return "\n".join([fmt([c.name for c in columns])] + [fmt(row) for row in cells])
 
 
 def open_ended(report: Report, preset: str | None, since: str | None) -> bool:
     """True when a noun that counts all time by default was given no preset and no `--since`: it counts
     everything, up to `--until` if given."""
-    return getattr(report, "all_time_default", False) and preset is None and since is None
+    return report.all_time_default and preset is None and since is None
 
 
-def _roots(report, selected: Sequence[DataRootInfo]) -> tuple[str, ...]:
-    return tuple(r.name for r in selected) if getattr(report, "roots", True) else ()
+def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], today: Callable[[Any], date],
+               preset: str | None, since: str | None, until: str | None, kinds: tuple[str, ...] | None,
+               sort: str | None, order: str | None, selected: Sequence[DataRootInfo], err,
+               model: str = "all", verb: str = "list") -> tuple[Any, Scope]:
+    """The start `list` and `show` share: check the Period options, open the service, resolve the Period and
+    print the filter lines on stderr. Raises PeriodError before anything is read when an option is wrong."""
+    if not report.all_time:
+        check_period_options(report.noun, preset, since, until, verb, until_alone=report.all_time_default)
+    svc = open_service(progress)
+    end = None
+    if open_ended(report, preset, since):
+        period, preset = None, CUSTOM_MODE if until is not None else "all time"
+        end = parse_open_until(until, today(svc))
+    elif report.all_time:
+        period, preset = None, preset or DEFAULT_PERIOD_MODE
+    else:
+        period, preset = resolve_period_options(preset, since, until, today(svc))
+    scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sort, order,
+                  tuple(r.name for r in selected) if report.roots else (), until=end,
+                  **({"model": model, "today": today(svc), "dated": False} if report.has_model else {}))
+    for line in scope.header_lines():
+        print(line, file=err)
+    return svc, scope
 
 
-def _prices_scope(report, model: str, svc, today) -> dict:
-    """The Scope fields only `prices` uses: its model, today and that it has no Period line."""
-    return {"model": model, "today": today(svc), "dated": False} if getattr(report, "has_model", False) else {}
-
-
-def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Callable[[Any], date], preset: str | None,
-             kinds: tuple[str, ...] | None, sort: str | None, order: str | None, top: int | None,
-             as_json: bool, selected: Sequence[DataRootInfo], out, err, show_all: bool = False,
+def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Callable[[Any], date],
+             preset: str | None, kinds: tuple[str, ...] | None, sort: str | None, order: str | None,
+             top: int | None, as_json: bool, selected: Sequence[DataRootInfo], out, err, show_all: bool = False,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None) -> int:
     """`<noun> list`. An unknown sort key exits 2 before anything is read."""
@@ -477,47 +540,31 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Calla
         print(f"claude-cost: unknown sort key {sort!r}; choose from {', '.join(sort_keys(report))}", file=err)
         return 2
     col = next(c for c in report.columns if c.name == sort)
-    all_time = getattr(report, "all_time", False)
     try:
-        if not all_time:
-            check_period_options(report.noun, preset, since, until,
-                                 until_alone=getattr(report, "all_time_default", False))
         with reporting() as progress:
-            svc = open_service(progress)
-            end = None
-            if open_ended(report, preset, since):
-                period, preset = None, "custom" if until is not None else "all time"
-                end = parse_open_until(until, today(svc))
-            else:
-                period, preset = ((None, preset) if all_time
-                                  else resolve_period_options(preset, since, until, today(svc)))
-            scope = Scope(period, preset, (kinds or report.kinds) if report.kinds else None, report.kinds, sort,
-                          order or col.natural, _roots(report, selected), until=end,
-                          **_prices_scope(report, "all", svc, today))
-            for line in scope.header_lines():
-                print(line, file=err)
+            svc, scope = open_scope(report, progress, open_service=open_service, today=today, preset=preset,
+                                    since=since, until=until, kinds=kinds, sort=sort, order=order or col.natural,
+                                    selected=selected, err=err)
             all_rows = report.rows(svc, scope, progress)
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
     rows = sort_rows(report, all_rows, scope.sort, scope.order)
-    limit = None if show_all else top or getattr(report, "default_top", None)
+    limit = None if show_all else top or report.default_top
     if limit:
         rows = rows[:limit]
-    for line in getattr(report, "notes", lambda *a: [])(scope, all_rows, rows):
+    for line in report.notes(scope, all_rows, rows):
         print(line, file=err)
     if as_json:
-        print(report.to_json(svc, scope, all_rows, rows) if hasattr(report, "to_json")
-              else json.dumps([getattr(report, "row_json", dataclasses.asdict)(r) for r in rows], indent=2),
-              file=out)
-    elif rows or not hasattr(report, "notes"):
-        if hasattr(report, "heading"):
+        print(report.to_json(svc, scope, all_rows, rows), file=out)
+    elif rows or report.table_when_empty:
+        if report.heading:
             print(report.heading, file=out)
-        print(format_table(report, rows), file=out)
-        for line in getattr(report, "footer", lambda *a: [])(svc, scope):
+        print(format_table(report.columns, rows), file=out)
+        for line in report.footer(svc, scope):
             print(line, file=out)
     if not as_json:
-        for line in getattr(report, "closing_notes", lambda *a: [])(all_rows, rows):
+        for line in report.closing_notes(all_rows, rows):
             print(line, file=err)
     return 0
 
@@ -550,53 +597,38 @@ def resolve(text: str, candidates: Sequence[tuple[str, str]], kinds: Sequence[st
     return Miss(1, f"no item named {text!r}" + (f"; similar: {', '.join(near)}" if near else ""))
 
 
-def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = None) -> Any:
+def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = None) -> tuple[Column, ...]:
     """The columns of `show --by`: the split value, then cost, requests and share of the item's cost.
     `names` (Sessions) adds the readable name after the id."""
-    return type("Breakdown", (), {"columns": (
-        Column(by, "value", TEXT, lambda r: r.value),
-        *((Column("name", "name", TEXT, lambda r: names.get(r.value, r.value)),) if names is not None else ()),
-        Column("cost", "cost", NUMBER, lambda r: f"{'~' if estimated else ''}${r.cost:.2f}", 10),
-        Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
-        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))})
+    return (Column(by, "value", TEXT, lambda r: r.value),
+            *((Column("name", "name", TEXT, lambda r: names.get(r.value, r.value)),) if names is not None else ()),
+            Column("cost", "cost", NUMBER, lambda r: f"{'~' if estimated else ''}${r.cost:.2f}", 10),
+            Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
+            Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))
 
 
-def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Callable[[Any], date], preset: str | None,
-             as_json: bool, selected: Sequence[DataRootInfo], out, err,
+def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], today: Callable[[Any], date],
+             preset: str | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None, by: str | None = None) -> int:
     """`<noun> show <item>`: one item as a `field: value` block, plus the noun's detail, or one JSON object.
     With `by`, one row per value of that dimension instead (cost, requests, share)."""
-    all_time = getattr(report, "all_time", False)
     try:
-        if not all_time:
-            check_period_options(report.noun, preset, since, until, "show",
-                                 until_alone=getattr(report, "all_time_default", False))
         with reporting() as progress:
-            svc = open_service(progress)
-            end = None
-            if open_ended(report, preset, since):
-                period, preset = None, "custom" if until is not None else "all time"
-                end = parse_open_until(until, today(svc))
-            else:
-                period, preset = ((None, preset or DEFAULT_PERIOD_MODE) if all_time
-                                  else resolve_period_options(preset, since, until, today(svc)))
-            scope = Scope(period, preset, report.kinds or None, report.kinds, None, None,
-                          _roots(report, selected), until=end, **_prices_scope(report, item, svc, today))
-            for line in scope.header_lines():
-                print(line, file=err)
+            svc, scope = open_scope(report, progress, open_service=open_service, today=today, preset=preset,
+                                    since=since, until=until, kinds=None, sort=None, order=None,
+                                    selected=selected, err=err, model=item, verb="show")
             rows = report.rows(svc, scope, progress)
             found = resolve(item, list(dict.fromkeys(report.ident(r) for r in rows)), report.kinds)
             if not isinstance(found, Miss) and by:
                 row = next(r for r in rows if report.ident(r) == found)
-                split = (report.split(svc, row, by, progress) if hasattr(report, "split")
-                         else svc.item_breakdown(period, found, by, progress, report.noun == "startup"))
+                split = report.split(svc, scope, row, by, progress)
                 names = svc.session_labels() if by == "session" else None
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
     if isinstance(found, Miss):
-        note = getattr(report, "miss_note", lambda *a: None)(svc, item) if found.exit_code == 1 else None
+        note = report.miss_note(svc, item) if found.exit_code == 1 else None
         print(f"claude-cost: {note or found.message}", file=err)
         return found.exit_code
     if by:
@@ -609,25 +641,25 @@ def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Ca
                                "cost": round(r.cost, 4), "requests": r.requests,
                                "share": round(r.share, 4)} for r in split], indent=2), file=out)
         elif split:
-            print(format_table(breakdown_columns(by, report.noun == "startup" or found[0] == "mcp", names), split), file=out)
+            print(format_table(breakdown_columns(by, report.noun == "startup" or found[0] == "mcp", names), split),
+                  file=out)
         else:
-            when = f"{period.start} to {period.end}" if period else "the period"
+            when = f"{scope.period.start} to {scope.period.end}" if scope.period else "the period"
             print(f"claude-cost: no spend for {shown} in {when}", file=err)
         return 0
-    if getattr(report, "all_rows", False):
+    if report.all_rows:
         item_rows = [r for r in rows if report.ident(r) == found]
         if as_json:
             print(json.dumps({report.noun: [report.row_json(r) for r in item_rows]}, indent=2), file=out)
         else:
-            print(format_table(report, item_rows), file=out)
+            print(format_table(report.columns, item_rows), file=out)
         return 0
     row = next(r for r in rows if report.ident(r) == found)
     if as_json:
-        print(json.dumps(report.item_json(svc, row) if hasattr(report, "item_json")
-                         else dataclasses.asdict(row), indent=2), file=out)
+        print(json.dumps(report.item_json(svc, row), indent=2), file=out)
         return 0
     for c in report.columns:
         print(f"{c.name}: {c.text(row)}", file=out)
-    for line in getattr(report, "detail", lambda *a: [])(svc, scope, row):
+    for line in report.detail(svc, scope, row):
         print(line, file=out)
     return 0
