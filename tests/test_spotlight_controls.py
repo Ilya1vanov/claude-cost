@@ -229,4 +229,4 @@ def test_key_match_remove_and_dismissed_list_with_restore(root, tmp_path):
     assert client.post("/spotlights/PROJ-12/restore", data={"session": "s1"}).status_code == 302
     page = client.get("/spotlights/PROJ-12").get_data(as_text=True)
     assert "Dismissed sessions" not in page and "ticket work" in page
-    assert client.post("/spotlights/PROJ-12/restore", data={"session": "s1"}).status_code == 400
+    assert client.post("/spotlights/PROJ-12/restore", data={"session": "s1"}).status_code == 302  # a repeat is not an error
