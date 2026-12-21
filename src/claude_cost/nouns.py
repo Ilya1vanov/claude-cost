@@ -1,10 +1,11 @@
 """The noun runner: one place for what every reporting noun's `list` shares (sorting, `--top`, the
 filter lines on stderr, the text table and `--json`). A noun supplies a `Report`; the runner does the rest
-(ADR-0017). Only `list`, for `extensions` and `startup` so far; later nouns and `show` build on the same shapes."""
+(ADR-0017). `list` and `show` for `extensions` and `startup` so far; later nouns build on the same shapes."""
 from __future__ import annotations
 
 import contextlib
 import dataclasses
+import difflib
 import json
 from dataclasses import dataclass
 from datetime import date
@@ -48,8 +49,8 @@ class Scope:
     preset: str
     kinds: tuple[str, ...] | None   # None: the noun has no kinds
     all_kinds: tuple[str, ...]
-    sort: str
-    order: str
+    sort: str | None                # None: `show`, which ranks nothing
+    order: str | None
     roots: tuple[str, ...]          # names of the Data roots counted
 
     def header_lines(self) -> list[str]:
@@ -57,7 +58,8 @@ class Scope:
                  else f"Period: {self.period.start} to {self.period.end} ({self.preset})"]
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
-        lines.append(f"Sort: {self.sort} {self.order}")
+        if self.sort:
+            lines.append(f"Sort: {self.sort} {self.order}")
         lines.append(roots_line(self.roots))
         return lines
 
@@ -122,6 +124,10 @@ class ExtensionsReport:
     def rows(self, svc, scope: Scope, progress) -> list:
         return svc.top_extensions(scope.period, scope.kinds, None, progress)
 
+    @staticmethod
+    def ident(r) -> tuple[str, str]:
+        return r.kind, r.name
+
 
 def fmt_tokens(n: int) -> str:
     return f"~{n / 1000:.1f}k" if n >= 1000 else f"~{n}"
@@ -142,10 +148,19 @@ class StartupRows(list):
     ledger: Any
 
 
+def startup_item_json(r: ItemRow, day: Callable[[float], str]) -> dict:
+    part = lambda p: {"name": p.name, "est_tokens": p.tokens, "est_cost": p.cost}
+    return {"kind": r.kind, "name": r.name, "est_tokens": r.tokens, "est_tokens_min": r.tokens_min,
+            "est_tokens_max": r.tokens_max, "est_cost": r.cost, "est_main_cost": r.main_cost,
+            "est_subagent_cost": r.subagent_cost, "loaded": r.loaded, "used": r.used,
+            "uses": r.uses, "last_loaded": day(r.last_loaded),
+            **({"instructions": part(r.instructions) if r.instructions else None,
+                "tools": [part(t) for t in r.tools]} if r.kind == "mcp" else {})}
+
+
 def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[[float], str],
                  **filters) -> str:
     """The `startup` JSON document; `filters` go next to `period`."""
-    part = lambda p: {"name": p.name, "est_tokens": p.tokens, "est_cost": p.cost}
     return json.dumps({
         "period": {"start": period.start.isoformat(), "end": period.end.isoformat()},
         **filters,
@@ -153,13 +168,7 @@ def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[
                    "est_subagent_cost": report.subagent_cost},
         "est_unaccounted_tokens": report.unaccounted_median,
         "items_total": len(report.rows),
-        "items": [{"kind": r.kind, "name": r.name, "est_tokens": r.tokens, "est_tokens_min": r.tokens_min,
-                   "est_tokens_max": r.tokens_max, "est_cost": r.cost, "est_main_cost": r.main_cost,
-                   "est_subagent_cost": r.subagent_cost, "loaded": r.loaded, "used": r.used,
-                   "uses": r.uses, "last_loaded": day(r.last_loaded),
-                   **({"instructions": part(r.instructions) if r.instructions else None,
-                       "tools": [part(t) for t in r.tools]} if r.kind == "mcp" else {})}
-                  for r in rows]}, indent=2)
+        "items": [startup_item_json(r, day) for r in rows]}, indent=2)
 
 
 class StartupReport:
@@ -187,6 +196,21 @@ class StartupReport:
                         day=svc.local_time(r.last_loaded).date().isoformat()) for r in ledger.rows)
         rows.ledger = ledger
         return rows
+
+    @staticmethod
+    def ident(r) -> tuple[str, str]:
+        return r.kind, r.name
+
+    @staticmethod
+    def item_json(svc, r) -> dict:
+        return startup_item_json(r, lambda epoch: svc.local_time(epoch).date().isoformat())
+
+    def detail(self, svc, scope: Scope, r) -> list[str]:
+        """An MCP server's parts: its instructions, then each tool."""
+        if r.kind != "mcp":
+            return []
+        parts = ([r.instructions] if r.instructions else []) + list(r.tools)
+        return ["", format_table(PARTS, parts)]
 
     def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
         return startup_json(all_rows.ledger, shown, scope.period,
@@ -247,6 +271,12 @@ def resolve_period_options(preset: str | None, since: str | None, until: str | N
         return resolve_periods(CUSTOM_MODE, today, custom=Period(start, end))[0], CUSTOM_MODE
     except ValueError as e:
         raise PeriodError(str(e)) from None
+
+
+PARTS = type("Parts", (), {"columns": (
+    Column("part", "name", TEXT, lambda p: p.name),
+    Column("tokens", "tokens", NUMBER, lambda p: fmt_tokens(p.tokens), 7),
+    Column("cost", "cost", NUMBER, lambda p: f"~${p.cost:.2f}", 8))})
 
 
 def sort_keys(report: Report) -> list[str]:
@@ -311,4 +341,61 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Calla
     if not as_json:
         for line in getattr(report, "closing_notes", lambda *a: [])(all_rows, rows):
             print(line, file=err)
+    return 0
+
+
+@dataclass(frozen=True)
+class Miss:
+    """A name that did not resolve to one item: what to exit with and what to tell the user."""
+    exit_code: int
+    message: str
+
+
+def resolve(text: str, candidates: Sequence[tuple[str, str]], kinds: Sequence[str]) -> tuple[str, str] | Miss:
+    """Find the one `(kind, name)` that `text` names. A `kind/` prefix counts only when it names a known kind
+    (so `plugin:skill` and absolute paths stay bare names); a bare name matches exactly, case-sensitively.
+    Several kinds sharing a name exit 2 with their `kind/name` forms; no match exits 1 with similar names.
+    Nouns without kinds pass `kinds=()` and candidates `("", id)`."""
+    kind, _, rest = text.partition("/")
+    qualified = kind in kinds and bool(rest)
+    wanted_kind, name = (kind, rest) if qualified else (None, text)
+    shown = lambda c: f"{c[0]}/{c[1]}" if c[0] else c[1]
+    pool = [c for c in candidates if wanted_kind in (None, c[0])]
+    hits = [c for c in pool if c[1] == name] or ([c for c in candidates if c[1] == text] if qualified else [])
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        return Miss(2, f"{text!r} names more than one item; use one of: " + ", ".join(sorted(map(shown, hits))))
+    similar = difflib.get_close_matches(name, [c[1] for c in pool], n=5, cutoff=0.5)
+    similar += [c[1] for c in pool if name.lower() in c[1].lower() and c[1] not in similar]
+    near = sorted({shown(c) for c in pool if c[1] in similar[:5]})
+    return Miss(1, f"no item named {text!r}" + (f"; similar: {', '.join(near)}" if near else ""))
+
+
+def run_show(report, item: str, *, open_service: Callable[[Any], Any], today: Callable[[Any], date], preset: str | None,
+             as_json: bool, selected: Sequence[DataRootInfo], out, err,
+             reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet)) -> int:
+    """`<noun> show <item>`: one item as a `field: value` block, plus the noun's detail, or one JSON object."""
+    preset = preset or DEFAULT_PERIOD_MODE  # None: `--period` not given (#219)
+    with reporting() as progress:
+        svc = open_service(progress)
+        period = None if getattr(report, "all_time", False) else resolve_periods(preset, today(svc))[0]
+        scope = Scope(period, preset, report.kinds or None, report.kinds, None, None,
+                      tuple(r.name for r in selected))
+        for line in scope.header_lines():
+            print(line, file=err)
+        rows = report.rows(svc, scope, progress)
+    found = resolve(item, [report.ident(r) for r in rows], report.kinds)
+    if isinstance(found, Miss):
+        print(f"claude-cost: {found.message}", file=err)
+        return found.exit_code
+    row = next(r for r in rows if report.ident(r) == found)
+    if as_json:
+        print(json.dumps(report.item_json(svc, row) if hasattr(report, "item_json")
+                         else dataclasses.asdict(row), indent=2), file=out)
+        return 0
+    for c in report.columns:
+        print(f"{c.name}: {c.text(row)}", file=out)
+    for line in getattr(report, "detail", lambda *a: [])(svc, scope, row):
+        print(line, file=out)
     return 0
