@@ -208,17 +208,13 @@ class _Spans:
         return k - 1 if k else None
 
 
-def _stream_items(conn: sqlite3.Connection, streams) -> dict[tuple[str, str], list]:
-    """The stored Startup item parts of the given Streams' Sessions, by (stem, agent id): each a
-    plain tuple (kind, name, part, zone, ts_epoch, chars), as a large store holds millions."""
-    items: dict[tuple[str, str], list] = {}
+def _stream_items(conn: sqlite3.Connection, key: tuple[str, str]) -> list:
+    """The stored Startup item parts of one Stream: each a plain tuple (kind, name, part, zone,
+    ts_epoch, chars), as a large store holds millions."""
     cur = conn.cursor()
     cur.row_factory = None  # a named row costs more to build and to read than the tuple
-    for stem, agent, *part in cur.execute("SELECT stem, agent_id, kind, name, part, zone, ts_epoch, chars "
-                                          "FROM startup_items WHERE stem IN (SELECT value FROM json_each(?))",
-                                          (json.dumps(sorted({stem for stem, _ in streams})),)):
-        items.setdefault((stem, agent), []).append(part)
-    return items
+    return cur.execute("SELECT kind, name, part, zone, ts_epoch, chars FROM startup_items "
+                       "WHERE stem = ? AND agent_id = ?", key).fetchall()
 
 
 def _median(counts: list[tuple[int, int]]) -> float:
@@ -410,7 +406,7 @@ def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, s
         conn.execute("DELETE FROM startup_segment_items WHERE segment IN "
                      "(SELECT id FROM startup_segments WHERE stem = ? AND agent_id = ?)", key)
         conn.execute("DELETE FROM startup_segments WHERE stem = ? AND agent_id = ?", key)
-    rows = _stream_items(conn, [key]).get(key)
+    rows = _stream_items(conn, key)
     reqs = sorted(conn.execute(_STREAM_REQUESTS_SQL, key), key=lambda r: (r["ts_epoch"], r["message_id"]))
     if not rows or not reqs:
         return None
