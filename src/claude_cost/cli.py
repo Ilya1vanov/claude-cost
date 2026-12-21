@@ -194,9 +194,12 @@ def _service(config: Config, now: datetime, err=None,
 
 
 def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: list[Path] | None = None,
-               clock=None) -> int:
+               clock=None, as_json: bool = False) -> int:
     total = _ingest(config, now, err, rebuild, roots, clock=clock)
-    print(f"Ingested: {total} requests in the store", file=out)
+    if as_json:
+        print(json.dumps({"requests": total}), file=out)
+    else:
+        print(f"Ingested: {total} requests in the store", file=out)
     return 0
 
 
@@ -887,7 +890,12 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
         detected = "  (source: default (detected))" if setting.source == "default (detected)" else ""
         print(f"{setting.value}{detected}", file=out)
     elif action == "set":
-        print(f"{args.key} = {config_mod.set_value(path, args.key, args.value)}", file=out)
+        stored = config_mod.set_value(path, args.key, args.value)
+        if args.json:  # `config set` shares the parent's --json (dest json)
+            setting = config_mod.get_setting(path, args.key, env)
+            print(json.dumps({"name": setting.name, "value": setting.typed_value, "source": setting.source}), file=out)
+        else:
+            print(f"{args.key} = {stored}", file=out)
     elif action == "edit":
         try:
             result = run_editor([*shlex.split(env.get("EDITOR") or "vi"), str(path)])  # split can raise ValueError
@@ -895,14 +903,22 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
             print(f"claude-cost: cannot run the editor: {e}", file=err)
             return 1
         return getattr(result, "returncode", 0) or 0
-    elif args.json:
+    else:
+        if action is None:
+            print("claude-cost: `claude-cost config` without a subcommand is deprecated; "
+                  "use `claude-cost config list`. It will be removed in the next major release.", file=err)
+        _config_list(args, path, env, out)
+    return 0
+
+
+def _config_list(args, path, env, out) -> None:
+    if args.json:
         print(json.dumps([{"name": v.name, "value": v.typed_value, "default": v.typed_default,
                            "source": v.source} for v in config_mod.describe_settings(path, env)], indent=2),
               file=out)
     else:
         for v in config_mod.describe_settings(path, env):
             print(f"{v.name} = {v.value}  (default: {v.default}, source: {v.source})", file=out)
-    return 0
 
 
 def _positive_int(text: str) -> int:
@@ -1121,7 +1137,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_prices_show.add_argument("item", metavar="model", help="a model id exactly as `prices list` prints it")
     p_prices_show.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
     p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store",
-                       "claude-cost ingest", "claude-cost ingest --rebuild")
+                       "claude-cost ingest", "claude-cost ingest --rebuild", "claude-cost ingest --json")
+    p_ingest.add_argument("--json", action="store_true", help=json_help)
     add_root(p_ingest, help="use only this Data root, by name or path (default: all)")
     p_ingest.add_argument("--rebuild", action="store_true",
                           help="re-read every transcript that still exists and recompute all requests")
@@ -1212,10 +1229,14 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_cmd(root_sub, "list", "every Data root: name, path, account and Desktop session store",
             "claude-cost root list", "claude-cost root list --json") \
         .add_argument("--json", action="store_true", help=json_help)
-    cfg = add_cmd(sub, "config", "show or change settings in config.toml",
-                  "claude-cost config", "claude-cost config --json")
+    cfg = add_cmd(sub, "config", "list or change settings in config.toml. "
+                  "Bare `config` is deprecated: use `config list`",
+                  "claude-cost config list", "claude-cost config list --json")
     cfg.add_argument("--json", action="store_true", help=json_help)
     cfg_sub = cfg.add_subparsers(dest="config_action", title="subcommands")
+    cfg_list = add_cmd(cfg_sub, "list", "print every setting with its default and source",
+                       "claude-cost config list", "claude-cost config list --json")
+    cfg_list.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
     add_cmd(cfg_sub, "path", "print the config file location", "claude-cost config path")
     add_cmd(cfg_sub, "edit", "open the config file in $EDITOR", "claude-cost config edit")
     cfg_get = add_cmd(cfg_sub, "get", "print one setting",
@@ -1223,9 +1244,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     cfg_get.add_argument("key", help="the setting's name (see `claude-cost config`)")
     cfg_get.add_argument("--json", action="store_true", default=argparse.SUPPRESS,  # keep `config --json get`
                          help=json_help)
-    cfg_set = add_cmd(cfg_sub, "set", "validate and write one setting", "claude-cost config set timezone UTC")
+    cfg_set = add_cmd(cfg_sub, "set", "validate and write one setting", "claude-cost config set timezone UTC", "claude-cost config set port 9321 --json")
     cfg_set.add_argument("key", help="the setting's name (see `claude-cost config`)")
     cfg_set.add_argument("value", help="the new value")
+    cfg_set.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                         help=json_help)
     args = parser.parse_args(argv)
     if args.command in ("extensions", "startup"):
         # `--kind` may come before and after the subcommand: both lists count, each kind once
@@ -1390,7 +1413,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         try:
             home = config_mod.home(env)
             roots = [match_root(config.roots, r, home).path for r in args.root]
-            return cmd_ingest(config, now_fn(), out, err, args.rebuild, roots, clock)
+            return cmd_ingest(config, now_fn(), out, err, args.rebuild, roots, clock, args.json)
         except SpotlightError as e:
             print(f"claude-cost: {e}", file=err)
             return 1

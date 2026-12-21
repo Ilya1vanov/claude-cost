@@ -57,7 +57,7 @@ claude-cost drains [--since DATE|Nd] [--json]  # deprecated: use `drains list` o
 claude-cost compact [--json]  # the learned Compact threshold per model
 claude-cost prices list [--sort KEY] [--order asc|desc] [--json]   # the price table in effect, web search fee, unpriced models
 claude-cost prices show MODEL [--json]   # every dated price row of one model id
-claude-cost config [--json]   # every setting; `config get KEY [--json]` one setting (typed JSON values)
+claude-cost config list [--json]   # every setting (bare `config` is deprecated); `config get KEY [--json]` one setting (typed JSON values); `config set KEY VALUE [--json]` prints the stored setting
 claude-cost today --root <name|path>  # use only this Data root (repeat the flag for several; never split on commas); also on week, drains, compact,
                                       # extensions, skills and spotlight list/show/suggestions/search; `today`, `week` and `compact` echo their filters on stderr
                                       # (`Period:`, then `Data roots:` even with one root); stdout is unchanged
@@ -78,7 +78,7 @@ claude-cost root list [--json]    # every Data root: name, path, account, Deskto
 claude-cost root add <path> [--name N] [--desktop-store DIR]   # check, save to config.toml, read it
 claude-cost root rename <root> <name>   # <root> is a name or a path
 claude-cost root remove <root> [--yes] [--dry-run]  # also deletes its requests from the store; Spotlights stay
-claude-cost ingest --root <root>        # use only this Data root (repeat the flag for several)
+claude-cost ingest --root <root>        # use only this Data root (repeat the flag for several); `--json` prints {"requests": N}
 
 # Spotlights from Bash (any Claude session can drive these; no LLM or Jira inside claude-cost)
 claude-cost spotlight list [--sort KEY] [--order asc|desc] [--json]   # aligned table; KEY is a column (id, name, key, kind, locked, total, sessions, includes; default total, high to low); stderr echoes `Period: all time`, `Sort:` and `Data roots:`; `--dismissed` lists Dismissed keys instead and exits 2 with `--sort`, `--order` or `--root`, which it would ignore
