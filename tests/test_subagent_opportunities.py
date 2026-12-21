@@ -1,5 +1,6 @@
 """Seam 1: Wide subagent and Fork subagent Opportunities through the query service."""
 import io
+import json
 from datetime import date
 
 import pytest
@@ -150,7 +151,7 @@ def test_the_config_override_wins_over_the_learned_context(root, service_for):
 def test_extra_context_is_never_below_zero(root, service_for):
     _wide(root)
     f = _wide_finding(service_for(root, thresholds={BARE: 80_000}))
-    assert f.avoidable == 0.0
+    assert f.avoidable is None
     assert _ranged(f) == {"w-a": (None, None), "w-b": (None, None), "w-c": (None, None)}  # nothing to price
     assert f.avoidable_high is None
 
@@ -178,6 +179,24 @@ def test_the_page_says_not_estimated_where_a_fork_has_no_figure(root, service_fo
     assert [r[-1] for r in rows["sessions"] if r[0] == "s1"] == ["$0.00–$0.24"]
     assert [r[-1] for r in rows["requests"] if r[0] == "f-a"] == ["not estimated"]
     assert [(r[0], r[-1]) for r in rows["subagents"]] == [("wide1", "$0.00–$0.24"), ("fork1", "not estimated")]
+
+
+def test_a_finding_whose_rows_all_lack_a_figure_has_no_total_either(root, configure, service_for):
+    root.write_transcript("p", "s1", [req("main", "2026-10-30T10:00:00Z", input=1_000)])
+    _sub(root, "fork1", [req("f-a", "2026-10-30T10:04:00Z", input=60_000)], fork=True)
+    client = create_app(lambda: service_for(root), lambda: NOW).test_client()
+    listed = page_rows(client.get("/findings").get_data(as_text=True))["opportunitys"]
+    assert [r[2] for r in listed if r[0] == "Wide subagent"] == ["not estimated"]
+    page = client.get("/findings/wide-subagent").get_data(as_text=True)
+    assert "$0.00" not in page.split('id="sessions"')[0].split("Formula")[0]
+    env = configure(root)
+    out = io.StringIO()
+    cli.main(["drains"], env=env, now=NOW, out=out)
+    assert "Wide subagent: attributed $0.24, avoidable n/a (1 requests, 1 sessions)" in out.getvalue()
+    out = io.StringIO()
+    cli.main(["drains", "--json"], env=env, now=NOW, out=out)
+    [item] = [f for f in json.loads(out.getvalue()) if f["id"] == "wide-subagent"]
+    assert (item["avoidable_low"], item["avoidable_high"]) == (None, None)
 
 
 def test_a_subagent_whose_first_request_precedes_the_period_has_no_write(root, service_for):

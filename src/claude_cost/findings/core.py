@@ -306,8 +306,8 @@ def build_finding(d: FindingDef, det: Detection, rows: Mapping[str, RequestRow])
                             for c in cs))
 
     def low(cs) -> float | None:
-        """Lower bound of `cs`, never below 0: None when none of them has a figure."""
-        if not has_avoidable or all(c.avoidable is None for c in cs):
+        """Lower bound of `cs`, never below 0: None when none of them has a figure; $0 for no `cs`."""
+        if not has_avoidable or (cs and all(c.avoidable is None for c in cs)):
             return None
         return max(0.0, sum(c.avoidable or 0.0 for c in cs))
     sessions = tuple(sorted(
@@ -331,5 +331,5 @@ def build_finding(d: FindingDef, det: Detection, rows: Mapping[str, RequestRow])
     return Finding(
         d.id, d.kind, d.title, d.description, det.formula or d.formula, det.detail,
         sum(r.cost for r, _ in covered),
-        max(0.0, sum(c.avoidable or 0.0 for _, c in covered)) if has_avoidable else None,
+        low([c for _, c in covered]),
         sessions, requests, subagents, det.table, high([c for _, c in covered]), d.estimated)

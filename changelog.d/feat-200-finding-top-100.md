@@ -8,3 +8,4 @@
 ### Fixed
 
 - The Wide subagent page no longer fails with a server error when one of the subagents is a fork. On every finding's page, a request or session whose avoidable spend cannot be estimated now says "not estimated" instead of $0.00.
+- A finding's total avoidable spend is no longer shown as $0.00 when none of the requests it covers can be estimated, such as a Wide subagent finding that covers only forks. The Findings pages say "not estimated"; the dashboard and `claude-cost drains` say "n/a", and `drains --json` has `null` for `avoidable_low` and `avoidable_high`. A finding that covers nothing still shows $0.00.
