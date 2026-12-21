@@ -447,12 +447,27 @@ def _spotlight_object(defn, dry_run: bool = False) -> dict:
             **({"dry_run": True} if dry_run else {})}
 
 
-def _spotlight_changed(svc, before, ref: str, args, out, err, sentence: str, deleted: bool = False) -> None:
+def _spotlight_changed(svc, before, ref: str, args, out, err, sentence: str, deleted: bool = False, **fields) -> None:
     """Print the changed Spotlight's id (or its JSON object) on stdout and `sentence` on stderr.
-    `sentence` may hold `{name}` and `{id}` for the Spotlight's name after the change and its id."""
+    `sentence` may hold `{name}` and `{id}` (the Spotlight's name after the change and its id) and `fields`."""
     defn = before if deleted else svc.identify_spotlight(before.id if before else ref) or before
     print(json.dumps(_spotlight_object(defn)) if args.json else defn.id, file=out)
-    print(sentence.replace("{name}", defn.name).replace("{id}", defn.id), file=err)
+    print(sentence.format(name=defn.name, id=defn.id, **fields), file=err)
+
+
+# Each changing subcommand that edits an existing Spotlight: the QueryService operation and what it says on stderr.
+_SPOTLIGHT_EDITS = {
+    "dismiss-key": ("dismiss_key", "Dismissed key {key}: Spotlight {name} ({id})"),
+    "restore-key": ("restore_key", "Restored key {key}: Spotlight {name} ({id})"),
+    "rename": ("rename_spotlight", "Renamed Spotlight {id} to {name}"),
+    "lock": ("lock_spotlight", "Locked Spotlight {name} ({id})"),
+    "unlock": ("unlock_spotlight", "Unlocked Spotlight {name} ({id})"),
+    "add": ("add_sessions", "Picked {n} session(s) in Spotlight {name} ({id})"),
+    "remove": ("remove_session", "Removed {n} session(s) from Spotlight {name} ({id})"),
+    "restore": ("restore_session", "Restored {n} session(s) in Spotlight {name} ({id})"),
+    "include": ("include_spotlight", "Spotlight {name} now includes {n} Spotlight(s)"),
+    "exclude": ("exclude_spotlight", "Spotlight {name} no longer includes {n} Spotlight(s)"),
+}
 
 
 def cmd_spotlight(args, config: Config, now: datetime, out, err,
@@ -476,11 +491,6 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
         else:
             for k, i, n in rows:
                 print(f"{i}  {n}  key {k}" if n != k else f"{i}  {n}", file=out)
-    elif action in ("dismiss-key", "restore-key"):
-        before = svc.identify_spotlight(args.key)
-        (svc.dismiss_key if action == "dismiss-key" else svc.restore_key)(args.key)
-        verb = "Dismissed" if action == "dismiss-key" else "Restored"
-        _spotlight_changed(svc, before, args.key, args, out, err, f"{verb} key {args.key}: Spotlight {{name}} ({{id}})")
     elif action == "show":
         try:
             detail = svc.spotlight(args.name)
@@ -514,31 +524,24 @@ def cmd_spotlight(args, config: Config, now: datetime, out, err,
                 return 0
         svc.delete_spotlight(args.name)
         _spotlight_changed(svc, before, sp_id, args, out, err, "Deleted Spotlight {name} (id {id})", deleted=True)
-    else:  # rename, lock, unlock, add, remove, restore, include, exclude
-        before = svc.identify_spotlight(args.name)
+    else:  # every action in _SPOTLIGHT_EDITS
+        method, sentence = _SPOTLIGHT_EDITS[action]
+        op = getattr(svc, method)
+        ref = args.key if action.endswith("-key") else args.name
+        before = svc.identify_spotlight(ref)
+        items = (args.other if action in ("include", "exclude")
+                 else args.session if action in ("add", "remove", "restore") else [])
         if action == "rename":
-            svc.rename_spotlight(args.name, args.new_name)
-            sentence = "Renamed Spotlight {id} to {name}"
-        elif action in ("lock", "unlock"):
-            (svc.lock_spotlight if action == "lock" else svc.unlock_spotlight)(args.name)
-            sentence = ("Locked" if action == "lock" else "Unlocked") + " Spotlight {name} ({id})"
+            op(ref, args.new_name)
         elif action == "add":
-            svc.add_sessions(args.name, args.session, create=False)
-            sentence = f"Picked {len(args.session)} session(s) in Spotlight {{name}} ({{id}})"
-        else:
-            items = args.other if action in ("include", "exclude") else args.session
-            op = {"remove": svc.remove_session, "restore": svc.restore_session,
-                  "include": svc.include_spotlight, "exclude": svc.exclude_spotlight}[action]
+            op(ref, items, create=False)
+        elif items:  # remove, restore, include, exclude: all or nothing
             with svc.atomic():
                 for item in items:
-                    op(args.name, item)
-            sentence = {"remove": "Removed {n} session(s) from", "restore": "Restored {n} session(s) in",
-                        "include": "Spotlight {name} now includes {n} Spotlight(s)",
-                        "exclude": "Spotlight {name} no longer includes {n} Spotlight(s)"}[action]
-            sentence = sentence.replace("{n}", str(len(items)))
-            if action in ("remove", "restore"):
-                sentence += " Spotlight {name} ({id})"
-        _spotlight_changed(svc, before, args.name, args, out, err, sentence)
+                    op(ref, item)
+        else:
+            op(ref)
+        _spotlight_changed(svc, before, ref, args, out, err, sentence, key=ref, n=len(items))
     return 0
 
 
@@ -805,9 +808,10 @@ def cmd_update(config: Config, env: Mapping[str, str], out, err, *, yes: bool, d
     return 0
 
 
-def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, dry_run: bool = False, installer: Installer,
+def cmd_uninstall(config: Config, out, err, *, purge: bool, keep_data: bool, installer: Installer,
                   dashboard: Dashboard, probe_server: Callable[[str], str | None],
-                  ask: Callable[[str], str], is_terminal: Callable[[], bool]) -> int:
+                  ask: Callable[[str], str], is_terminal: Callable[[], bool],
+                  dry_run: bool = False) -> int:
     from .web import HEALTH
 
     if not installer.is_tool_install():
@@ -1073,6 +1077,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     json_help = "print JSON on stdout instead of text"
     changed_json_help = json_help + ": one object with id, name, key, kind, locked (default: the id)"
     root_json_help = json_help + ": the object `root list --json` prints (default: the name)"
+
+    def add_changed_json(p, help=changed_json_help):
+        """`--json` of a command that changes something."""
+        p.add_argument("--json", action="store_true", help=help)
     for name, text, examples in (
             ("today", "print today's spend (stderr echoes `Period:` and `Data roots:`)",
              ("claude-cost today", "claude-cost today --json")),
@@ -1257,10 +1265,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_sort(sp, nouns.SpotlightsReport, "default total")
     add_root(sp)
     for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
-                             ("restore-key", "show a Dismissed key's Auto-spotlight again, with everything it had (does nothing if not dismissed)")):
+                             ("restore-key", "show a Dismissed key's Auto-spotlight again (does nothing if not dismissed)")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1")
         sp.add_argument("key", help="the key of an Auto-spotlight")
-        sp.add_argument("--json", action="store_true", help=changed_json_help)
+        add_changed_json(sp)
     sp = add_cmd(spot_sub, "show", "one Spotlight: included Spotlights and sessions",
                  "claude-cost spotlight show Checkout", "claude-cost spotlight show Checkout --json")
     sp.add_argument("name", metavar="spotlight", help="id, key or unique name")
@@ -1270,13 +1278,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                  "claude-cost spotlight rename Checkout Payments")
     sp.add_argument("name", metavar="spotlight", help="id, key or unique name")
     sp.add_argument("new_name", help="the new name")
-    sp.add_argument("--json", action="store_true", help=changed_json_help)
+    add_changed_json(sp)
     for action, helptext in (("lock", "lock an Auto-spotlight: its Key matches become Picked sessions and "
                                       "sessions carrying its key are only suggested"),
                              ("unlock", "unlock an Auto-spotlight: Key matches join automatically again")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1")
         sp.add_argument("name", metavar="spotlight", help="id or key of an Auto-spotlight")
-        sp.add_argument("--json", action="store_true", help=changed_json_help)
+        add_changed_json(sp)
     sp = add_cmd(spot_sub, "suggestions", "every pending Suggested session, grouped by key",
                  "claude-cost spotlight suggestions", "claude-cost spotlight suggestions --json")
     add_root(sp)
@@ -1295,46 +1303,47 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp.add_argument("name", metavar="new_name", help="the new Spotlight's name (duplicates are allowed)")
     sp.add_argument("--session", action="append", default=[], help="Picked session id (repeatable)")
     sp.add_argument("--include", action="append", default=[], help="Spotlight to include (repeatable)")
-    sp.add_argument("--json", action="store_true", help=changed_json_help)
+    add_changed_json(sp)
     sp = add_cmd(spot_sub, "delete", "delete a Spotlight",
                  "claude-cost spotlight delete Checkout --dry-run", "claude-cost spotlight delete Checkout --yes",
                  more="\n\nTo unpick sessions from a Spotlight, use `spotlight remove`.")
     sp.add_argument("name", metavar="spotlight", help="id, key or unique name")
     sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     sp.add_argument("--dry-run", action="store_true", help="print what would be deleted and change nothing")
-    sp.add_argument("--json", action="store_true", help=changed_json_help)
+    add_changed_json(sp)
     pipe_more = {
         "add": "\n\nTo pick the sessions that `spotlight search --json` finds:\n"
                "  claude-cost spotlight search PROJ-1 --json | jq -r '.[].id' \\\n"
                "    | xargs claude-cost spotlight add Checkout",
         "remove": "\n\nTo delete a whole Spotlight, use `spotlight delete`.",
+        "restore": "",
     }
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
-                             ("restore", "restore Dismissed sessions of an Auto-spotlight (does nothing if not dismissed)")):
+                             ("restore", "restore an Auto-spotlight's Dismissed sessions (does nothing if none)")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout 1a2b3c4d 5e6f7a8b",
-                     more=pipe_more.get(action, ""))
+                     more=pipe_more[action])
         sp.add_argument("name", metavar="spotlight", help="id, key or unique name of the Spotlight")
         sp.add_argument("session", nargs="+", help="session id (one or more)")
-        sp.add_argument("--json", action="store_true", help=changed_json_help)
+        add_changed_json(sp)
     for action, helptext in (("include", "include Spotlights"), ("exclude", "stop including Spotlights")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout Payments")
         sp.add_argument("name", metavar="spotlight", help="id, key or unique name of the including Spotlight")
         sp.add_argument("other", nargs="+", metavar="spotlight", help="id, key or unique name of a Spotlight (one or more)")
-        sp.add_argument("--json", action="store_true", help=changed_json_help)
+        add_changed_json(sp)
     root, root_sub = add_group(sub, "root", "list, add, rename and remove Data roots", "root_action",
-                          "claude-cost root list", "claude-cost root add ~/.claude-work --name work")
+                               "claude-cost root list", "claude-cost root add ~/.claude-work --name work")
     sp = add_cmd(root_sub, "add", "add a Data root and read it (an existing one is read again)",
                  "claude-cost root add ~/.claude-work --name work")
     sp.add_argument("path", help="the Data root's folder (a Claude config folder)")
     sp.add_argument("--name", help="a unique name (default: the account email, then the folder name)")
     sp.add_argument("--desktop-store", help="Desktop session store folder of this root")
-    sp.add_argument("--json", action="store_true", help=root_json_help)
+    add_changed_json(sp, root_json_help)
     sp = add_cmd(root_sub, "rename", "change a Data root's name; its data stays",
                  "claude-cost root rename work office")
     sp.add_argument("root", help="name or path")
     sp.add_argument("new_name", help="the new name")
-    sp.add_argument("--json", action="store_true", help=root_json_help)
+    add_changed_json(sp, root_json_help)
     sp = add_cmd(root_sub, "remove", "remove a Data root and delete its requests from the store",
                  "claude-cost root remove work --dry-run", "claude-cost root remove work --yes")
     sp.add_argument("root", help="name or path")
