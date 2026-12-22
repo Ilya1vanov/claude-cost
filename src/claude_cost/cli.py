@@ -1074,6 +1074,21 @@ def _positive_int(text: str) -> int:
     return n
 
 
+_DASHED = "\0"  # marks a value that starts with `-`; no real argument can hold a NUL
+
+
+def _mark_project_keys(argv: list[str]) -> list[str]:
+    """An encoded folder name (`-Users-me-app`) starts with a dash, so argparse would read it as an
+    option. Mark such arguments of `project show`; `_unmarked` takes the mark off."""
+    if argv[:2] != ["project", "show"]:
+        return argv
+    return argv[:2] + [_DASHED + a if len(a) > 2 and a[0] == "-" and a[1] != "-" else a for a in argv[2:]]
+
+
+def _unmarked(value: str) -> str:
+    return value.removeprefix(_DASHED)
+
+
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
          now: datetime | None = None, out=None, err=None, run_server: Callable | None = None,
          open_browser: Callable[[str], object] = webbrowser.open,
@@ -1106,11 +1121,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return subs.add_parser(name, help=text, description=text + more, formatter_class=argparse.RawDescriptionHelpFormatter,
                                epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
 
-    def add_show_args(p, item_help, helps=None, since_default=None):
+    def add_show_args(p, item_help, helps=None, since_default=None, metavar=None, item_type=str):
         """`show`'s options, unset by default so `<noun> --period month show x` keeps what the parent read.
         `helps`: (--period, --since, --until) help when the noun's differs; `since_default=argparse.SUPPRESS`
         when the parent also takes `--since` (`drains`), or the parent's value is overwritten."""
-        p.add_argument("item", help=item_help)
+        p.add_argument("item", metavar=metavar, type=item_type, help=item_help)
         period_text, since_text, until_text = helps or (period_help, since_help, until_help)
         p.add_argument("--period", choices=PERIOD_MODES, default=argparse.SUPPRESS, help=period_text)
         p.add_argument("--since", metavar="DATE|Nd", default=since_default, help=since_text)
@@ -1280,6 +1295,51 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains_show.add_argument("--by", choices=nouns.DrainsReport.by, metavar="DIM",
                                help="split the finding's attributed spend: one row per value of a dimension, with "
                                     "cost, requests and share: " + ", ".join(nouns.DrainsReport.by))
+    for noun, report, text, list_examples, show_examples, item_help, item_type in (
+            ("session", nouns.SessionsReport,
+             "Sessions with their cost, Requests and share of the Period's spend. A Session's figures include "
+             "its Subagents, not its Side sessions or Forks, which are Sessions of their own",
+             ("claude-cost session list", "claude-cost session list --since 30d --sort last_activity --top 5 --json",
+              "claude-cost session list --sort project --sort cost:asc"),
+             ("claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
+              "claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05 --by model --json"),
+             "the full id of a Session or of any of its transcripts, as `session list` prints it (no prefixes, "
+             "no titles)", str),
+            ("project", nouns.ProjectsReport,
+             "Projects with their cost, Requests, Sessions and share of the Period's spend; a worktree is a "
+             "Project of its own",
+             ("claude-cost project list", "claude-cost project list --period month --sort sessions --json",
+              "claude-cost project list --sort sessions --sort cost:asc"),
+             ("claude-cost project show .", "claude-cost project show ~/code/app --by session",
+              "claude-cost project show app --since 30d --json"),
+             "a Project: the name `project list` prints, its folder's path (absolute, ~ or ./), or the folder "
+             "name Claude Code encodes it as", _unmarked)):
+        group, group_sub = add_group(sub, noun, f"list and show {report.plural} with their cost", f"{noun}_action",
+                                     f"claude-cost {noun} list", show_examples[0])
+        p_list = add_cmd(group_sub, "list", text + ". Costliest first, 30 rows; times are to the minute "
+                         "(--json: ISO 8601). Started and last activity are the first and latest Request "
+                         "ever, the other figures count the Period", *list_examples)
+        p_list.add_argument("--period", choices=PERIOD_MODES, help=period_help)
+        p_list.add_argument("--since", metavar="DATE|Nd", help=since_help)
+        p_list.add_argument("--until", metavar="DATE", help=until_help)
+        rows_cut = p_list.add_mutually_exclusive_group()
+        add_top(rows_cut, f"only the first N rows, after sorting (default {report.default_top})")
+        rows_cut.add_argument("--all", action="store_true", help="every row, however many")
+        p_list.add_argument("--json", action="store_true", help=json_help)
+        add_root(p_list)
+        add_sort(p_list, report, "default cost", "; sorting happens before --top")
+        p_show = add_cmd(group_sub, "show", f"one {noun.title()}: the fields of its `{noun} list` row. A known one "
+                         "with nothing in the Period exits 0, prints no text (--json: zero figures) and says on "
+                         "stderr when it was last active", *show_examples)
+        add_show_args(p_show, item_help, metavar=noun, item_type=item_type)
+        p_show.set_defaults(period=None, json=False, root=[])
+        p_show.add_argument("--by", choices=report.by, metavar="DIM",
+                            help="one row per value of a dimension, with cost, requests and share: "
+                                 + ", ".join(report.by))
+        if noun == "session":
+            p_session = group
+        else:
+            p_project = group
     prices_text = "the price table in effect ($ per million tokens), the web search fee and unpriced models"
     p_prices = add_cmd(sub, "prices", prices_text + ". Bare `prices` is deprecated: use `prices list`",
                        "claude-cost prices list", "claude-cost prices show claude-opus-5-5")
@@ -1437,14 +1497,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     cfg_set.add_argument("value", help="the new value")
     cfg_set.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                          help=json_help)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_mark_project_keys(list(sys.argv[1:] if argv is None else argv)))
     if args.command in ("extensions", "startup"):
         # `--kind` may come before and after the subcommand: both lists count, each kind once
         given = [k for group in (args.kind or []) + (getattr(args, "list_kind", None) or []) for k in group]
         args.kind = tuple(dict.fromkeys(given)) or (EXTENSION_KINDS if args.command == "extensions" else None)
     for missing, group in ((args.command is None, parser),
                            (args.command == "spotlight" and args.spotlight_action is None, spot),
-                           (args.command == "root" and args.root_action is None, root)):
+                           (args.command == "root" and args.root_action is None, root),
+                           (args.command == "session" and args.session_action is None, p_session),
+                           (args.command == "project" and args.project_action is None, p_project)):
         if missing:
             group.print_help(err)
             return 2
@@ -1543,6 +1605,17 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
               "use `claude-cost startup list`. It will be removed in the next major release.", file=err)
         return cmd_startup(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.all, args.json,
                            args.kind, selected, clock)
+    if args.command in ("session", "project"):
+        selected = select_roots(config.roots, args.root, config_mod.home(env))
+        report = nouns.SessionsReport() if args.command == "session" else nouns.ProjectsReport(config_mod.home(env))
+        common = dict(open_service=lambda progress: _service(config, selected),
+                      today=lambda svc: svc.today(now_fn()), preset=args.period, since=args.since, until=args.until,
+                      as_json=args.json, selected=selected, out=out, err=err,
+                      reporting=lambda: _reporting(err, clock))
+        if getattr(args, f"{args.command}_action") == "show":
+            return nouns.run_show(report, args.item, by=args.by, **common)
+        return nouns.run_list(report, kinds=None, sort=args.sort, order=args.order, top=args.top,
+                              show_all=args.all, **common)
     if args.command == "extensions":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.extensions_action == "show":

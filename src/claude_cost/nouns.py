@@ -1,20 +1,24 @@
 """The noun runner: one place for what every reporting noun's `list` and `show` share (sorting, `--top`,
 the filter lines on stderr, the text table, `--json` and `show --by`). A noun subclasses `Report`; the
-runner does the rest (ADR-0017). Used by `extensions`, `startup`, `drains`, `prices` and `spotlight`."""
+runner does the rest (ADR-0017). Used by `session`, `project`, `extensions`, `startup`, `drains`,
+`prices` and `spotlight`. Also the lookups of a Session and a Project by what the user typed."""
 from __future__ import annotations
 
 import contextlib
 import dataclasses
 import difflib
 import json
+import os
 import re
 import shlex
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
+from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import explore, localtime, pricing
 from .progress import quiet
+from .projects import short_names
 from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, Period, resolve_periods
 from .findings.core import DRAIN, OPPORTUNITY, format_avoidable
 from .roots import DataRootInfo
@@ -146,6 +150,15 @@ class Report:
     def detail(self, svc, scope: Scope, r) -> list[str]:
         """Lines printed after `show`'s field block."""
         return []
+
+    def find(self, svc, item: str, rows: list):
+        """The row `show <item>` names, or a Miss."""
+        found = resolve(item, list(dict.fromkeys(self.ident(r) for r in rows)), self.kinds)
+        return found if isinstance(found, Miss) else next(r for r in rows if self.ident(r) == found)
+
+    def empty_note(self, svc, scope: Scope, r) -> str | None:
+        """For an item that is known but has nothing to show: why, for stderr."""
+        return None
 
     def split(self, svc, scope: Scope, r, by: str, progress):
         """The rows of `show --by` for one item."""
@@ -455,6 +468,167 @@ class StartupReport(Report):
         return [f"claude-cost: unaccounted tokens {fmt_tokens(all_rows.ledger.unaccounted_median)} per start"]
 
 
+@dataclass
+class SessionLine:
+    id: str
+    name: str
+    project: str                # where its first Request was filed
+    started: datetime           # the first and last Request ever, not only in the Period
+    last_activity: datetime
+    cost: float
+    requests: int
+    share: float                # of the Period's total spend
+    parent: str | None
+    link: str | None            # "side" | "fork"
+
+
+@dataclass
+class ProjectLine:
+    name: str
+    path: str | None            # None when no working directory was recorded
+    key: str                    # the folder name Claude Code encodes it as
+    sessions: int               # Sessions with a Request in the Period
+    last_activity: datetime
+    cost: float
+    requests: int
+    share: float
+
+
+class Listed(list):
+    """The rows of a `list`: items with Requests in the Period. `known` also has those without."""
+    known: dict
+
+
+def _when(t: datetime) -> str:
+    return f"{t:%Y-%m-%d %H:%M}"
+
+
+class ActivityReport(Report):
+    """What `session` and `project` share: rows built from `QueryService.activity`, found by lookup."""
+    plural: str
+    default_sort = "cost"
+    default_top = 30
+
+    def lines(self, svc, groups: dict, total: float) -> dict:
+        """Item id -> row, from item id -> its `Activity` rows."""
+        raise NotImplementedError
+
+    def group_of(self, activity) -> str:
+        raise NotImplementedError
+
+    def rows(self, svc, scope: Scope, progress) -> Listed:
+        activity = svc.activity(scope.period)
+        groups: dict[str, list] = {}
+        for a in activity:
+            groups.setdefault(self.group_of(a), []).append(a)
+        known = self.lines(svc, groups, sum(a.cost for a in activity))
+        rows = Listed(sorted((r for r in known.values() if r.requests),
+                             key=lambda r: (-r.cost, self.ident(r))))
+        rows.known = known
+        return rows
+
+    @staticmethod
+    def row_json(r) -> dict:
+        return {k: v.isoformat(timespec="seconds") if isinstance(v, datetime) else v
+                for k, v in dataclasses.asdict(r).items()}
+
+    def item_json(self, svc, r) -> dict:
+        return self.row_json(r)
+
+    def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
+        if not all_rows:
+            return [f"claude-cost: no {self.plural} with Requests in {scope.period.start} to {scope.period.end}"]
+        if len(shown) < len(all_rows):
+            return [f"claude-cost: showing {len(shown)} of {len(all_rows)} {self.plural}; "
+                    "use --top N for more or --all for every one"]
+        return []
+
+    def empty_note(self, svc, scope: Scope, r) -> str | None:
+        if r.requests:
+            return None
+        return (f"no Requests in {scope.period.start} to {scope.period.end}; "
+                f"last active {_when(r.last_activity)}")
+
+
+class SessionsReport(ActivityReport):
+    noun = "session"
+    plural = "Sessions"
+    by = tuple(k for k in explore.ITEM_BREAKDOWNS if k != "session")
+    columns = (
+        Column("id", "id", TEXT, lambda r: r.id),
+        Column("name", "name", TEXT, lambda r: r.name),
+        Column("project", "project", TEXT, lambda r: r.project),
+        Column("started", "started", NUMBER, lambda r: _when(r.started), left=True),
+        Column("last activity", "last_activity", NUMBER, lambda r: _when(r.last_activity), left=True),
+        Column("cost", "cost", NUMBER, lambda r: f"${r.cost:.2f}", 10),
+        Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
+        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6),
+    )
+
+    def group_of(self, activity) -> str:
+        return activity.session_id
+
+    def lines(self, svc, groups: dict, total: float) -> dict:
+        labels, names = svc.session_labels(), svc.project_names()
+        out = {}
+        for sid, acts in groups.items():
+            cost = sum(a.cost for a in acts)
+            out[sid] = SessionLine(
+                sid, labels.get(sid, sid), names.get(acts[0].project, acts[0].project),
+                svc.local_time(acts[0].first), svc.local_time(max(a.last for a in acts)), cost,
+                sum(a.requests for a in acts), cost / total if total else 0.0,
+                *(svc.graph.link(sid) or (None, None)))
+        return out
+
+    @staticmethod
+    def ident(r) -> tuple[str, str]:
+        return "", r.id
+
+    def find(self, svc, item: str, rows: Listed):
+        sid = find_session(svc, item)
+        return sid if isinstance(sid, Miss) else rows.known[sid]
+
+
+class ProjectsReport(ActivityReport):
+    noun = "project"
+    plural = "Projects"
+    by = tuple(k for k in explore.ITEM_BREAKDOWNS if k != "project")
+    columns = (
+        Column("name", "name", TEXT, lambda r: r.name),
+        Column("path", "path", TEXT, lambda r: r.path or "—"),
+        Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions)),
+        Column("last activity", "last_activity", NUMBER, lambda r: _when(r.last_activity), left=True),
+        Column("cost", "cost", NUMBER, lambda r: f"${r.cost:.2f}", 10),
+        Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
+        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6),
+    )
+
+    def __init__(self, home: Path):
+        self.home = home
+
+    def group_of(self, activity) -> str:
+        return activity.project
+
+    def lines(self, svc, groups: dict, total: float) -> dict:
+        names, paths = svc.project_names(), svc.project_paths()
+        out = {}
+        for key, acts in groups.items():
+            cost = sum(a.cost for a in acts)
+            out[key] = ProjectLine(
+                names.get(key, key), paths.get(key) or None, key, sum(1 for a in acts if a.requests),
+                svc.local_time(max(a.last for a in acts)), cost, sum(a.requests for a in acts),
+                cost / total if total else 0.0)
+        return out
+
+    @staticmethod
+    def ident(r) -> tuple[str, str]:
+        return "", r.key
+
+    def find(self, svc, item: str, rows: Listed):
+        key = find_project(svc, item, self.home)
+        return key if isinstance(key, Miss) else rows.known[key]
+
+
 class PeriodError(ValueError):
     """A bad `--period`/`--since`/`--until` combination or value; the command exits 2."""
 
@@ -593,8 +767,13 @@ def sort_rows(rows: list, col: Column, order: str) -> list:
     return sorted(present, key=value, reverse=order == "desc") + missing
 
 
+def one_line(text: str) -> str:
+    """A text cell: any run of whitespace, line breaks included, as one space."""
+    return " ".join(text.split())
+
+
 def format_table(columns: Sequence[Column], rows: Sequence) -> str:
-    cells = [[c.text(r) for c in columns] for r in rows]
+    cells = [[one_line(c.text(r)) for c in columns] for r in rows]
     widths = [max([c.width, len(c.name)] + [len(row[i]) for row in cells]) for i, c in enumerate(columns)]
     fmt = lambda values: "  ".join(f"{v:{c.align}{w}}" for v, c, w in zip(values, columns, widths)).rstrip()
     return "\n".join([fmt([c.name for c in columns])] + [fmt(row) for row in cells])
@@ -706,6 +885,47 @@ def resolve(text: str, candidates: Sequence[tuple[str, str]], kinds: Sequence[st
     return Miss(1, f"no item named {text!r}" + (f"; similar: {', '.join(near)}" if near else ""))
 
 
+def find_session(svc, text: str) -> str | Miss:
+    """The Session that `text` names: its id, or the id of any of its transcripts. A Session is
+    known when it has a Request in the Data roots `svc` counts, whatever the filters."""
+    sid = svc.graph.session_of(text)
+    if any(a.session_id == sid for a in svc.activity()):
+        return sid
+    return Miss(1, f"no Session with id {text!r} as of the last ingest "
+                   f"{svc.local_time(svc.last_ingest_epoch()):%Y-%m-%d %H:%M}; "
+                   "if it is a new session, run: claude-cost ingest")
+
+
+def _path_forms(path: str) -> set[str]:
+    return {os.path.abspath(path), os.path.realpath(path)}
+
+
+def find_project(svc, text: str, home: Path, cwd: str | None = None) -> str | Miss:
+    """The key of the Project that `text` names: its printed name, then its folder's path
+    (absolute, `~`, or relative starting `.`, from `cwd`), then the encoded folder name. Known
+    as in `find_session`."""
+    known = list(dict.fromkeys(a.project for a in svc.activity()))
+    names, paths = svc.project_names(), svc.project_paths()
+    hits = [k for k in known if names.get(k, k) == text]
+    if not hits and (text in ("~", ".", "..") or text.startswith(("/", "~/", "./", "../"))):
+        path = str(home / text[2:]) if text == "~" or text.startswith("~/") else os.path.join(cwd or os.getcwd(), text)
+        wanted = _path_forms(path)
+        hits = [k for k in known if paths.get(k) and wanted & _path_forms(paths[k])]
+    if not hits:
+        hits = [text] if text in known else []
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:  # a shorter name than the printed one can fit several Projects
+        hits = [k for k in known if paths.get(k) and text in short_names(paths[k])]
+        if len(hits) < 2:
+            similar = difflib.get_close_matches(text, [names.get(k, k) for k in known], n=5, cutoff=0.5)
+            return Miss(1, f"no Project {text!r}" + (f"; similar: {', '.join(similar)}" if similar else "")
+                        + "; list them with: claude-cost project list --since 365d --all")
+    shared = [paths.get(k) for k in hits]
+    choices = sorted(shlex.quote(paths[k] if paths.get(k) and shared.count(paths[k]) == 1 else k) for k in hits)
+    return Miss(2, "\n  ".join([f"{text!r} names more than one Project; use one of:", *choices]))
+
+
 def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = None) -> tuple[Column, ...]:
     """The columns of `show --by`: the split value, then cost, requests and share of the item's cost.
     `names` (Sessions) adds the readable name after the id."""
@@ -728,18 +948,21 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], t
                                     since=since, until=until, kinds=None, sorts=(),
                                     selected=selected, err=err, model=item, verb="show")
             rows = report.rows(svc, scope, progress)
-            found = resolve(item, list(dict.fromkeys(report.ident(r) for r in rows)), report.kinds)
-            if not isinstance(found, Miss) and by:
-                row = next(r for r in rows if report.ident(r) == found)
-                split = report.split(svc, scope, row, by, progress)
-                names = svc.session_labels() if by == "session" else None
+            row = report.find(svc, item, rows)
+            if not isinstance(row, Miss):
+                found, empty = report.ident(row), report.empty_note(svc, scope, row)
+                if by:
+                    split = () if empty else report.split(svc, scope, row, by, progress)
+                    names = svc.session_labels() if by == "session" else None
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
-    if isinstance(found, Miss):
-        note = report.miss_note(svc, item) if found.exit_code == 1 else None
-        print(f"claude-cost: {note or found.message}", file=err)
-        return found.exit_code
+    if isinstance(row, Miss):
+        note = report.miss_note(svc, item) if row.exit_code == 1 else None
+        print(f"claude-cost: {note or row.message}", file=err)
+        return row.exit_code
+    if empty:
+        print(f"claude-cost: {empty}", file=err)
     if by:
         shown = f"{found[0]}/{found[1]}" if found[0] else found[1]
         if by == "session" and len(split) > explore.ROW_CAP:
@@ -752,7 +975,7 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], t
         elif split:
             print(format_table(breakdown_columns(by, report.noun == "startup" or found[0] == "mcp", names), split),
                   file=out)
-        else:
+        elif not empty:
             when = f"{scope.period.start} to {scope.period.end}" if scope.period else "the period"
             print(f"claude-cost: no spend for {shown} in {when}", file=err)
         return 0
@@ -763,12 +986,13 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], t
         else:
             print(format_table(report.columns, item_rows), file=out)
         return 0
-    row = next(r for r in rows if report.ident(r) == found)
     if as_json:
         print(json.dumps(report.item_json(svc, row), indent=2), file=out)
         return 0
+    if empty:
+        return 0
     for c in report.columns:
-        print(f"{c.name}: {c.text(row)}", file=out)
+        print(f"{c.name}: {one_line(c.text(row))}", file=out)
     for line in report.detail(svc, scope, row):
         print(line, file=out)
     return 0

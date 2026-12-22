@@ -23,7 +23,7 @@ from . import timeline_rows as timeline_rows_mod
 from .findings import cold_resume as cold_resume_mod
 from .localtime import Period, local_day, today, zone_in_effect
 from .progress import quiet
-from .projects import project_display_names
+from .projects import project_display_names, project_paths
 from .sql import (COMPONENTS, CONTEXT_SQL, COST_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL,
                   SESSION_JOIN)
 
@@ -48,6 +48,18 @@ class SessionSummary:
     # Side session / Fork link to the parent Session (None = top-level)
     parent_session_id: str | None = None
     link_kind: str | None = None  # "side" | "fork"
+
+
+@dataclass(frozen=True)
+class Activity:
+    """What one Session did in one Project: `cost` and `requests` in the Period asked for, `first`
+    and `last` Request times (epoch seconds) over the whole store."""
+    session_id: str
+    project: str  # the Project key
+    cost: float
+    requests: int
+    first: float
+    last: float
 
 
 @dataclass(frozen=True)
@@ -1085,6 +1097,22 @@ class QueryService:
     def _bounds(self, p: Period) -> tuple[float, float]:
         """Epoch range [start, end) of the Period, in the service's time zone."""
         return p.bounds(self._tz)
+
+    def project_paths(self) -> dict[str, str]:
+        """Project key -> its recorded working directory, "" when there is none."""
+        return project_paths(self._conn)
+
+    def activity(self, p: Period | None = None) -> list[Activity]:
+        """One row per Session and Project with a Request in the selected Data roots, whenever it
+        was; `p` limits what `cost` and `requests` count. Oldest first Request first."""
+        lo, hi = self._bounds(p) if p else (float("-inf"), float("inf"))
+        inside = "r.ts_epoch >= ? AND r.ts_epoch < ?"
+        rows = self._conn.execute(
+            f"SELECT {SESSION_ID_SQL} AS sid, r.project AS project, "
+            f"SUM(CASE WHEN {inside} THEN {COST_SQL} ELSE 0 END) AS cost, SUM({inside}) AS n, "
+            f"MIN(r.ts_epoch) AS first, MAX(r.ts_epoch) AS last FROM requests r {SESSION_JOIN} "
+            "GROUP BY sid, r.project ORDER BY first, sid, r.project", (lo, hi, lo, hi))
+        return [Activity(r["sid"], r["project"], r["cost"], r["n"], r["first"], r["last"]) for r in rows]
 
     def _sums(self, p: Period) -> dict[str, float]:
         lo, hi = self._bounds(p)

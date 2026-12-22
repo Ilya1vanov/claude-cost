@@ -10,7 +10,7 @@ from claude_cost import cli
 
 from conftest import NOW
 
-GROUPS = {"spotlight", "root"}  # parents that need a subcommand; `config` also runs bare
+GROUPS = {"session", "project", "spotlight", "root"}  # parents that need a subcommand; `config` also runs bare
 
 
 class _Installer:
@@ -164,7 +164,7 @@ def test_top_level_help_keeps_the_multi_value_rule(capsys):
     assert "repeat the flag" in help_of([], capsys)
 
 
-POSITIONALS = {"spotlight", "session", "root", "key", "model", "new_name", "text", "path", "item", "value"}
+POSITIONALS = {"spotlight", "session", "project", "root", "key", "model", "new_name", "text", "path", "item", "value"}
 
 
 def test_positionals_are_named_after_what_they_are(capsys):

@@ -694,13 +694,16 @@ def item_breakdown(conn, tz, period, roots, item: tuple[str, str], by: str,
     """One item's cost and requests per value of `by` (a key of `ITEM_BREAKDOWNS`) over the Period's
     bounds, the rows the Explore page shows for the same filters. `item` is `(kind, name)`;
     `roots` are the Data root paths to count, None for every root the connection holds. `noun` says
-    which `item` is: an `extensions` item or a `startup` one (a skill, agent or MCP server is both)."""
+    which `item` is: an `extensions` item or a `startup` one (a skill, agent or MCP server is both),
+    or a `session` or `project` (`("", id or key)`)."""
     progress("Splitting by " + by, None)
     kind, name = item
     dim = ITEM_BREAKDOWNS[by]
     days = {"date": (f"{period.start}..{period.end}",)}
     if roots is not None:
         days["data_root"] = tuple(str(r) for r in roots)
+    if noun in ("session", "project"):  # the item is a filter value: a Session id or a Project key
+        return _split(conn, tz, {noun: (name,), **days}, by, period=period)
     if noun == "startup":
         return _startup_item_breakdown(conn, tz, period, dim, days, f"{kind}:{name}", progress)
     if kind not in EXTENSION_KINDS:

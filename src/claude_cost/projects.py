@@ -7,19 +7,26 @@ from collections import Counter
 from pathlib import PurePosixPath
 
 
-def _split(cwd: str) -> tuple[tuple[str, ...], str | None]:
-    """(path parts, worktree-display or None) for a working directory. A worktree is the
-    `<repo>/.claude/worktrees/<name>` layout Claude Code creates, nothing looser."""
+def _split(cwd: str) -> tuple[tuple[str, ...], str]:
+    """(path parts that can name it, suffix) for a working directory. A worktree is the
+    `<repo>/.claude/worktrees/<name>` layout Claude Code creates, nothing looser: its parts are the
+    repo's, its suffix ` (name)`, and `/sub/folder` for a folder inside it."""
     parts = PurePosixPath(cwd).parts
     for i in range(2, len(parts) - 1):
         if parts[i] == "worktrees" and parts[i - 1] == ".claude":
-            return parts, f"{parts[i - 2]} ({parts[i + 1]})"
-    return parts or (cwd,), None
+            return parts[:i - 1], f" ({parts[i + 1]})" + "".join(f"/{p}" for p in parts[i + 2:])
+    return parts or (cwd,), ""
 
 
-def project_display_names(conn: sqlite3.Connection) -> dict[str, str]:
-    """Project key -> display name: last path component, `parent/name` on a collision,
-    `repo (worktree)` for a worktree, the raw key when no working directory was recorded."""
+def short_names(cwd: str) -> list[str]:
+    """Every name a working directory can go by, shortest first: the last folder, then with as many
+    parents as there are."""
+    parts, suffix = _split(cwd)
+    return [str(PurePosixPath(*parts[-depth:])) + suffix for depth in range(1, len(parts) + 1)]
+
+
+def project_paths(conn: sqlite3.Connection) -> dict[str, str]:
+    """Project key -> the working directory recorded for it, "" when there is none."""
     cwds: dict[str, str] = {}
     for r in conn.execute(
             "SELECT f.project AS p, m.cwd AS cwd FROM ingest_files f "
@@ -30,26 +37,16 @@ def project_display_names(conn: sqlite3.Connection) -> dict[str, str]:
             cwds.setdefault(r["p"], "")
     for r in conn.execute("SELECT DISTINCT project FROM requests"):
         cwds.setdefault(r["project"], "")
-    split = {p: _split(c) if c else None for p, c in cwds.items()}
-    plain = Counter(s[0][-1] for s in split.values() if s and s[1] is None)
-    out = {}
-    for p, s in split.items():
-        if s is None:
-            out[p] = p
-        elif s[1] is not None:
-            out[p] = s[1]
-        else:
-            out[p] = s[0][-1] if plain[s[0][-1]] < 2 else _unique(p, s[0], split)
-    return out
+    return cwds
 
 
-def _unique(key: str, parts: tuple[str, ...], split: dict) -> str:
-    """The name with as many parent folders as it takes to tell it from the other plain
-    projects of the same name."""
-    rivals = [s[0] for p, s in split.items()
-              if p != key and s and s[1] is None and s[0][-1] == parts[-1]]
-    for depth in range(2, len(parts) + 1):
-        label = parts[-depth:]
-        if all(r[-depth:] != label for r in rivals):
-            break
-    return "/".join(label)
+def project_display_names(conn: sqlite3.Connection) -> dict[str, str]:
+    """Project key -> display name, unique: the last path component, `parent/name` on a collision,
+    `repo (worktree)` for a worktree, the raw key when no working directory was recorded or no
+    name tells it apart."""
+    names = {p: short_names(c) if c else [] for p, c in project_paths(conn).items()}
+    at: list[Counter] = []  # per depth, how many Projects go by each name
+    for depth in range(max(map(len, names.values()), default=0)):
+        at.append(Counter(n[min(depth, len(n) - 1)] for n in names.values() if n))
+    return {p: next((name for depth, name in enumerate(n) if at[depth][name] == 1), p)
+            for p, n in names.items()}
