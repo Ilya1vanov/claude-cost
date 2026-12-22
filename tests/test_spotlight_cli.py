@@ -306,7 +306,7 @@ def test_list_sorts_by_a_column_and_rejects_an_unknown_key(cenv):
     _, out, err = run_list(["--sort", "name"], cenv)
     names_ = [l.split()[1] for l in out.splitlines()[1:]]  # names here have no spaces
     assert names_ == sorted(names_) and "Sort: name asc\n" in err
-    _, out, _ = run_list(["--sort", "name", "--order", "desc"], cenv)
+    _, out, _ = run_list(["--sort", "name:desc"], cenv)
     assert [l.split()[1] for l in out.splitlines()[1:]] == sorted(names_, reverse=True)
     code, out, err = run_list(["--sort", "bogus"], cenv)
     assert code == 2 and out == "" and "choose from id, name, key, kind, locked, total, sessions, includes" in err

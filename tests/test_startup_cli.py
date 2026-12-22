@@ -126,9 +126,9 @@ def test_list_sorts_by_any_column_and_before_top(root, configure):
     env = configure(root)
     names = lambda argv: [line.split()[1] for line in run(argv, env)[1].splitlines()[1:]]
     assert names(["startup", "list", "--sort", "tokens"]) == ["system", "WebFetch"]
-    assert names(["startup", "list", "--sort", "tokens", "--order", "asc"]) == ["WebFetch", "system"]
+    assert names(["startup", "list", "--sort", "tokens:asc"]) == ["WebFetch", "system"]
     assert names(["startup", "list", "--sort", "name"]) == ["WebFetch", "system"]
-    assert names(["startup", "list", "--sort", "tokens", "--order", "asc", "--top", "1"]) == ["WebFetch"]
+    assert names(["startup", "list", "--sort", "tokens:asc", "--top", "1"]) == ["WebFetch"]
     assert names(["startup", "list", "--sort", "uses", "--all"])  # a dash (None) sorts last, no crash
 
 
@@ -152,8 +152,8 @@ def test_list_json_adds_its_filters_next_to_period(started):
     code, out, err = run(["startup", "list", "--json", "--kind", "tool,system", "--sort", "tokens"], started)
     data = json.loads(out)
     assert code == 0
-    assert list(data)[:6] == ["period", "period_label", "kinds", "sort", "order", "data_roots"]
-    assert (data["kinds"], data["sort"], data["order"]) == (["tool", "system"], "tokens", "desc")
+    assert list(data)[:5] == ["period", "period_label", "kinds", "sort", "data_roots"]
+    assert (data["kinds"], data["sort"]) == (["tool", "system"], [{"key": "tokens", "direction": "desc"}])
     assert data["period_label"] == "last7" and data["data_roots"] == ["claude"]
     _, custom, _ = run(["startup", "list", "--json", "--since", "7d"], started)
     assert json.loads(custom)["period_label"] == "custom"

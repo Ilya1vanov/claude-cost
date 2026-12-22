@@ -140,14 +140,14 @@ def test_list_sorts_by_cost_descending_by_default(cenv):
     assert "Sort: cost desc\n" in err
 
 
-def test_list_sort_defaults_to_the_natural_order_and_order_overrides_it(cenv):
+def test_list_sort_defaults_to_the_natural_order_and_a_suffix_overrides_it(cenv):
     _, out, err = _run(["--period", "week", "--sort", "name"], cenv)
     assert [l.split()[1] for l in out.splitlines()[1:]] == ["Plan", "big"]  # text A to Z
     assert "Sort: name asc\n" in err
-    _, out, err = _run(["--period", "week", "--sort", "name", "--order", "desc"], cenv)
+    _, out, err = _run(["--period", "week", "--sort", "name:desc"], cenv)
     assert [l.split()[1] for l in out.splitlines()[1:]] == ["big", "Plan"]
     assert "Sort: name desc\n" in err
-    _, out, _ = _run(["--period", "week", "--sort", "requests", "--order", "asc"], cenv)
+    _, out, _ = _run(["--period", "week", "--sort", "requests:asc"], cenv)
     assert [l.split()[1] for l in out.splitlines()[1:]] == ["Plan", "big"]
 
 

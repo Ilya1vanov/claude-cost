@@ -152,3 +152,30 @@ def test_no_command_prints_a_deprecation_note(env, root):
 def test_a_noun_after_a_double_dash_still_needs_its_subcommand(env, noun):
     code, out, err = run(["--", noun], env)
     assert (code, out) == (2, "") and f"usage: claude-cost {noun}" in err
+
+
+LISTS = ["extensions", "startup", "drains", "session", "project", "prices", "spotlight"]
+ORDER_REMOVED = ("claude-cost: `--order` was removed; write the direction on the key: "
+                 "`--sort KEY:asc` or `--sort KEY:desc`\n")
+
+
+@pytest.mark.parametrize("noun", LISTS)
+@pytest.mark.parametrize("flags", [["--order", "desc"], ["--order=desc"], ["--order"], ["--ord", "asc"],
+                                   ["--sort", "name", "--order", "asc"], ["--order=asc", "--sort", "name:asc"],
+                                   ["--sort", "bogus", "--order", "sideways"]])
+def test_order_on_every_list_names_the_direction_suffix(env, tmp_path, noun, flags):
+    assert refused([noun, "list", *flags], env, tmp_path) == ORDER_REMOVED
+
+
+@pytest.mark.parametrize("argv", [["spotlight", "list", "--dismissed", "--order", "asc"],
+                                  ["startup", "--order", "asc", "list"], ["drains", "--order=desc", "list"],
+                                  ["extensions", "--ord", "asc", "list"]])
+def test_order_in_other_places_a_list_took_it(env, tmp_path, argv):
+    assert refused(argv, env, tmp_path) == ORDER_REMOVED
+
+
+@pytest.mark.parametrize("noun", LISTS)
+def test_list_help_has_no_order(env, capsys, noun):
+    with pytest.raises(SystemExit) as stop:
+        cli.main([noun, "list", "--order", "asc", "--help"], env=env)
+    assert stop.value.code == 0 and "--order" not in capsys.readouterr().out

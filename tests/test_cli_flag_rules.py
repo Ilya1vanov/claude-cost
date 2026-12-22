@@ -72,7 +72,7 @@ def test_a_spotlight_name_with_a_comma_works_in_include(env):
     assert code == 0, err
 
 
-@pytest.mark.parametrize("flag", [["--sort", "name"], ["--order", "asc"], ["--root", "claude"]])
+@pytest.mark.parametrize("flag", [["--sort", "name"], ["--root", "claude"]])
 def test_dismissed_refuses_flags_it_would_ignore(env, flag):
     code, out, err = run(["spotlight", "list", "--dismissed"] + flag, env)
     assert code == 2 and out == ""

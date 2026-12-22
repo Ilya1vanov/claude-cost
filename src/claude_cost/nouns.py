@@ -104,13 +104,9 @@ class Scope:
     selection: Any = None           # for `judges_by_history`: a service narrowed by the filters
 
     @property
-    def sort(self) -> str | None:
-        """The first sort key, the one `--json` reports."""
-        return self.sorts[0].key if self.sorts else None
-
-    @property
-    def order(self) -> str | None:
-        return self.sorts[0].direction if self.sorts else None
+    def sort(self) -> list[dict]:
+        """`--json`'s `sort`: every key in effect with its direction, ranking first."""
+        return [dataclasses.asdict(s) for s in self.sorts]
 
     @property
     def bounds(self) -> tuple[date | None, date | None]:
@@ -572,7 +568,7 @@ class StartupReport(Report):
     def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
         return startup_json(all_rows.ledger, shown, scope.period,
                             lambda epoch: svc.local_time(epoch).date().isoformat(),
-                            period_label=scope.preset, kinds=list(scope.kinds), sort=scope.sort, order=scope.order,
+                            period_label=scope.preset, kinds=list(scope.kinds), sort=scope.sort,
                             data_roots=list(scope.roots), **scope.filters.json(scope.accepts))
 
     def notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
@@ -630,7 +626,7 @@ class StartupPluginsReport(StartupReport):
         ledger = all_rows.ledger  # its totals cover every item, a `(none)` row left out included
         return json.dumps({
             "period": {"start": scope.period.first, "end": scope.period.last}, "period_label": scope.preset,
-            "kinds": list(scope.kinds), "sort": scope.sort, "order": scope.order, "data_roots": list(scope.roots),
+            "kinds": list(scope.kinds), "sort": scope.sort, "data_roots": list(scope.roots),
             **scope.filters.json(scope.accepts),
             "totals": {"est_cost": ledger.total_cost, "est_main_cost": ledger.main_cost,
                        "est_subagent_cost": ledger.subagent_cost},
@@ -919,7 +915,7 @@ def find_column(report: Report, key: str) -> Column | None:
 
 
 class SortError(ValueError):
-    """A bad `--sort`/`--order` combination or value; the command exits 2."""
+    """A bad `--sort` value; the command exits 2."""
 
 
 def sort_flags(specs: Sequence[str]) -> str:
@@ -943,7 +939,7 @@ def one_key_each(report: Report, specs: Sequence[str]) -> list[str]:
     return list(found.values())
 
 
-def parse_sort(report: Report, specs: Sequence[str], order: str | None) -> list[tuple[Column, str]]:
+def parse_sort(report: Report, specs: Sequence[str]) -> list[tuple[Column, str]]:
     """(column, direction) per `--sort KEY[:asc|:desc]`, ranking first; [] when there is none. Needs no data."""
     for spec in specs:
         if "," in spec:
@@ -964,20 +960,6 @@ def parse_sort(report: Report, specs: Sequence[str], order: str | None) -> list[
         if any(col == seen for seen, _ in keys):
             raise SortError(f"sort key {col.sort_key!r} is given twice; give each key once")
         keys.append((col, direction or col.natural))
-    if order:
-        if len(specs) != 1 or ":" in specs[0]:
-            refusal = "--order works only with a single --sort that has no direction; "
-            default = find_column(report, report.default_sort)
-            if not specs and default is None:  # no key reproduces that order, reversed or not
-                raise SortError(f"{refusal}drop --order to keep {report.default_sort}, or choose a key: "
-                                f"--sort KEY:{order} ({', '.join(sort_keys(report))})")
-            instead = list(specs) or [default.sort_key]
-            name, colon, said = instead[0].partition(":")
-            if colon and said != order:
-                either = " or ".join(sort_flags([f"{name}:{d}", *instead[1:]]) for d in (said, order))
-                raise SortError(f"{refusal}{instead[0]!r} says {said} and --order says {order}; use one: {either}")
-            raise SortError(f"{refusal}write the direction on the key: {sort_flags([f'{name}:{order}', *instead[1:]])}")
-        keys = [(keys[0][0], order)]
     return keys
 
 
@@ -1077,14 +1059,14 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
 
 def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callable[[], datetime],
              preset: str | None, kinds: tuple[str, ...] | None, sort: Sequence[str] | None,
-             order: str | None, top: int | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
+             top: int | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
              show_all: bool = False,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None,
              filters: FilterValues = FilterValues()) -> int:
-    """`<noun> list`. A bad `--sort` or `--order` exits 2 before anything is read."""
+    """`<noun> list`. A bad `--sort` exits 2 before anything is read."""
     try:
-        keys = parse_sort(report, sort or (), order)
+        keys = parse_sort(report, sort or ())
     except SortError as e:
         print(f"claude-cost: {e}", file=err)
         return 2

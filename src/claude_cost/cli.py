@@ -965,6 +965,8 @@ _WAS_BARE = {noun: f"use `claude-cost {noun} list`" for noun in ("startup", "ext
 _WAS_BARE["drains"] = ("use `claude-cost drains list`, or `claude-cost drains show <id>` "
                        "for a finding's formula")
 _SKILLS_REMOVED = "claude-cost: `claude-cost skills` was removed; use `claude-cost extensions list --kind skill`"
+_ORDER_REMOVED = ("claude-cost: `--order` was removed; write the direction on the key: "
+                  "`--sort KEY:asc` or `--sort KEY:desc`")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -994,11 +996,26 @@ def _shortened_flag(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str
     return None
 
 
+def _removed_order_line(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
+    """The line for `--order`, in full or shortened, on a command that has `--sort` (every `list`). Read
+    from `argv`, as argparse would not get far enough to name the replacement."""
+    for word in argv:
+        if word == "--":
+            break
+        parser = _subparsers(parser).get(word, parser)
+        name = word.split("=", 1)[0]
+        if len(name) > 2 and "--order".startswith(name) and "--sort" in parser._option_string_actions:
+            return _ORDER_REMOVED
+    return None
+
+
 def _early_flags_line(parser: argparse.ArgumentParser, noun: str, sub: str, early: list[str],
                       after: list[str]) -> str:
     """The line for flags written before the subcommand. It shows a command only when the subcommand
     takes every one of them, so what it suggests runs."""
     moved = [noun, sub, *early, *after]
+    if removed := _removed_order_line(parser, moved):
+        return removed
     if shortened := _shortened_flag(parser, moved):
         return shortened
     taken = _subparsers(_subparsers(parser)[noun])[sub]._option_string_actions
@@ -1086,13 +1103,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p.add_argument("--top", type=_positive_int, metavar="N", help=help, **kw)
 
     def add_sort(p, report, default, tail=""):
-        """`list`'s `--sort` and `--order`; `default` says in parentheses what an absent `--sort` does."""
+        """`list`'s `--sort`; `default` says in parentheses what an absent `--sort` does."""
         p.add_argument("--sort", action="append", metavar="KEY[:asc|:desc]",
                        help="sort by a column: " + ", ".join(nouns.sort_keys(report))
                        + f" ({default}). Repeat for up to {nouns.MAX_SORT_KEYS} keys, the first ranking first. "
                        "Without a direction, numbers sort high to low and text A to Z" + tail)
-        p.add_argument("--order", choices=nouns.DIRECTIONS,
-                       help="deprecated: use --sort KEY:asc|desc; works only with a single --sort that has no direction")
 
     def add_group(subs, name, text, dest, *examples):
         group = add_cmd(subs, name, text, *examples)
@@ -1502,9 +1517,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             group.print_help(err)
             print(f"claude-cost: `claude-cost {noun}` needs a subcommand; {_WAS_BARE[noun]}", file=err)
             return 2
-    shortened = None if wants_help else _shortened_flag(parser, argv)
-    if shortened:
-        print(shortened, file=err)
+    refusal = None if wants_help else _removed_order_line(parser, argv) or _shortened_flag(parser, argv)
+    if refusal:
+        print(refusal, file=err)
         return 2
     args = parser.parse_args(_mark_project_keys(argv))
     if getattr(args, "drains_action", None) == "show" and (new := RENAMED_IDS.get(args.item)):
@@ -1564,7 +1579,7 @@ def _run_drains(args, config, now_fn, env, err, out, selected, clock) -> int:
     if args.drains_action == "show":
         return nouns.run_show(nouns.DrainsReport(), args.item, since=args.since, until=args.until, by=args.by,
                               include_none=args.include_none, **common)
-    return nouns.run_list(nouns.DrainsReport(), kinds=None, sort=args.sort, order=args.order, top=args.top,
+    return nouns.run_list(nouns.DrainsReport(), kinds=None, sort=args.sort, top=args.top,
                           since=args.since, until=args.until, **common)
 
 
@@ -1604,7 +1619,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 nouns.StartupPluginsReport(args.include_none) if args.by else nouns.StartupReport(),
                 open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
-                order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
+                top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 filters=_filter_values(args, env))
     if args.command in ("session", "project"):
@@ -1616,7 +1631,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                       reporting=lambda: _reporting(err, clock))
         if getattr(args, f"{args.command}_action") == "show":
             return nouns.run_show(report, args.item, by=args.by, include_none=args.include_none, **common)
-        return nouns.run_list(report, kinds=None, sort=args.sort, order=args.order, top=args.top,
+        return nouns.run_list(report, kinds=None, sort=args.sort, top=args.top,
                               show_all=args.all, **common)
     if args.command == "extensions":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
@@ -1630,7 +1645,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             return nouns.run_list(
                 nouns.ExtensionsReport(), open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
-                order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
+                top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 filters=_filter_values(args, env))
     if args.command == "prices":
@@ -1639,12 +1654,12 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                       out=out, err=err, reporting=lambda: _reporting(err, clock))
         if args.prices_action == "show":
             return nouns.run_show(nouns.PricesReport(), args.item, **common)
-        return nouns.run_list(nouns.PricesReport(), kinds=None, sort=args.sort, order=args.order, top=None,
+        return nouns.run_list(nouns.PricesReport(), kinds=None, sort=args.sort, top=None,
                               **common)
     if args.command == "spotlight":
         try:
             if args.spotlight_action == "list" and args.dismissed:
-                for flag, given in (("--sort", args.sort), ("--order", args.order), ("--root", args.root)):
+                for flag, given in (("--sort", args.sort), ("--root", args.root)):
                     if given:
                         print(f"claude-cost: --dismissed lists Dismissed keys, which {flag} does not apply to; "
                               f"drop {flag}", file=err)
@@ -1654,7 +1669,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 return nouns.run_list(
                     nouns.SpotlightsReport(), open_service=lambda progress: _service(config, selected),
                     now=now_fn, preset=DEFAULT_PERIOD_MODE, kinds=None,
-                    sort=args.sort, order=args.order, top=None, as_json=args.json, selected=selected,
+                    sort=args.sort, top=None, as_json=args.json, selected=selected,
                     out=out, err=err, reporting=lambda: _reporting(err, clock))
             return cmd_spotlight(args, config, out, err, selected, ask, is_terminal)
         except UnknownSessionError as e:  # the store is as the last ingest left it: the Session may be new

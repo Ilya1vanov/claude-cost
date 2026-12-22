@@ -64,14 +64,6 @@ def test_stderr_shows_every_key_and_direction(agents):
     assert "Sort: cost desc" in err.splitlines()
 
 
-@pytest.mark.parametrize("key,direction", [("requests", "asc"), ("name", "desc"), ("cost", "asc")])
-def test_order_on_a_single_key_is_the_same_as_the_suffix(agents, key, direction):
-    old = run([*LIST, "--sort", key, "--order", direction], agents)
-    new = run([*LIST, "--sort", f"{key}:{direction}"], agents)
-    assert old[0] == new[0] == 0 and old[1] == new[1]
-    assert f"Sort: {key} {direction}" in old[2].splitlines() and f"Sort: {key} {direction}" in new[2].splitlines()
-
-
 @pytest.fixture
 def startups(root, configure):
     """Two unused tools, and three items whose use cannot be seen (uses is missing)."""
@@ -100,10 +92,24 @@ def test_a_missing_second_key_goes_last_in_either_direction(startups, second):
         "WebFetch", "Glob", "system prompt", "/repo/b", "/repo/a"]
 
 
-def test_json_sort_and_order_describe_the_first_key(startups):
-    _, out, _ = run(["startup", "list", "--json", "--sort", "last_loaded:asc", "--sort", "tokens"], startups)
+def listing(argv, env):
+    code, out, err = run(["startup", "list", "--json", *argv], env)
+    assert code == 0, err
     data = json.loads(out)
-    assert (data["sort"], data["order"]) == ("last_loaded", "asc")
+    assert "order" not in data
+    return data["sort"]
+
+
+@pytest.mark.parametrize("by", [[], ["--by", "plugin"]])
+def test_json_lists_every_sort_key_in_rank_order(startups, by):
+    assert listing([*by, "--sort", "uses:asc", "--sort", "last_loaded", "--sort", "tokens"], startups) == [
+        {"key": "uses", "direction": "asc"}, {"key": "last_loaded", "direction": "desc"},
+        {"key": "tokens", "direction": "desc"}]
+
+
+@pytest.mark.parametrize("by", [[], ["--by", "plugin"]])
+def test_json_lists_the_default_sort_with_its_direction(startups, by):
+    assert listing(by, startups) == [{"key": "cost", "direction": "desc"}]
 
 
 USAGE_ERRORS = [
@@ -116,9 +122,6 @@ USAGE_ERRORS = [
     (["--sort", "kind", "--sort", "name", "--sort", "kind", "--sort", "name"],
      "--sort takes at most 3 keys, got 4"),
     (["--sort", "name", "--sort", "name:desc"], "sort key 'name' is given twice"),
-    (["--order", "asc"], "--order works only with a single --sort that has no direction"),
-    (["--sort", "name:asc", "--order", "asc"], "write the direction on the key: --sort name:asc"),
-    (["--sort", "kind", "--sort", "name", "--order", "asc"], "--order works only with a single --sort"),
 ]
 LISTS = ["extensions", "startup", "drains", "prices", "spotlight", "session", "project"]
 BOTH_HAVE_KIND_AND_NAME = ["extensions", "startup", "spotlight"]
@@ -134,11 +137,6 @@ def refused(noun, argv, env, message):
 @pytest.mark.parametrize("argv,message", USAGE_ERRORS)
 def test_usage_errors_exit_2_before_anything_is_read(agents, noun, argv, message):
     refused(noun, argv, agents, message)
-
-
-@pytest.mark.parametrize("noun", LISTS)
-def test_every_list_refuses_a_bare_order(agents, noun):
-    refused(noun, ["--order", "desc"], agents, "--order works only with a single --sort")
 
 
 def test_one_column_under_two_names_is_given_twice(agents):
@@ -201,20 +199,6 @@ def test_spotlight_list_sorts_by_two_keys(spotlights):
         "PROJ-2", "PROJ-1", "Sprint 5"]
 
 
-@pytest.mark.parametrize("order", ["asc", "desc"])
-def test_drains_bare_order_offers_no_equivalent_command(agents, order):
-    refused("drains", ["--order", order], agents,
-            f"drop --order to keep detector order, or choose a key: --sort KEY:{order} (id, kind, ")
-
-
-@pytest.mark.parametrize("argv,hint", [
-    (["--order", "asc"], "--sort cost:asc"),  # the default column, which the older form ordered
-    (["--sort", "kind", "--sort", "name:asc", "--order", "desc"], "--sort kind:desc --sort name:asc"),
-])
-def test_the_order_error_gives_the_call_to_write_instead(agents, argv, hint):
-    refused("extensions", argv, agents, f"write the direction on the key: {hint}\n")
-
-
 @pytest.mark.parametrize("timezone,expected", [
     ("UTC", ["/repo/big", "/repo/small"]),          # one day: cost decides
     ("Etc/GMT-14", ["/repo/small", "/repo/big"]),   # midnight falls between the two loads
@@ -268,23 +252,6 @@ def test_a_comma_with_no_key_suggests_the_form(agents):
     refused("extensions", ["--sort", " , "], agents, "repeat the flag: --sort KEY\n")
 
 
-@pytest.mark.parametrize("argv,offers", [
-    (["--sort", "cost:asc", "--order", "desc"], "--sort cost:asc or --sort cost:desc"),
-    (["--sort", "kind:asc", "--sort", "name", "--order", "desc"],
-     "--sort kind:asc --sort name or --sort kind:desc --sort name"),
-])
-def test_an_order_against_the_keys_direction_names_the_conflict_and_offers_both(agents, argv, offers):
-    refused("extensions", argv, agents, f"says asc and --order says desc; use one: {offers}\n")
-
-
 @pytest.mark.parametrize("noun,key", [*((noun, "") for noun in LISTS), ("drains", "detector order")])
 def test_a_key_that_names_no_column_is_refused(agents, noun, key):
     refused(noun, ["--sort", key], agents, f"unknown sort key {key!r}")
-
-
-@pytest.mark.parametrize("noun", LISTS)
-def test_order_help_says_deprecated_and_names_the_replacement(env, capsys, noun):
-    with pytest.raises(SystemExit):
-        ingested_main([noun, "list", "--help"], env=env, now=NOW)
-    text = " ".join(capsys.readouterr().out.split())
-    assert "--order {asc,desc} deprecated: use --sort KEY:asc|desc" in text
