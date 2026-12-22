@@ -29,7 +29,6 @@ def detect(ctx: FindingContext) -> Detection:
     # many items are used every couple of weeks, so a short Period alone would call them unused
     judged_lo = lo if hi == float("inf") else min(lo, localtime.days_before(hi, LOOK_BACK_DAYS, ctx.tz))
     judged = usage_ledger.collect(ctx.conn, judged_lo, hi)
-    usage = judged if judged_lo == lo else usage_ledger.collect(ctx.conn, lo, hi)  # the Period's own uses
     by_message = {r.message_id: r for r in ctx.rows}
 
     def surcharge(message_id: str, tokens: float, cost: float) -> float:
@@ -61,7 +60,7 @@ def detect(ctx: FindingContext) -> Detection:
                       f"{'' if len(i.sessions) == 1 else 's'}"
                       for p, i in sorted(per_project, key=lambda x: (-(x[1].cost + x[1].surcharge), x[0])))
         table_rows.append((name, kind, CollapsibleCell(f"{n} project{'' if n == 1 else 's'}", cells),
-                         str(usage.of(kind, name)[1]), format_avoidable(total(per_project), estimated=True)))
+                         str(judged.of(kind, name)[1]), format_avoidable(total(per_project), estimated=True)))
     if rest := ranked[TOP:]:
         table_rows.append((_count(len(rest), "more startup item"), "", "", "",
                          format_avoidable(sum(total(pp) for _, pp in rest), estimated=True)))

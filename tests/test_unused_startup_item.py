@@ -423,3 +423,15 @@ def test_the_drain_filter_on_explore_and_sessions_still_selects_the_findings_req
     all_time = "date=2026-10-01..2026-10-30"
     rows = lambda extra: page_rows(client.get(f"{url}{all_time}{extra}").get_data(as_text=True))[table]
     assert len([r for r in rows("") if r]) > len([r for r in rows("&drain=Unused+startup+item") if r]) > 0
+
+
+def test_used_elsewhere_counts_the_days_unused_is_judged_by(root, service_for):
+    """A one-day Period looks back 30 days: another project's use 10 days ago shows, one 40 days ago
+    does not."""
+    listing = [skill_listing_line("2026-10-30T09:59:00Z", _skill("tdd", 10_000))]
+    _session(root, "proj-a", "a1", listing)
+    root.write_transcript("proj-b", "b1", [req("b1-1", "2026-10-20T10:00:00Z")],
+                          extra_lines=[_use("2026-10-20T10:00:00Z"), _use("2026-09-20T10:00:00Z", "t2")])
+    day = datetime.date(2026, 10, 30)
+    (row,) = _drain(service_for(root), day, day).table.rows
+    assert row[3] == "1"
