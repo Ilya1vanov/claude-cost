@@ -78,7 +78,7 @@ def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
         usage.add("skill", r["skill"], session(r["stem"]), 0, r["project"])
     started = conn.execute(  # a Subagent starts at its first Request ever, so only those with a Request in the Period
         # can start in it; grouped once per such Session, not joined per Subagent (it would rescan the Session)
-        "SELECT t.stem, t.agent_type, f.first_ts, f.project, "
+        "SELECT t.stem, t.agent_id, t.agent_type, f.first_ts, f.project, "
         "f.first_id IN (SELECT message_id FROM requests) AS counted FROM ("
         "SELECT r.session_id AS stem, a.agent_id, MIN(r.ts_epoch) AS first_ts, r.project, r.message_id AS first_id "
         f"FROM request_surface a JOIN {all_requests} r ON r.message_id = a.message_id "
@@ -86,9 +86,13 @@ def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
         "SELECT r.session_id FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
         "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? AND a.agent_id IS NOT NULL AND r.is_advisor = 0) "
         f"AND {RUN_IN_BOUNDS_SQL} "  # a counted run
-        "GROUP BY r.session_id, a.agent_id) f "
+        "GROUP BY r.session_id, a.agent_id, r.project) f "
         f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = f.stem AND t.agent_id = f.agent_id", (lo, hi, lo, hi))
-    for r in started:
-        if lo <= r["first_ts"] < hi and r["counted"]:
-            usage.add("agent", r["agent_type"], session(r["stem"]), 1, r["project"])
+    runs = defaultdict(list)
+    for r in started:  # one row per Project the run is filed under
+        runs[r["stem"], r["agent_id"]].append(r)
+    for rows in runs.values():
+        first = min(rows, key=lambda r: r["first_ts"])
+        if lo <= first["first_ts"] < hi and first["counted"]:
+            usage.add("agent", first["agent_type"], session(first["stem"]), 1, min(r["project"] for r in rows))
     return usage

@@ -12,7 +12,6 @@
 - The deprecated `claude-cost drains --since` with a date in the future exits 2 instead of printing empty results.
 - The Explore page over a short date range and `show --by` over a short Period no longer load every Request in the store, so they stay quick as your history grows. Their figures are unchanged.
 - Project names are unique everywhere they are shown: two worktrees with the same repo and worktree name are told apart by the parent folder (`work/repo (fix)`), and a folder inside a worktree is shown as `repo (fix)`, with `/folder` added only to tell it apart.
-- A Subagent run filed under two Projects belongs to the Project of its first Request, not the first of the two by name, so whether a Startup item is unused can differ in that rare case.
 - A text table keeps one line per row: any run of whitespace in a cell, line breaks included, prints as one space.
 
 ### Fixed

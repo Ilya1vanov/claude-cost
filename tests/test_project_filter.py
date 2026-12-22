@@ -1,8 +1,10 @@
 """`--project` on `startup`, `extensions`, `session list` and `project list` (#258).
 NOW is 2026-10-30; 1M output tokens = $20."""
+from pathlib import Path
+
 import pytest
 
-from claude_cost import store
+from claude_cost import store, usage
 from claude_cost.query import QueryService
 from claude_cost.session_filters import LearnedFigureError, Project, SessionFilters
 from helpers import DataRoot, req, skill_listing_line, slash_command_line, skill_body_line, tool_use_line
@@ -177,6 +179,9 @@ def test_a_subagent_run_counts_under_the_project_of_its_first_request(root, conf
     env = configure(root)
     runs = lambda project: js(["extensions", "show", "Explore", "--project", project], env)["invocations"]
     assert (runs(APP), runs(TMP)) == (1, 0)
+    # without a filter the run is still a use in the Project it always was, so no verdict moves
+    used = usage.collect(store.connect(Path(env["CLAUDE_COST_DATA_DIR"]) / "store.sqlite"), 0, float("inf"))
+    assert (used.used_in(TMP, "agent", "Explore"), used.used_in(APP, "agent", "Explore")) == (True, False)
 
 
 @pytest.mark.parametrize("selected", (False, True))
