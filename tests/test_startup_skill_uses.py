@@ -138,3 +138,17 @@ def test_check_names_a_used_item_with_no_used_for(skill):
         for item in missing:
             assert f"no used_for: {item}" in done.stderr
         assert "skill/idle" not in done.stderr
+
+
+def test_a_subagents_transcript_does_not_stand_for_its_sessions(skill, root):
+    (root.path / "projects" / "-w-app" / "s5.jsonl").unlink()
+    out, snippets = run(skill)
+    assert "mcp/git_hub: transcript gone" in out
+    assert "tool/WebFetch" in snippets
+
+
+def test_a_line_separator_inside_a_call_does_not_lose_it(skill, root):
+    path = root.path / "projects" / "-w-app" / "s4.jsonl"
+    text = path.read_text().replace("draft 4", "draft\u20284")
+    path.write_text(text, encoding="utf-8")
+    assert "draft 4" in run(skill)[1]["skill/notes"]

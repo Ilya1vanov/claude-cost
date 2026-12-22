@@ -212,15 +212,17 @@ for root in report("root", "list"):
     projects = Path(root["path"]).expanduser() / "projects"
     for path in projects.glob("*/**/*.jsonl"):  # Subagents' transcripts too
         records = []
-        for line in path.read_text(errors="replace").splitlines():
+        for line in path.open(encoding="utf-8", errors="replace"):  # splits at newlines only
             try:
                 records.append(json.loads(line))
             except ValueError:
                 pass
         records = [r for r in records if isinstance(r, dict) and "forkedFrom" not in r]
-        ids = {Path(path.relative_to(projects).parts[1]).stem}
+        parts = path.relative_to(projects).parts
+        ids = {Path(parts[1]).stem}
         ids |= {r.get("sessionId") for r in records if r.get("type") == "assistant"}
-        on_disk |= ids
+        if len(parts) == 2:  # a Subagent's transcript does not stand for its Session's
+            on_disk |= ids
         session = next((i for i in ids if i in sessions), None)
         if session is None:
             continue
