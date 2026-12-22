@@ -1317,8 +1317,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains list --sort avoidable --top 5",
         "claude-cost drains list --sort kind:desc --sort attributed",
         "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
-        "claude-cost drains list --until 2026-10-31",
-        "claude-cost drains list --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05 --project . --started-since 7d")
+        "claude-cost drains list --until 2026-10-31 --project . --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     drains_helps = ("a Period preset, as on the dashboard, or all for all time (default: all time)", since_help,
                     "count up to this date (2026-10-31), included, or this time (2026-10-31T18:00), left out; "
                     "alone it means all time up to there")
