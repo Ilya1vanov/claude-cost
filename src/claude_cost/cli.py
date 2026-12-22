@@ -1140,6 +1140,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
         p.add_argument("--root", action="append", default=argparse.SUPPRESS, help=root_help)
 
+    def add_include_none(p):
+        """For a command with `--by`; `nouns.NONE_BREAKDOWNS` says which values it applies to."""
+        p.add_argument("--include-none", action="store_true",
+                       help=f"with --by {'/'.join(nouns.NONE_BREAKDOWNS)}: print the (none) row too. It is left out "
+                            "by default and stderr gives its cost and requests; shares stay shares of the "
+                            "full total, so without it they can add up to less than 100%%")
+
     def add_session(p):
         p.add_argument("--session", action="append", metavar="ID",
                        help="only this Session, by its id or the id of any of its transcripts, with its Subagents "
@@ -1251,6 +1258,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_show.add_argument("--by", choices=nouns.ExtensionsReport.by, metavar="DIM",
                             help="one row per value of a dimension, with cost, requests and share: "
                                  + ", ".join(nouns.ExtensionsReport.by))
+    add_include_none(p_ext_show)
     startup_text = ("what each session and Subagent starts with: system prompt, tools, MCP servers (one row each, with its "
         "tools in --json), skills, agents, instruction files and reminders, with tokens per start and "
         "Startup context cost, then the Unaccounted tokens no item explains. "
@@ -1314,6 +1322,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                 help="one row per value of a dimension, with its Startup context cost, requests "
                                      "and share of the item's cost (a slow Breakdown shows progress): "
                                      + ", ".join(nouns.StartupReport.by))
+    add_include_none(p_startup_show)
     p_drains_list = add_cmd(
         p_drains_sub, "list", "one table of Drains then Opportunities, without their details; "
         "all time unless you choose a Period. Avoidable spend overlaps between findings: never add it up. "
@@ -1354,6 +1363,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains_show.add_argument("--by", choices=nouns.DrainsReport.by, metavar="DIM",
                                help="split the finding's attributed spend: one row per value of a dimension, with "
                                     "cost, requests and share: " + ", ".join(nouns.DrainsReport.by))
+    add_include_none(p_drains_show)
     for noun, report, text, list_examples, show_examples, item_help, item_type in (
             ("session", nouns.SessionsReport,
              "Sessions with their cost, Requests and share of the Period's spend. A Session's figures include "
@@ -1400,6 +1410,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_show.add_argument("--by", choices=report.by, metavar="DIM",
                             help="one row per value of a dimension, with cost, requests and share: "
                                  + ", ".join(report.by))
+        add_include_none(p_show)
         if noun == "session":
             p_session = group
         else:
@@ -1562,6 +1573,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     cfg_set.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                          help=json_help)
     args = parser.parse_args(_mark_project_keys(list(sys.argv[1:] if argv is None else argv)))
+    if getattr(args, "include_none", False) and args.by not in nouns.NONE_BREAKDOWNS:
+        wanted = " or ".join(f"--by {d}" for d in nouns.NONE_BREAKDOWNS)
+        print(f"claude-cost: --include-none needs a split that can have a (none) row: add {wanted}, "
+              "or drop --include-none", file=err)
+        return 2
     if args.command in ("extensions", "startup"):
         # `--kind` may come before and after the subcommand: both lists count, each kind once
         given = [k for group in (args.kind or []) + (getattr(args, "list_kind", None) or []) for k in group]
@@ -1614,7 +1630,8 @@ def _run_drains(args, config, now_fn, env, err, out, selected, clock) -> int:
                   now=now_fn, preset=getattr(args, "period", None),
                   as_json=args.json, selected=selected, out=out, err=err, reporting=lambda: _reporting(err, clock))
     if args.drains_action == "show":
-        return nouns.run_show(nouns.DrainsReport(), args.item, since=args.since, until=args.until, by=args.by, **common)
+        return nouns.run_show(nouns.DrainsReport(), args.item, since=args.since, until=args.until, by=args.by,
+                              include_none=args.include_none, **common)
     return nouns.run_list(nouns.DrainsReport(), kinds=None, sort=args.sort, order=args.order, top=args.top,
                           since=args.since, until=args.until, **common)
 
@@ -1658,7 +1675,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 nouns.StartupReport(), args.item, open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                filters=_filter_values(args, env), by=args.by)
+                filters=_filter_values(args, env), by=args.by, include_none=args.include_none)
         if args.startup_action == "list":
             return nouns.run_list(
                 nouns.StartupReport(), open_service=_opener(config, selected),
@@ -1678,7 +1695,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                       as_json=args.json, selected=selected, out=out, err=err,
                       reporting=lambda: _reporting(err, clock))
         if getattr(args, f"{args.command}_action") == "show":
-            return nouns.run_show(report, args.item, by=args.by, **common)
+            return nouns.run_show(report, args.item, by=args.by, include_none=args.include_none, **common)
         return nouns.run_list(report, kinds=None, sort=args.sort, order=args.order, top=args.top,
                               show_all=args.all, **common)
     if args.command == "extensions":
@@ -1688,7 +1705,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 nouns.ExtensionsReport(), args.item, open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                filters=_filter_values(args, env), by=args.by)
+                filters=_filter_values(args, env), by=args.by, include_none=args.include_none)
         if args.extensions_action == "list":
             return nouns.run_list(
                 nouns.ExtensionsReport(), open_service=_opener(config, selected),

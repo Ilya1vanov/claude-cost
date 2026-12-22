@@ -32,6 +32,7 @@ NUMBER, TEXT = "desc", "asc"  # a column's natural order: numbers high to low, t
 DETECTOR_ORDER = "detector order"  # a `default_sort` that is no column: the order `rows` returns
 DIRECTIONS = ("asc", "desc")
 MAX_SORT_KEYS = 3
+NONE_BREAKDOWNS = ("branch",)  # the `--by` values that can have a `(none)` row
 ALL_PERIOD = "all"  # `--period all`: every Request
 PERIOD_CHOICES = (*PERIOD_MODES, ALL_PERIOD)  # what `--period` takes; the dashboard offers no "all"
 
@@ -1204,6 +1205,19 @@ def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = N
             Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))
 
 
+def hide_none(rows: Sequence, include: bool, *, value: Callable[[Any], str], count: Callable[[Any], int],
+              unit: str, estimated: bool) -> tuple[list, list[str]]:
+    """`rows` without the `(none)` row unless `include` (ADR-0017), and the stderr lines that say so.
+    A row has a `cost`; `value` reads what it is a row of, `count` how many `unit`s it stands for."""
+    hidden = [] if include else [r for r in rows if value(r) == explore.NONE]
+    shown = [r for r in rows if include or value(r) != explore.NONE]
+    notes = [f"Not shown: {explore.NONE} {'~' if estimated else ''}${r.cost:.2f}, "
+             f"{count(r)} {unit}{'' if count(r) == 1 else 's'}" for r in hidden]
+    if hidden and not shown:
+        notes.append(f"claude-cost: every row is {explore.NONE}; --include-none prints it")
+    return shown, notes
+
+
 def _counted_when(period: Period | None, until: date | None) -> str:
     """The time a command counts, as its notes word it."""
     return f"in {period}" if period else f"up to {until.isoformat()}" if until else "in all time"
@@ -1252,7 +1266,7 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
              preset: str | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None, by: str | None = None,
-             filters: FilterValues = FilterValues()) -> int:
+             include_none: bool = False, filters: FilterValues = FilterValues()) -> int:
     """`<noun> show <item>`: one item as a `field: value` block, plus the noun's detail, or one JSON object.
     With `by`, one row per value of that dimension instead (cost, requests, share)."""
     try:
@@ -1287,6 +1301,13 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
         print(omitted, file=err)
     if by:
         shown = f"{found[0]}/{found[1]}" if found[0] else found[1]
+        estimated = report.noun == "startup" or found[0] == "mcp"
+        hidden = []
+        if by in NONE_BREAKDOWNS:
+            split, hidden = hide_none(split, include_none, value=lambda r: r.value,
+                                      count=lambda r: r.requests, unit="request", estimated=estimated)
+            for line in hidden:
+                print(line, file=err)
         if by == "session" and len(split) > explore.ROW_CAP:
             print(f"claude-cost: showing the top {explore.ROW_CAP} of {len(split)} sessions", file=err)
             split = split[:explore.ROW_CAP]
@@ -1295,9 +1316,8 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
                                "cost": round(r.cost, 4), "requests": r.requests,
                                "share": round(r.share, 4)} for r in split], indent=2), file=out)
         elif split:
-            print(format_table(breakdown_columns(by, report.noun == "startup" or found[0] == "mcp", names), split),
-                  file=out)
-        elif not empty:
+            print(format_table(breakdown_columns(by, estimated, names), split), file=out)
+        elif not empty and not hidden:
             when = scope.period or "the period"
             print(f"claude-cost: no spend for {shown} in {when}", file=err)
         return 0

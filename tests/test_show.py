@@ -169,7 +169,8 @@ def breakdown(out, by):
 
 @pytest.mark.parametrize("by", BY)
 def test_by_prints_one_row_per_value_with_cost_requests_and_share(env, by):
-    code, out, err = run(["extensions", "show", "skill/review", "--by", by], env)
+    none = ["--include-none"] if by == "branch" else []  # no Request records a branch
+    code, out, err = run(["extensions", "show", "skill/review", "--by", by, *none], env)
     assert code == 0
     assert breakdown(out, by)[0].split() == [by, "cost", "requests", "share"]
     assert len(out.splitlines()) >= 2
