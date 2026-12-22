@@ -33,7 +33,7 @@ from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL, compaction_times
 from .tokens import chars_per_token, estimate_tokens
 
 KINDS = ("system", "tool", "mcp", "skill", "agent", "instructions", "reminders")
-DEFAULT_TOP = 30  # rows `claude-cost startup` shows unless told otherwise
+DEFAULT_TOP = 30  # rows `claude-cost startup list` shows unless told otherwise
 ZONES = ("front", "rest", "names")  # `names` shares the place of `rest` in the cache split
 
 # each given Stream's first Request, whatever the Period: tokens per start use its model, and Unaccounted

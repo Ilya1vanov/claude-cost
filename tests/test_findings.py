@@ -104,13 +104,18 @@ def test_findings_are_listed_drains_first_with_unique_ids(root, service_for):
     assert len({f.id for f in found}) == len(found)
 
 
-def test_cli_drains_prints_findings_not_additive_no_total(root, configure):
+def _listed(text, finding):
+    """The cells of one row of the `drains list` table."""
+    return next(line for line in text.splitlines() if line.startswith(finding + " ")).split()
+
+
+def test_cli_drains_list_prints_findings_and_no_total(root, configure):
     _cold_session(root)
     out = io.StringIO()
-    assert ingested_main(["drains"], env=configure(root), now=NOW, out=out) == 0
+    assert ingested_main(["drains", "list"], env=configure(root), now=NOW, out=out) == 0
     text = out.getvalue()
-    assert "Cold resume: attributed $1.20, avoidable $1.04" in text
-    assert "Fable usage" in text and "not additive" in text
+    assert _listed(text, "cold-resume")[-4:-2] == ["$1.20", "$1.04"]
+    assert "Fable usage" in text
     assert "avoid" in text and "total" not in text.lower()
 
 
@@ -118,10 +123,10 @@ def test_cli_drains_since_and_bad_since(root, configure):
     _cold_session(root)
     env = configure(root)
     out = io.StringIO()
-    assert ingested_main(["drains", "--since", "2026-10-31"], env=env, now=NOW + timedelta(1), out=out) == 0
-    assert "Cold resume: attributed $0.00" in out.getvalue()
+    assert ingested_main(["drains", "list", "--since", "2026-10-31"], env=env, now=NOW + timedelta(1), out=out) == 0
+    assert _listed(out.getvalue(), "cold-resume")[-4] == "$0.00"
     err = io.StringIO()
-    assert ingested_main(["drains", "--since", "soon"], env=env, now=NOW, out=io.StringIO(), err=err) == 2
+    assert ingested_main(["drains", "list", "--since", "soon"], env=env, now=NOW, out=io.StringIO(), err=err) == 2
 
 
 def test_cli_config_threshold_applies(root, configure):
@@ -129,8 +134,8 @@ def test_cli_config_threshold_applies(root, configure):
     env = configure(root)
     assert ingested_main(["config", "set", "cold_resume_min_context", "200000"], env=env, out=io.StringIO()) == 0
     out = io.StringIO()
-    ingested_main(["drains"], env=env, now=NOW, out=out)
-    assert "Cold resume: attributed $0.00" in out.getvalue()
+    ingested_main(["drains", "list"], env=env, now=NOW, out=out)
+    assert _listed(out.getvalue(), "cold-resume")[-4] == "$0.00"
 
 
 def test_findings_pages_list_and_drill_down(root, configure):
@@ -339,8 +344,8 @@ def test_findings_on_a_store_from_before_the_change_work_after_the_cli_ingests(r
     conn.close()
     assert ingested_main(["ingest"], env=env, now=NOW, out=io.StringIO(), err=io.StringIO()) == 0
     out = io.StringIO()
-    assert ingested_main(["drains"], env=env, now=NOW, out=out, err=io.StringIO()) == 0
-    assert "Cold resume: attributed $1.20, avoidable $1.04" in out.getvalue()
+    assert ingested_main(["drains", "list"], env=env, now=NOW, out=out, err=io.StringIO()) == 0
+    assert _listed(out.getvalue(), "cold-resume")[-4:-2] == ["$1.20", "$1.04"]
     check = store.connect(tmp_path / "data" / "store.sqlite", schema=False)
     assert check.execute("SELECT COUNT(*) FROM request_stream").fetchone()[0] == 2
     assert "tool_uses_ts" in {r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type='index'")}

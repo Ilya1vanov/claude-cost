@@ -30,7 +30,7 @@ def started(root, configure):
 
 
 def test_one_line_per_item_costliest_first_with_estimates_marked(started):
-    code, out, err = run(["startup"], started)
+    code, out, err = run(["startup", "list"], started)
     lines = out.splitlines()
     assert code == 0
     assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "subagent", "loaded", "used", "uses",
@@ -42,7 +42,7 @@ def test_one_line_per_item_costliest_first_with_estimates_marked(started):
 
 
 def test_json_is_one_object_with_estimated_fields_named_as_such(started):
-    code, out, _ = run(["startup", "--json"], started)
+    code, out, _ = run(["startup", "list", "--json"], started)
     data = json.loads(out)
     assert code == 0
     assert data["period"] == {"start": "2026-10-24", "end": "2026-10-30"}
@@ -60,37 +60,37 @@ def test_kind_narrows_and_a_cut_list_says_so_on_stderr(root, configure):
     root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)],
                           extra_lines=[deferred_tools_line(T.format(0), names)])
     env = configure(root)
-    code, out, err = run(["startup", "--kind", "tool"], env)
+    code, out, err = run(["startup", "list", "--kind", "tool"], env)
     assert code == 0 and len(out.splitlines()) == 31  # header and 30 rows
     assert "30 of 35" in err and "--top" in err and "--all" in err
     code, out, err = run(["startup", "list", "--all", "--json"], env)
     assert json.loads(out)["items_total"] == 35 and len(json.loads(out)["items"]) == 35 and "30 of 35" not in err \
         and LAST_INGEST in err.splitlines()
-    code, out, _ = run(["startup", "--top", "2", "--json"], env)
+    code, out, _ = run(["startup", "list", "--top", "2", "--json"], env)
     assert len(json.loads(out)["items"]) == 2 and json.loads(out)["items_total"] == 35
 
 
 def test_top_with_all_is_a_usage_error(started, capsys):
     with pytest.raises(SystemExit) as e:
-        ingested_main(["startup", "--top", "3", "--all"], env=started, now=NOW)
+        ingested_main(["startup", "list", "--top", "3", "--all"], env=started, now=NOW)
     assert e.value.code == 2
     assert "not allowed with" in capsys.readouterr().err
 
 
 def test_a_wrong_kind_exits_2_lists_the_kinds_and_shows_an_example(started, capsys):
     with pytest.raises(SystemExit) as e:
-        ingested_main(["startup", "--kind", "nope"], env=started, now=NOW)
+        ingested_main(["startup", "list", "--kind", "nope"], env=started, now=NOW)
     assert e.value.code == 2
     err = capsys.readouterr().err
     assert "system, tool, mcp, skill, agent, instructions, reminders" in err
-    assert "claude-cost startup --kind" in err
+    assert "claude-cost startup list --kind" in err
 
 
 def test_an_empty_period_exits_0_with_a_note_on_stderr_only(root, configure):
-    code, out, err = run(["startup"], configure(root))
+    code, out, err = run(["startup", "list"], configure(root))
     assert (code, out) == (0, "")
     assert "no startup items" in err
-    code, out, err = run(["startup", "--json"], configure(root))
+    code, out, err = run(["startup", "list", "--json"], configure(root))
     assert code == 0 and json.loads(out)["items"] == [] and "no startup items" in err
 
 
@@ -100,7 +100,7 @@ def test_an_mcp_server_lists_its_tools_and_the_figures_add_up(root, configure):
         extra_lines=[prompt_snapshot_line(T.format(1), tools=[{"name": "mcp__gh__a", "description": "d" * 300,
                                                                 "server": "gh"}], uuid="full"),
                      mcp_listing_line(T.format(0), {"gh": "i" * 100})])
-    code, out, _ = run(["startup", "--json", "--kind", "mcp"], configure(root))
+    code, out, _ = run(["startup", "list", "--json", "--kind", "mcp"], configure(root))
     item = json.loads(out)["items"][0]
     assert code == 0 and (item["kind"], item["name"]) == ("mcp", "gh")
     assert [t["name"] for t in item["tools"]] == ["a"]
@@ -112,16 +112,12 @@ def test_the_columns_line_up_for_the_longest_kind(root, configure):
     root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)], extra_lines=[
         prompt_snapshot_line(T.format(0), system=("x" * 280,)),
         instructions_line(T.format(0), {"/repo/CLAUDE.md": "x" * 280})])
-    header, *rows = run(["startup"], configure(root))[1].splitlines()
+    header, *rows = run(["startup", "list"], configure(root))[1].splitlines()
     at = header.index("name")
     assert sorted(r[at:].split("  ")[0] for r in rows) == ["/repo/CLAUDE.md", "system prompt"]
 
 
 # --- `startup list` on the noun runner (#218) ---
-
-def test_list_prints_the_same_table_as_bare_startup(started):
-    assert run(["startup", "list"], started)[1] == run(["startup"], started)[1]
-
 
 def test_list_sorts_by_any_column_and_before_top(root, configure):
     root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)], extra_lines=[
@@ -177,19 +173,6 @@ def test_list_keeps_the_cut_list_empty_period_and_unaccounted_notes_on_stderr(ro
     assert len(out.splitlines()) == 31 and "30 of 35" in err and "unaccounted tokens" in err
     code, out, err = run(["startup", "list", "--all", "--json"], env)
     assert len(json.loads(out)["items"]) == 35 and "30 of 35" not in err
-
-
-def test_bare_startup_prints_one_deprecation_note_and_the_filters(started):
-    code, out, err = run(["startup"], started)
-    assert code == 0 and out
-    assert err.count("deprecated") == 1 and "`claude-cost startup list`" in err
-    assert {"Period: 2026-10-24 to 2026-10-30 (last7)", "Kinds: all", "Data roots: claude"} <= set(err.splitlines())
-    assert "Sort:" not in err
-    assert "deprecated" not in run(["startup", "list"], started)[2]
-
-
-def test_flags_work_before_or_after_list(started):
-    assert run(["startup", "--kind", "tool", "list"], started)[1] == run(["startup", "list", "--kind", "tool"], started)[1]
 
 
 # --- the parts of the reminders (#268) ---

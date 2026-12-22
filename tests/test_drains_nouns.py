@@ -46,10 +46,10 @@ def test_list_default_is_detector_order_and_says_so_not_kind_asc(env):
     assert by_kind.splitlines()[0].split()[:2] == ["id", "kind"]
 
 
-def test_bare_drains_echoes_its_period_and_data_roots(env):
-    _, _, err = run(["drains"], env)
+def test_list_echoes_its_period_and_data_roots(env):
+    _, _, err = run(["drains", "list"], env)
     assert {"Period: all time", "Data roots: claude"} <= set(err.splitlines())
-    _, _, err = run(["drains", "--since", "2026-10-01"], env)
+    _, _, err = run(["drains", "list", "--since", "2026-10-01"], env)
     assert "Period: 2026-10-01 to 2026-10-30 (custom)" in err.splitlines()
 
 
@@ -104,12 +104,6 @@ def test_show_prints_the_finding_block_with_its_formula(env):
     assert json.loads(run(["drains", "show", "cold-resume", "--json"], env)[1])["formula"] in out
 
 
-def test_show_json_is_one_object_and_matches_the_bare_drains_entry(env):
-    code, out, _ = run(["drains", "show", "cold-resume", "--json"], env)
-    _, bare, _ = run(["drains", "--json"], env)
-    assert code == 0 and json.loads(out) == next(f for f in json.loads(bare) if f["id"] == "cold-resume")
-
-
 def test_show_accepts_an_opportunity_id(env):
     opp = next(d.id for d in findings.all_findings() if d.kind == "opportunity")
     code, out, _ = run(["drains", "show", opp], env)
@@ -120,12 +114,6 @@ def test_show_unknown_id_exits_1_and_lists_similar_ids(env):
     code, out, err = run(["drains", "show", "cold-resum"], env)
     assert code == 1 and out == ""
     assert "no item named 'cold-resum'" in err and "similar: cold-resume" in err
-
-
-def test_bare_drains_still_prints_everything_with_a_deprecation_note(env):
-    code, out, err = run(["drains"], env)
-    assert code == 0 and "Cold resume: attributed $1.20" in out
-    assert "`claude-cost drains` without a subcommand is deprecated" in err
 
 
 @pytest.mark.parametrize("argv", [["drains", "list"], ["drains", "show", "cold-resume"]])

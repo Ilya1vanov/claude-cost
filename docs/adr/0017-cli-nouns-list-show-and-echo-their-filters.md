@@ -31,7 +31,7 @@ Session filters are `--session`, `--project` and `--started-since`; `session lis
 
 A flag that would have no effect is a usage error, not ignored: `spotlight list --dismissed` with `--sort`, `--order` or `--root` exits 2. `today`, `week` and `compact` are single reports with no items, so they have neither `list` nor `show`.
 
-A noun with no subcommand prints its help on stderr and exits 2. The bare forms that came before (`startup`, `extensions`, `drains`, `prices` and `config` with no subcommand) still work, print a deprecation note on stderr, and are removed in the next major release.
+A noun with no subcommand prints its help on stderr and exits 2. For `startup`, `extensions`, `drains`, `prices` and `config`, which once ran without one, the last line names the replacement. A noun takes no flags of its own, so flags go after the subcommand, and every flag is written in full: an earlier or shortened flag exits 2 and says what to write. Each command has one form; the older ones, `skills` among them, were removed in 1.0.
 
 The same rules hold for every command, reporting or not:
 

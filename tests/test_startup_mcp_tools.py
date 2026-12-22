@@ -73,7 +73,7 @@ def test_a_tool_with_no_known_use_is_unknown_when_its_server_has_unnamed_calls(r
     _session(root, "gone", day, USED)
     _session(root, "kept", 28)
     env = configure(root)
-    run(["startup"], env)
+    run(["startup", "list"], env)
     _forget_names(env, "gone")
     assert _tools(env, *argv) == expected
     assert "—" in run(["startup", "show", "mcp/gh"], env)[1]
@@ -85,7 +85,7 @@ def test_an_older_known_use_gives_zero_only_without_unnamed_calls_in_the_period(
     _session(root, "gone", unnamed_day, IDLE)
     _session(root, "kept", 28)
     env = configure(root)
-    run(["startup"], env)
+    run(["startup", "list"], env)
     _forget_names(env, "gone")
     assert _tools(env)["issues"] == (uses, "2026-10-03")
 
@@ -95,7 +95,7 @@ def test_session_filters_narrow_the_uses_and_the_last_use_and_the_unnamed_calls(
     _session(root, "s2", 29, USED, IDLE, project="other")
     _session(root, "gone", 28, USED)
     env = configure(root)
-    run(["startup"], env)
+    run(["startup", "list"], env)
     _forget_names(env, "gone")
     assert _tools(env) == {"issues": (2, "2026-10-29"), "prs": (1, "2026-10-29")}
     for argv in (("--session", "s1"), ("--project", "p", "--started-since", "2026-10-27")):

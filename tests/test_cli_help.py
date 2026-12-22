@@ -10,7 +10,7 @@ from claude_cost import cli
 
 from conftest import NOW
 
-GROUPS = {"session", "project", "spotlight", "root"}  # parents that need a subcommand; `config` also runs bare
+GROUPS = {"session", "project", "spotlight", "root", "startup", "extensions", "drains", "prices", "config"}  # parents that need a subcommand
 
 
 class _Installer:
@@ -206,11 +206,6 @@ def test_missing_subcommand_prints_full_help_on_stderr_and_exits_2(env, argv):
         assert "required" not in err
 
 
-def test_bare_config_still_shows_every_setting(env):
-    code, out, _ = run(["config"], env)
-    assert code == 0 and "source:" in out
-
-
 def test_capital_v_prints_the_version(capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["-V"])
@@ -221,7 +216,7 @@ def test_capital_v_prints_the_version(capsys):
 def test_top_reports_non_integer_and_zero(capsys):
     for value, message in (("abc", "invalid integer: 'abc'"), ("0", "must be at least 1")):
         with pytest.raises(SystemExit) as e:
-            cli.main(["extensions", "--top", value])
+            cli.main(["extensions", "list", "--top", value])
         assert e.value.code == 2
         assert message in capsys.readouterr().err
 

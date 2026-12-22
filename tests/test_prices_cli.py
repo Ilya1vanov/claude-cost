@@ -49,12 +49,6 @@ def test_list_sorts_by_a_column_numbers_high_to_low_and_rejects_an_unknown_key(p
     assert code == 2 and out == "" and "unknown sort key 'nope'; choose from model, from, input" in err
 
 
-def test_list_json_keeps_the_shape_of_the_bare_command(penv):
-    _, bare, _ = run(["prices", "--json"], penv)
-    code, out, _ = run(["prices", "list", "--json"], penv)
-    assert code == 0 and json.loads(out) == json.loads(bare)
-
-
 def test_show_prints_every_dated_row_of_one_model(penv):
     code, out, err = run(["prices", "show", "claude-opus-5-5"], penv)
     lines = out.splitlines()
@@ -78,9 +72,7 @@ def test_show_a_model_seen_but_unpriced_notes_it_on_stderr_and_exits_1(penv):
     assert "claude-mystery-9 appears in your transcripts but has no price" in err
 
 
-def test_bare_prices_behaves_as_before_with_a_deprecation_note(penv):
-    code, out, err = run(["prices"], penv)
+def test_list_prints_the_table_and_the_unpriced_models(penv):
+    code, out, _ = run(["prices", "list"], penv)
     assert code == 0 and out.splitlines()[0] == "Prices in effect ($ per million tokens)"
     assert out.splitlines()[-1] == "Unpriced models found: claude-mystery-9"
-    assert "`claude-cost prices` without a subcommand is deprecated; use `claude-cost prices list`" in err
-    assert "removed in the next major release" in err

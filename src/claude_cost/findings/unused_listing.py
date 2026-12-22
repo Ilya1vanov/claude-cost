@@ -1,6 +1,6 @@
 """Drain: Unused startup item. A skill, agent, MCP server or built-in tool loaded in a project's
 sessions that was never used in that project over the period. The avoidable amount is one figure,
-the same one `claude-cost startup` gives the item (ADR-0015), plus the Prompt tier surcharge its
+the same one `claude-cost startup list` gives the item (ADR-0015), plus the Prompt tier surcharge its
 removal would have saved: a Request that falls from above its model's Prompt tier threshold to at
 or below it with every unused item gone saves the tier's extra on the rest of its cost, counted
 once and split across the items by token share."""
@@ -72,7 +72,7 @@ FINDING = FindingDef(
     description="Skills, agents, MCP servers and built-in tools loaded in a project's sessions but "
                 "never used in that project over the period.",
     formula="avoidable = the items' Startup context cost (estimated tokens x what each request paid "
-            "per token for input, cache write and cache read, as in claude-cost startup) plus, for a "
+            "per token for input, cache write and cache read, as in claude-cost startup list) plus, for a "
             "request that removing all its unused items takes from above its model's Prompt tier "
             "threshold to at or below it, (tier multiplier - 1) / tier multiplier of the rest of its "
             "cost (split across the items by token share)",

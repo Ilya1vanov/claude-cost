@@ -115,7 +115,7 @@ def test_json_period_keeps_dates_and_carries_exact_bounds(env):
 
 @pytest.mark.parametrize("command", [
     ["extensions", "list"], ["extensions", "show", "tdd"], ["extensions", "show", "tdd", "--by", "date"],
-    ["extensions"], ["skills"], ["startup", "list"], ["startup"], ["drains", "list"],
+    ["startup", "list"], ["drains", "list"],
     ["drains", "show", "cold-resume"], ["drains", "show", "cold-resume", "--by", "project"],
     ["session", "list"], ["session", "show", "ancient"], ["session", "show", "ancient", "--by", "date"],
     ["project", "list"], ["project", "show", "proj"], ["project", "show", "proj", "--by", "date"]])
@@ -156,12 +156,12 @@ def test_show_by_takes_an_exact_period(env, command):
     assert [(r["date"], r["cost"]) for r in json.loads(out)] == [("2026-10-20", 40)]
 
 
-def test_bare_drains_takes_a_time(env):
-    code, _, err = run(["drains", "--since", "2026-10-20T09:00"], env)
+def test_drains_list_takes_a_time(env):
+    code, _, err = run(["drains", "list", "--since", "2026-10-20T09:00"], env)
     assert code == 0 and "Period: 2026-10-20T09:00:00+00:00 to 2026-10-30 (custom)" in err.splitlines()
-    code, _, err = run(["drains", "--since", "soon"], env)
+    code, _, err = run(["drains", "list", "--since", "soon"], env)
     assert code == 2 and "--since must be YYYY-MM-DD" in err
-    code, _, err = run(["drains", "--since", "2026-10-30T13:00"], env)
+    code, _, err = run(["drains", "list", "--since", "2026-10-30T13:00"], env)
     assert code == 2 and "is in the future" in err
 
 

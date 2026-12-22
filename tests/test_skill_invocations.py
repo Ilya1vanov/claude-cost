@@ -161,7 +161,7 @@ def test_only_the_periods_requests_and_invocations_count(root, service_for):
 
 def _run(argv, env):
     out, err = io.StringIO(), io.StringIO()
-    code = ingested_main(["skills", *argv], env=env, now=NOW, out=out, err=err)
+    code = ingested_main(["extensions", "list", "--kind", "skill", *argv], env=env, now=NOW, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -175,32 +175,32 @@ def cenv(root, configure):
     return configure(root)
 
 
-def test_skills_prints_a_table_sorted_by_cost_with_a_dash_for_no_average(cenv):
+def test_the_skill_list_prints_a_table_sorted_by_cost_with_a_dash_for_no_average(cenv):
     code, out, _ = _run(["--period", "week"], cenv)
     lines = out.splitlines()
     assert code == 0
-    assert lines[0].split() == ["skill", "cost", "requests", "share", "invocations", "avg/invocation"]
-    assert lines[1].split() == ["big", "$80.00", "2", "66.7%", "1", "$80.00"]
-    assert lines[2].split() == ["idle", "$20.00", "1", "16.7%", "0", "—"]
+    assert lines[0].split() == ["kind", "name", "cost", "requests", "share", "invocations", "avg/invocation"]
+    assert lines[1].split() == ["skill", "big", "$80.00", "2", "66.7%", "1", "$80.00"]
+    assert lines[2].split() == ["skill", "idle", "$20.00", "1", "16.7%", "0", "—"]
     assert len(lines) == 3  # "(no skill)" left out
 
 
-def test_skills_top_limits_rows(cenv):
+def test_the_skill_list_top_limits_rows(cenv):
     _, out, _ = _run(["--period", "week", "--top", "1"], cenv)
     assert len(out.splitlines()) == 2
 
 
-def test_skills_top_must_be_at_least_one(cenv):
+def test_the_skill_list_top_must_be_at_least_one(cenv):
     for bad in ("0", "-1"):
         with pytest.raises(SystemExit):
             _run(["--period", "week", "--top", bad], cenv)
 
 
-def test_skills_json_has_every_field(cenv):
+def test_the_skill_list_json_has_every_field(cenv):
     code, out, _ = _run(["--period", "week", "--json"], cenv)
     assert code == 0
     rows = json.loads(out)
-    assert rows[0] == {"skill": "big", "cost": pytest.approx(80), "requests": 2,
+    assert rows[0] == {"kind": "skill", "name": "big", "cost": pytest.approx(80), "requests": 2,
                        "share": pytest.approx(2 / 3), "invocations": 1,
                        "avg_per_invocation": pytest.approx(80)}
     assert rows[1]["avg_per_invocation"] is None

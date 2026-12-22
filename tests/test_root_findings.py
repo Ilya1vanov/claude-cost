@@ -166,8 +166,8 @@ def test_compact_takes_root_and_names_the_selection(env2):
 
 
 def test_drains_takes_root_and_names_the_selection(env2):
-    _, out, err = run(["drains", "--root", "work"], env2)
+    _, out, err = run(["drains", "list", "--root", "work"], env2)
     assert "Data roots: work" in err.splitlines() and "Data roots" not in out
-    assert "Drains:" in out
-    code, _, err = run(["drains", "--root", "nope"], env2)
+    assert out.split()[0] == "id"
+    code, _, err = run(["drains", "list", "--root", "nope"], env2)
     assert code == 1 and "unknown Data root 'nope'" in err

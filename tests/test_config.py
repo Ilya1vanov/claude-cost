@@ -44,7 +44,7 @@ def test_any_command_creates_the_file_and_defaults_apply(env, tmp_path):
 
 def test_config_prints_value_default_and_source(env):
     code, out, _ = run(["config", "set", "port", "9000"], env)
-    code, out, _ = run(["config"], env)
+    code, out, _ = run(["config", "list"], env)
     assert code == 0
     lines = {l.split(" = ")[0]: l for l in out.splitlines()}
     assert {"data_roots", "port", "top_n", "timezone", "prices", "desktop_session_stores", "spotlight_key_pattern"} <= set(lines)  # plus finding thresholds
@@ -205,7 +205,7 @@ def test_config_get_and_list_show_the_detected_value_and_source(mac, env):
     code, out, _ = run(["config", "get", "desktop_session_stores"], env)
     assert code == 0 and str(folder) in out and "default (detected)" in out
     assert "detected" not in run(["config", "get", "port"], env)[1]
-    line = next(l for l in run(["config"], env)[1].splitlines() if l.startswith("desktop_session_stores"))
+    line = next(l for l in run(["config", "list"], env)[1].splitlines() if l.startswith("desktop_session_stores"))
     assert str(folder) in line and "source: default (detected)" in line
 
 

@@ -432,7 +432,7 @@ class RankedSpend:
 
 @dataclass(frozen=True)
 class SkillSpend:
-    """One Skill's row of the top-skills query (the Dashboard card, `claude-cost skills`)."""
+    """One Skill's row of the top-skills query (the Dashboard card)."""
     skill: str
     cost: float
     requests: int
@@ -444,7 +444,7 @@ class SkillSpend:
 @dataclass(frozen=True)
 class ExtensionSpend:
     """One Extension's row of the top-extensions query (the Dashboard card, Explore,
-    `claude-cost extensions`)."""
+    `claude-cost extensions list`)."""
     kind: str  # "skill" or "agent"
     name: str
     cost: float

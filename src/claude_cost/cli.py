@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import dataclasses
 import json
 import os
 import shlex
@@ -30,7 +29,7 @@ from . import root_ops
 from .progress import Progress, quiet
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
-from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY, RENAMED_IDS
+from .findings import RENAMED_IDS, all_thresholds
 from .startup import KINDS as STARTUP_KINDS
 from .startup import DEFAULT_TOP as STARTUP_TOP
 from .query import DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PeriodComparison, QueryService
@@ -67,51 +66,6 @@ def _open(config: Config, selected: Sequence[DataRootInfo] | None = None, schema
                         thresholds=config.thresholds,
                         compare_model=config.fable_compare_model,
                         key_pattern=config.spotlight_key_pattern)
-
-
-def format_findings(findings) -> str:
-    """Drains then Opportunities; avoidable is per finding, never totalled."""
-    lines = []
-    for kind, heading in ((DRAIN, "Drains"), (OPPORTUNITY, "Opportunities")):
-        lines.append(f"{heading}:")
-        group = [f for f in findings if f.kind == kind]
-        for f in group:
-            avoid = "n/a" if f.avoidable is None else format_avoidable(f.avoidable, f.avoidable_high, f.estimated)
-            lines.append(f"  {f.title}: attributed ${f.attributed:.2f}, avoidable {avoid} "
-                         f"({len(f.requests)} requests, {len(f.sessions)} sessions)")
-            if f.formula:
-                lines.append(f"    {f.formula}" + (f" [{f.detail}]" if f.detail else ""))
-            if f.table:  # one line per row; a collapsible cell shows its summary
-                lines += ["    " + "  ".join(c if isinstance(c, str) else c.summary for c in row)
-                          for row in f.table.rows]
-        if not group:
-            lines.append("  none")
-    lines.append(NOT_ADDITIVE_NOTE)
-    return "\n".join(lines)
-
-
-def findings_json(findings) -> list[dict]:
-    """Findings in text order; avoidable stays a low-high range per finding, never totalled."""
-    return [{"id": f.id, "kind": f.kind, "title": f.title, "attributed": f.attributed,
-             "avoidable_low": f.avoidable,
-             "avoidable_high": None if f.avoidable is None else
-             (f.avoidable if f.avoidable_high is None else f.avoidable_high),
-             "estimated": f.estimated,
-             "requests": len(f.requests), "sessions": len(f.sessions),
-             "formula": f.formula, "detail": f.detail}
-            for kind in (DRAIN, OPPORTUNITY) for f in findings if f.kind == kind]
-
-
-def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
-               selected: Sequence[DataRootInfo] | None = None, as_json: bool = False, clock=None) -> int:
-    with _reporting(err, clock) as progress:
-        svc = _service(config, selected)
-        start = nouns.parse_start("--since", since, now, svc.tz) if since else None
-        _echo_filters(selected if selected is not None else config.roots, err,
-                      f"Period: {start.isoformat()} to {svc.today(now)} (custom)" if start else "Period: all time", svc=svc)
-        found = svc.findings(start, progress=progress)
-    print(json.dumps(findings_json(found), indent=2) if as_json else format_findings(found), file=out)
-    return 0
 
 
 def format_compact(analysis) -> str:
@@ -236,13 +190,6 @@ def _echo_filters(selected: Sequence[DataRootInfo], err, *lines: str, svc: Query
     _echo_last_ingest(svc, err)
 
 
-def _echo_scope(scope: nouns.Scope, err, svc: QueryService) -> None:
-    """A deprecated bare command's filters, the same lines its `list` prints (without a Sort line)."""
-    for line in scope.header_lines():
-        print(line, file=err)
-    _echo_last_ingest(svc, err)
-
-
 def cmd_today(config: Config, now: datetime, out, err, selected: Sequence[DataRootInfo],
               as_json: bool = False) -> int:
     svc = _service(config, selected)
@@ -301,78 +248,6 @@ def cmd_week(config: Config, now: datetime, out, err, selected: Sequence[DataRoo
     return 0
 
 
-def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: int | None,
-                   as_json: bool, kinds: tuple[str, ...], selected: Sequence[DataRootInfo],
-                   legacy_skills: bool = False, clock=None) -> int:
-    """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
-    with _reporting(err, clock) as progress:
-        svc = _service(config, selected)
-        current, _ = nouns.resolve_period_options(period, None, None, now, svc.tz)
-        _echo_scope(nouns.Scope(current, period, kinds, EXTENSION_KINDS, (),
-                                tuple(r.name for r in selected)), err, svc)
-        rows = svc.top_extensions(current, kinds, top, progress)
-    if as_json:
-        dicts = [dataclasses.asdict(r) for r in rows]
-        if legacy_skills:
-            dicts = [{"skill": d.pop("name"), **{k: v for k, v in d.items() if k != "kind"}} for d in dicts]
-        print(json.dumps(dicts, indent=2), file=out)
-        return 0
-    est = lambda r: "~" if r.kind == "mcp" else ""  # MCP result cost is an Estimated figure
-    avg = lambda r: "—" if r.avg_per_invocation is None else f"{est(r)}${r.avg_per_invocation:.2f}"
-    if legacy_skills:
-        width = max([len("skill")] + [len(r.name) for r in rows])
-        print(f"{'skill':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  {'invocations':>11}  "
-              f"{'avg/invocation':>14}", file=out)
-        for r in rows:
-            print(f"{r.name:<{width}}  {'$%.2f' % r.cost:>10}  {r.requests:>8}  {r.share:>6.1%}  "
-                  f"{r.invocations:>11}  {avg(r):>14}", file=out)
-        return 0
-    width = max([len("name")] + [len(r.name) for r in rows])
-    print(f"{'kind':<5}  {'name':<{width}}  {'cost':>10}  {'requests':>8}  {'share':>6}  "
-          f"{'invocations':>11}  {'avg/invocation':>14}", file=out)
-    for r in rows:
-        print(f"{r.kind:<5}  {r.name:<{width}}  {est(r) + '$%.2f' % r.cost:>10}  {r.requests:>8}  "
-              f"{r.share:>6.1%}  {r.invocations:>11}  {avg(r):>14}", file=out)
-    return 0
-
-
-_fmt_tokens, _count = nouns.fmt_tokens, nouns.fmt_count
-
-
-def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int | None, show_all: bool,
-                as_json: bool, kinds: tuple[str, ...] | None, selected: Sequence[DataRootInfo], clock=None) -> int:
-    """Startup items with their estimated tokens per start and Startup context cost. Only data goes
-    to stdout; the cut-list and empty-Period notes go to stderr."""
-    with _reporting(err, clock) as progress:
-        svc = _service(config, selected)
-        current, _ = nouns.resolve_period_options(period, None, None, now, svc.tz)
-        _echo_scope(nouns.Scope(current, period, kinds or STARTUP_KINDS, STARTUP_KINDS, (),
-                                tuple(r.name for r in selected)), err, svc)
-        report = svc.startup(current, kinds, progress)
-    rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
-    day = lambda epoch: svc.local_time(epoch).date().isoformat()
-    if not report.rows:
-        print(f"claude-cost: no startup items in {current}", file=err)
-    elif len(rows) < len(report.rows):
-        print(f"claude-cost: showing {len(rows)} of {len(report.rows)} startup items; "
-              "use --top N for more or --all for every one", file=err)
-    if as_json:
-        print(nouns.startup_json(report, rows, current, day), file=out)
-        return 0
-    if not rows:
-        return 0
-    money = lambda x: f"~${x:.2f}"
-    width = max([len("name")] + [len(r.name) for r in rows])
-    print(f"{'kind':<12}  {'name':<{width}}  {'tokens':>7}  {'cost':>8}  {'main':>8}  {'subagent':>8}  "
-          f"{'loaded':>6}  {'used':>4}  {'uses':>5}  last loaded", file=out)
-    for r in rows:
-        print(f"{r.kind:<12}  {r.name:<{width}}  {_fmt_tokens(r.tokens):>7}  {money(r.cost):>8}  "
-              f"{money(r.main_cost):>8}  {money(r.subagent_cost):>8}  "
-              f"{r.loaded:>6}  {_count(r.used):>4}  {_count(r.uses):>5}  {day(r.last_loaded)}", file=out)
-    print(f"claude-cost: unaccounted tokens {_fmt_tokens(report.unaccounted_median)} per start", file=err)
-    return 0
-
-
 def _kinds_parser(allowed: tuple[str, ...], example: str = ""):
     """An argparse type for a comma-separated `--kind` list drawn from `allowed`."""
     def parse(value: str) -> tuple[str, ...]:
@@ -400,31 +275,8 @@ def _list_by(noun: str, report: type[nouns.Report], item: str = "<item>", only: 
     return parse
 
 
-_startup_kinds = _kinds_parser(STARTUP_KINDS, "claude-cost startup --kind tool,system")
+_startup_kinds = _kinds_parser(STARTUP_KINDS, "claude-cost startup list --kind tool,system")
 _kinds = _kinds_parser(EXTENSION_KINDS)
-
-
-def cmd_prices(config: Config, now: datetime, out, err, as_json: bool = False) -> int:
-    svc = _service(config)
-    _echo_last_ingest(svc, err)
-    if as_json:
-        print(json.dumps({"prices": [{**dataclasses.asdict(r), "effective_from": r.effective_from.isoformat()}
-                                     for r in svc.price_table()],
-                          "unpriced": svc.unpriced_models()}, indent=2), file=out)
-        return 0
-    print("Prices in effect ($ per million tokens)", file=out)
-    print(f"{'model':<22}{'from':<12}{'input':>8}{'output':>8}{'write5m':>9}{'write1h':>9}"
-          f"{'read':>8}  note", file=out)
-    for r in svc.price_table():
-        note = " ".join(x for x in (r.tier_note, "(config)" if r.source == "config" else "") if x)
-        print(f"{r.model:<22}{r.effective_from.isoformat():<12}{r.input:>8.4g}{r.output:>8.4g}"
-              f"{r.cache_write_5m:>9.4g}{r.cache_write_1h:>9.4g}{r.cache_read:>8.4g}  {note}".rstrip(),
-              file=out)
-    fee = pricing.web_search_fee(svc.today(now))
-    print(f"web search: ${fee:g} per search (not tokens)", file=out)
-    unpriced = svc.unpriced_models()
-    print("Unpriced models found: " + (", ".join(unpriced) if unpriced else "none"), file=out)
-    return 0
 
 
 _summary_json = nouns.SpotlightsReport.row_json
@@ -1037,7 +889,7 @@ def cmd_root(args, config: Config, env: Mapping[str, str], now: datetime, out, e
 
 
 def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callable[[list[str]], object]) -> int:
-    """`config` shows every setting; get/set/path/edit work on the file. Works even if the file is broken."""
+    """`config list` shows every setting; get/set/path/edit work on the file. Works even if the file is broken."""
     config_mod.ensure_config_file(path, env)
     action = args.config_action
     if action == "path":
@@ -1064,9 +916,6 @@ def cmd_config(args, path, env: Mapping[str, str], out, err, run_editor: Callabl
             return 1
         return getattr(result, "returncode", 0) or 0
     else:
-        if action is None:
-            print("claude-cost: `claude-cost config` without a subcommand is deprecated; "
-                  "use `claude-cost config list`. It will be removed in the next major release.", file=err)
         _config_list(args, path, env, out)
     return 0
 
@@ -1110,6 +959,41 @@ def _unmarked(value: str) -> str:
     return value.removeprefix(_DASHED)
 
 
+_HELP = ("-h", "--help")
+# Nouns that once ran on their own, with flags of their own: what the old form's user runs now.
+_WAS_BARE = {noun: f"use `claude-cost {noun} list`" for noun in ("startup", "extensions", "prices", "config")}
+_WAS_BARE["drains"] = ("use `claude-cost drains list`, or `claude-cost drains show <id>` "
+                       "for a finding's formula")
+_SKILLS_REMOVED = "claude-cost: `claude-cost skills` was removed; use `claude-cost extensions list --kind skill`"
+
+
+class _Parser(argparse.ArgumentParser):
+    """Flags are written in full. `add_subparsers` builds with this class too, so it holds everywhere."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+
+def _subparsers(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    return next((a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {})
+
+
+def _shortened_flag(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
+    """The line for a flag written short, naming each flag it could be. argparse only says the
+    top-level parser does not recognise it, so this follows `argv` down to the subcommand's flags."""
+    for word in argv:
+        if word == "--":
+            break
+        parser = _subparsers(parser).get(word, parser)
+        name = word.split("=", 1)[0]
+        flags = parser._option_string_actions
+        if not name.startswith("--") or name in flags:
+            continue
+        full = sorted(f for f, a in flags.items() if f.startswith(name) and a.help != argparse.SUPPRESS)
+        if full:
+            return f"claude-cost: unknown flag {name}; flags are not shortened: use {' or '.join(full)}"
+    return None
+
+
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
          now: datetime | None = None, out=None, err=None, run_server: Callable | None = None,
          open_browser: Callable[[str], object] = webbrowser.open,
@@ -1124,7 +1008,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     env = os.environ if env is None else env
     out = out or sys.stdout
     err = err or sys.stderr
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="claude-cost",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Multi-value flags (--root, --session, --project, --include, --kind, --sort) repeat the flag: --root a --root b.\n"
@@ -1138,21 +1022,20 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     def add_root(p, help=root_help):
         p.add_argument("--root", action="append", default=[], help=help)
 
-    def add_cmd(subs, name, text, *examples, more=""):
-        return subs.add_parser(name, help=text, description=text + more, formatter_class=argparse.RawDescriptionHelpFormatter,
+    def add_cmd(subs, name, text, *examples, more="", short=None):
+        """`short` is the command's line in its noun's help, when `text` is longer than one."""
+        return subs.add_parser(name, help=short or text, description=text + more, formatter_class=argparse.RawDescriptionHelpFormatter,
                                epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
 
-    def add_show_args(p, item_help, helps=None, since_default=None, metavar=None, item_type=str):
-        """`show`'s options, unset by default so `<noun> --period month show x` keeps what the parent read.
-        `helps`: (--period, --since, --until) help when the noun's differs; `since_default=argparse.SUPPRESS`
-        when the parent also takes `--since` (`drains`), or the parent's value is overwritten."""
+    def add_show_args(p, item_help, helps=None, metavar=None, item_type=str):
+        """`show`'s options. `helps`: (--period, --since, --until) help when the noun's differs."""
         p.add_argument("item", metavar=metavar, type=item_type, help=item_help)
         period_text, since_text, until_text = helps or (period_help, since_help, until_help)
-        p.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=argparse.SUPPRESS, help=period_text)
-        p.add_argument("--since", metavar="TIME|Nd", default=since_default, help=since_text)
+        p.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_text)
+        p.add_argument("--since", metavar="TIME|Nd", help=since_text)
         p.add_argument("--until", metavar="TIME", help=until_text)
-        p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
-        p.add_argument("--root", action="append", default=argparse.SUPPRESS, help=root_help)
+        p.add_argument("--json", action="store_true", help=json_help)
+        add_root(p)
 
     def add_no_by(p, noun, report, item="<item>"):
         """A `list` with no Breakdown: `--by` is taken only to say where one is, and is in no help."""
@@ -1197,9 +1080,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                        help="deprecated: use --sort KEY:asc|desc; works only with a single --sort that has no direction")
 
     def add_group(subs, name, text, dest, *examples):
-        group = subs.add_parser(name, help=text, description=text, formatter_class=argparse.RawDescriptionHelpFormatter,
-                                epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
-        return group, group.add_subparsers(dest=dest)
+        group = add_cmd(subs, name, text, *examples)
+        return group, group.add_subparsers(dest=dest, title="subcommands")
     json_help = "print JSON on stdout instead of text"
     changed_json_help = json_help + ": one object with id, name, key, kind, locked (default: the id)"
     root_json_help = json_help + ": the object `root list --json` prints (default: the name)"
@@ -1215,27 +1097,23 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p = add_cmd(sub, name, text, *examples)
         add_root(p)
         p.add_argument("--json", action="store_true", help=json_help)
-    drains_text = "Drains and Opportunities (all time unless you choose a Period)"
-    p_drains = add_cmd(sub, "drains", drains_text + ". Bare `drains` is deprecated: use `drains list` or `drains show`",
-                       "claude-cost drains list", "claude-cost drains show cold-resume")
-    p_drains.add_argument("--since", help="only requests from this date (2026-10-01), time (2026-10-01T09:00) or N days back (7d)")
-    add_root(p_drains)
-    p_drains.add_argument("--json", action="store_true", help=json_help)
-    p_drains_sub = p_drains.add_subparsers(dest="drains_action", title="subcommands")
+    _, p_drains_sub = add_group(
+        sub, "drains", "Drains and Opportunities (all time unless you choose a Period)", "drains_action",
+        "claude-cost drains list", "claude-cost drains show cold-resume")
     p_compact = add_cmd(sub, "compact", "show the learned Compact threshold per model (stderr echoes `Period: all time` and `Data roots:`)",
                         "claude-cost compact", "claude-cost compact --json")
     p_compact.add_argument("--json", action="store_true", help=json_help)
     add_root(p_compact)
     ext_text = ("spend by Extension (skills, agents and MCP servers; MCP cost "
                 "is an estimate): cost, share, invocations and average per invocation")
-    p_ext = add_cmd(sub, "extensions", ext_text + ". Bare `extensions` is deprecated: use `extensions list`",
-                    "claude-cost extensions list", "claude-cost extensions list --kind skill,mcp --top 5 --json")
-    p_ext_sub = p_ext.add_subparsers(dest="extensions_action", title="subcommands")
+    _, p_ext_sub = add_group(sub, "extensions", ext_text, "extensions_action",
+                              "claude-cost extensions list",
+                              "claude-cost extensions list --kind skill,mcp --top 5 --json")
     p_ext_list = add_cmd(p_ext_sub, "list", ext_text,
                          "claude-cost extensions list", "claude-cost extensions list --sort invocations:asc --sort cost:desc --top 5",
                          "claude-cost extensions list --since 2026-10-01 --until 2026-10-31",
-                         "claude-cost extensions list --started-since 2026-10-01T21:00 --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
-    p_skills = add_cmd(sub, "skills", "deprecated: use `extensions list --kind skill`", "claude-cost skills --top 5")
+                         "claude-cost extensions list --started-since 2026-10-01T21:00 --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
+                         short="spend by skill, agent and MCP server")
     period_help = "the Period, as on the dashboard, or all for all time (default " + DEFAULT_PERIOD_MODE + ")"
     since_help = ("a custom Period from this date (2026-10-01), this time (2026-10-01T09:00[:SS], with an optional "
                   "Z or ±HH:MM, else in the configured timezone) or N days back (7d), through today or --until; "
@@ -1244,22 +1122,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                   "(2026-10-31T18:00), left out; needs --since")
     kind_help = "only this kind: " + ", ".join(EXTENSION_KINDS) + " (default all)"
     startup_kind_help = "only this kind: " + ", ".join(STARTUP_KINDS) + " (default all)"
-    for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
-        p_cmd.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=DEFAULT_PERIOD_MODE, help=period_help)
-        add_top(p_cmd, f"only the N costliest {noun}")
-        p_cmd.add_argument("--json", action="store_true", help=json_help)
-        add_root(p_cmd)
-    p_ext.set_defaults(period=None)  # None: not given, so `list` can refuse it next to --since/--until
-    p_ext.add_argument("--kind", action="append", type=_kinds, metavar="KIND", help=kind_help)
-    # `list` repeats the flags without defaults, so `extensions --top 3 list` keeps what the parent read
-    keep = argparse.SUPPRESS
-    p_ext_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=keep, help=period_help)
+    p_ext_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
     p_ext_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
     p_ext_list.add_argument("--until", metavar="TIME", help=until_help)
-    add_top(p_ext_list, "only the first N rows, after sorting", default=keep)
-    p_ext_list.add_argument("--json", action="store_true", default=keep, help=json_help)
-    p_ext_list.add_argument("--root", action="append", default=keep, help=root_help)
-    p_ext_list.add_argument("--kind", action="append", type=_kinds, dest="list_kind", metavar="KIND", help=kind_help)
+    add_top(p_ext_list, "only the first N rows, after sorting")
+    p_ext_list.add_argument("--json", action="store_true", help=json_help)
+    add_root(p_ext_list)
+    p_ext_list.add_argument("--kind", action="append", type=_kinds, metavar="KIND", help=kind_help)
     add_session(p_ext_list)
     add_project(p_ext_list)
     add_started_since(p_ext_list)
@@ -1271,7 +1140,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                          "claude-cost extensions show grilling",
                          "claude-cost extensions show grilling --by model --json",
                          "claude-cost extensions show grilling --by session --project ~/code/app --started-since 7d",
-                         "claude-cost extensions show grilling --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
+                         "claude-cost extensions show grilling --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
+                         short="one skill, agent or MCP server")
     add_show_args(p_ext_show, "an Extension: its name, or kind/name (skill, agent, mcp) when the name alone "
                               "matches more than one kind in the selected Data roots, whatever the Period and filters")
     add_session(p_ext_show)
@@ -1288,39 +1158,28 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "for the system prompt, reminders and instruction files, whose use cannot be seen). Token counts are estimates, so every figure "
         "that depends on one is shown with a leading ~ (JSON: fields named est_*). Costliest first, "
         f"{STARTUP_TOP} rows by default. For what using an Extension cost see `extensions`; "
-        "for waste to remove see `drains`")
-    p_startup = add_cmd(
-        sub, "startup", startup_text + ". Bare `startup` is deprecated: use `startup list`",
+        "for waste to remove see `drains list`")
+    _, p_startup_sub = add_group(
+        sub, "startup", startup_text, "startup_action",
         "claude-cost startup list", "claude-cost startup list --kind tool --top 10",
         "claude-cost startup list --period month --all --json")
-    p_startup_sub = p_startup.add_subparsers(dest="startup_action", title="subcommands")
     p_startup_list = add_cmd(
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
         "claude-cost startup list", "claude-cost startup list --by plugin --sort tokens --top 10",
         "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json",
         "claude-cost startup list --started-since 2026-10-01T21:00 --project . "
-        "--session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
-    p_startup.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=DEFAULT_PERIOD_MODE,
-                           help=period_help)
-    p_startup.set_defaults(period=None)
-    p_startup.add_argument("--kind", action="append", type=_startup_kinds, metavar="KIND", help=startup_kind_help)
-    startup_rows = p_startup.add_mutually_exclusive_group()
-    add_top(startup_rows, f"only the N costliest items (default {STARTUP_TOP})")
-    startup_rows.add_argument("--all", action="store_true", help="every item, however many")
-    p_startup.add_argument("--json", action="store_true", help=json_help)
-    add_root(p_startup)
-    # `list` repeats the flags without defaults, so `startup --top 3 list` keeps what the parent read
-    p_startup_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=keep,
-                                help=period_help)
-    p_startup_list.add_argument("--kind", action="append", type=_startup_kinds, dest="list_kind", metavar="KIND",
+        "--session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
+                             short="Startup items with their tokens, cost and use")
+    p_startup_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
+    p_startup_list.add_argument("--kind", action="append", type=_startup_kinds, metavar="KIND",
                                 help=startup_kind_help)
     p_startup_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
     p_startup_list.add_argument("--until", metavar="TIME", help=until_help)
     startup_list_rows = p_startup_list.add_mutually_exclusive_group()
-    add_top(startup_list_rows, f"only the first N rows, after sorting (default {STARTUP_TOP})", default=keep)
-    startup_list_rows.add_argument("--all", action="store_true", default=keep, help="every item, however many")
-    p_startup_list.add_argument("--json", action="store_true", default=keep, help=json_help)
-    p_startup_list.add_argument("--root", action="append", default=keep, help=root_help)
+    add_top(startup_list_rows, f"only the first N rows, after sorting (default {STARTUP_TOP})")
+    startup_list_rows.add_argument("--all", action="store_true", help="every item, however many")
+    p_startup_list.add_argument("--json", action="store_true", help=json_help)
+    add_root(p_startup_list)
     add_session(p_startup_list)
     add_project(p_startup_list)
     add_started_since(p_startup_list)
@@ -1345,7 +1204,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost startup show instructions//abs/path/CLAUDE.md --period month",
         "claude-cost startup show reminders --json",
         "claude-cost startup show mcp/gh --by project --project app --project lib --started-since 7d --json",
-        "claude-cost startup show mcp/gh --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
+        "claude-cost startup show mcp/gh --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
+                             short="one Startup item: tokens, cost and use")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
                                   "instructions, reminders) when the name alone matches more than one kind in the selected Data roots, whatever the Period and filters")
     add_session(p_startup_show)
@@ -1365,19 +1225,20 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains list --sort avoidable --top 5",
         "claude-cost drains list --sort kind:desc --sort attributed",
         "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
-        "claude-cost drains list --until 2026-10-31 --project . --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
+        "claude-cost drains list --until 2026-10-31 --project . --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
+                            short="Drains then Opportunities, in one table")
     drains_helps = ("a Period preset, as on the dashboard, or all for all time (default: all time)", since_help,
                     "count up to this date (2026-10-31), included, or this time (2026-10-31T18:00), left out; "
                     "alone it means all time up to there")
-    p_drains_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=keep, help=drains_helps[0])
-    p_drains_list.add_argument("--since", metavar="TIME|Nd", default=keep, help=drains_helps[1])
+    p_drains_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=drains_helps[0])
+    p_drains_list.add_argument("--since", metavar="TIME|Nd", help=drains_helps[1])
     p_drains_list.add_argument("--until", metavar="TIME", help=drains_helps[2])
     add_session(p_drains_list)
     add_project(p_drains_list)
     add_started_since(p_drains_list)
     add_top(p_drains_list, "only the first N rows, after sorting")
-    p_drains_list.add_argument("--json", action="store_true", default=keep, help=json_help)
-    p_drains_list.add_argument("--root", action="append", default=keep, help=root_help)
+    p_drains_list.add_argument("--json", action="store_true", help=json_help)
+    add_root(p_drains_list)
     add_sort(p_drains_list, nouns.DrainsReport, "default: Drains then Opportunities, in detector order; "
                                                 "avoidable ranks by its lower bound", "; sorting happens before --top")
     add_no_by(p_drains_list, "drains", nouns.DrainsReport)
@@ -1389,9 +1250,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains show cold-resume",
         "claude-cost drains show cold-resume --since 2026-10-01 --until 2026-10-31",
         "claude-cost drains show cold-resume --by project --json",
-        "claude-cost drains show unused-startup-item --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
+        "claude-cost drains show unused-startup-item --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
+                            short="one Drain or Opportunity, with its formula")
     add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)",
-                  helps=drains_helps, since_default=keep)
+                  helps=drains_helps)
     add_session(p_drains_show)
     add_project(p_drains_show)
     add_started_since(p_drains_show)
@@ -1420,12 +1282,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
               "claude-cost project show app --since 30d --json"),
              "a Project: the name `project list` prints, its folder's path (absolute, ~ or ./), or the folder "
              "name Claude Code encodes it as", _unmarked)):
-        group, group_sub = add_group(sub, noun, f"list and show {report.plural} with their cost", f"{noun}_action",
-                                     f"claude-cost {noun} list", show_examples[0])
+        _, group_sub = add_group(sub, noun, f"list and show {report.plural} with their cost", f"{noun}_action",
+                                 f"claude-cost {noun} list", show_examples[0])
         column_note = (". The Project is where the first counted Request was filed" if noun == "session" else "")
         p_list = add_cmd(group_sub, "list", text + ". Costliest first, 30 rows; times are to the minute "
                          "(--json: ISO 8601). Started and last activity are the first and latest Request "
-                         "ever, the other figures count the Period" + column_note, *list_examples)
+                         "ever, the other figures count the Period" + column_note, *list_examples,
+                         short=f"{report.plural} with their cost, costliest first")
         p_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
         p_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
         p_list.add_argument("--until", metavar="TIME", help=until_help)
@@ -1440,31 +1303,26 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         add_no_by(p_list, noun, report, f"<{noun}>")
         p_show = add_cmd(group_sub, "show", f"one {noun.title()}: the fields of its `{noun} list` row. A known one "
                          "with nothing in the Period exits 0, prints no text (--json: zero figures) and says on "
-                         "stderr when it was last active", *show_examples)
+                         "stderr when it was last active", *show_examples,
+                         short=f"one {noun.title()}")
         add_show_args(p_show, item_help, metavar=noun, item_type=item_type)
-        p_show.set_defaults(period=None, json=False, root=[])
         p_show.add_argument("--by", choices=report.by, metavar="DIM",
                             help="one row per value of a dimension, with cost, requests and share: "
                                  + ", ".join(report.by))
         add_include_none(p_show)
-        if noun == "session":
-            p_session = group
-        else:
-            p_project = group
     prices_text = "the price table in effect ($ per million tokens), the web search fee and unpriced models"
-    p_prices = add_cmd(sub, "prices", prices_text + ". Bare `prices` is deprecated: use `prices list`",
-                       "claude-cost prices list", "claude-cost prices show claude-opus-5-5")
-    p_prices.add_argument("--json", action="store_true", help=json_help)
-    p_prices_sub = p_prices.add_subparsers(dest="prices_action", title="subcommands")
+    _, p_prices_sub = add_group(sub, "prices", prices_text, "prices_action",
+                                "claude-cost prices list", "claude-cost prices show claude-opus-5-5")
     p_prices_list = add_cmd(p_prices_sub, "list", prices_text,
                             "claude-cost prices list", "claude-cost prices list --sort output --json",
-                            "claude-cost prices list --sort output:asc --sort model")
-    p_prices_list.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
+                            "claude-cost prices list --sort output:asc --sort model",
+                            short="the price table in effect")
+    p_prices_list.add_argument("--json", action="store_true", help=json_help)
     add_sort(p_prices_list, nouns.PricesReport, "default model")
     p_prices_show = add_cmd(p_prices_sub, "show", "every dated price row of one model id",
                             "claude-cost prices show claude-opus-5-5", "claude-cost prices show claude-opus-5-5 --json")
     p_prices_show.add_argument("item", metavar="model", help="a model id exactly as `prices list` prints it")
-    p_prices_show.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
+    p_prices_show.add_argument("--json", action="store_true", help=json_help)
     p_ingest = add_cmd(sub, "ingest", "read new transcript data into the store; the reporting commands and `spotlight` show the store "
                        "as of the last ingest, so run this for fresh figures",
                        "claude-cost ingest", "claude-cost ingest --rebuild", "claude-cost ingest --json")
@@ -1489,7 +1347,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                       "claude-cost serve", "claude-cost serve --browser none")
     p_serve.add_argument("--browser", choices=["default", "none"],
                          help="none: don't open a browser (also BROWSER=none)")
-    spot, spot_sub = add_group(sub, "spotlight", "list, show, create and edit Spotlights", "spotlight_action",
+    spot_short = {"restore-key": "show a Dismissed key's Auto-spotlight again",
+                  "rename": "rename a Spotlight", "lock": "lock an Auto-spotlight",
+                  "unlock": "unlock an Auto-spotlight", "search": "find sessions by key or text",
+                  "add": "pick sessions, accepting suggestions", "remove": "unpick sessions",
+                  "restore": "restore an Auto-spotlight's Dismissed sessions"}
+    _, spot_sub = add_group(sub, "spotlight", "list, show, create and edit Spotlights", "spotlight_action",
                               "claude-cost spotlight list", "claude-cost spotlight show Checkout",
                               "claude-cost spotlight create Checkout")
     sp = add_cmd(spot_sub, "list", "every Spotlight with its total",
@@ -1501,7 +1364,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_root(sp)
     for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
                              ("restore-key", "show a Dismissed key's Auto-spotlight again (does nothing if not dismissed)")):
-        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1")
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1", short=spot_short.get(action))
         sp.add_argument("key", help="the key of an Auto-spotlight")
         add_changed_json(sp)
     sp = add_cmd(spot_sub, "show", "one Spotlight: included Spotlights and sessions",
@@ -1510,14 +1373,14 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_root(sp)
     sp.add_argument("--json", action="store_true", help=json_help)
     sp = add_cmd(spot_sub, "rename", "rename a Spotlight (any Spotlight, to a non-empty name)",
-                 "claude-cost spotlight rename Checkout Payments")
+                 "claude-cost spotlight rename Checkout Payments", short=spot_short["rename"])
     sp.add_argument("name", metavar="spotlight", help="id, key or unique name")
     sp.add_argument("new_name", help="the new name")
     add_changed_json(sp)
     for action, helptext in (("lock", "lock an Auto-spotlight: its Key matches become Picked sessions and "
                                       "sessions carrying its key are only suggested"),
                              ("unlock", "unlock an Auto-spotlight: Key matches join automatically again")):
-        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1")
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1", short=spot_short[action])
         sp.add_argument("name", metavar="spotlight", help="id or key of an Auto-spotlight")
         add_changed_json(sp)
     sp = add_cmd(spot_sub, "suggestions", "every pending Suggested session, grouped by key",
@@ -1528,7 +1391,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                  "claude-cost spotlight search checkout", "claude-cost spotlight search PROJ-1 --json",
                  more="\n\nPick every match for a Spotlight (search --json prints a list of objects with an id):\n"
                       "  claude-cost spotlight search PROJ-1 --json | jq -r '.[].id' \\\n"
-                      "    | xargs -r claude-cost spotlight add Checkout")
+                      "    | xargs -r claude-cost spotlight add Checkout", short=spot_short["search"])
     sp.add_argument("text", help="a key or words to look for")
     add_root(sp)
     sp.add_argument("--json", action="store_true", help=json_help)
@@ -1557,7 +1420,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
                              ("restore", "restore an Auto-spotlight's Dismissed sessions (does nothing if none)")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout 1a2b3c4d 5e6f7a8b",
-                     more=pipe_more[action])
+                     more=pipe_more[action], short=spot_short[action])
         sp.add_argument("name", metavar="spotlight", help="id, key or unique name of the Spotlight")
         sp.add_argument("session", nargs="+", help="session id (one or more)")
         add_changed_json(sp)
@@ -1566,10 +1429,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         sp.add_argument("name", metavar="spotlight", help="id, key or unique name of the including Spotlight")
         sp.add_argument("other", nargs="+", metavar="spotlight", help="id, key or unique name of a Spotlight (one or more)")
         add_changed_json(sp)
-    root, root_sub = add_group(sub, "root", "list, add, rename and remove Data roots", "root_action",
+    _, root_sub = add_group(sub, "root", "list, add, rename and remove Data roots", "root_action",
                                "claude-cost root list", "claude-cost root add ~/.claude-work --name work")
     sp = add_cmd(root_sub, "add", "add a Data root and read it (an existing one is read again)",
-                 "claude-cost root add ~/.claude-work --name work")
+                 "claude-cost root add ~/.claude-work --name work", short="add a Data root and read it")
     sp.add_argument("path", help="the Data root's folder (a Claude config folder)")
     sp.add_argument("--name", help="a unique name (default: the account email, then the folder name)")
     sp.add_argument("--desktop-store", help="Desktop session store folder of this root")
@@ -1580,35 +1443,56 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp.add_argument("new_name", help="the new name")
     add_changed_json(sp, root_json_help)
     sp = add_cmd(root_sub, "remove", "remove a Data root and delete its requests from the store",
-                 "claude-cost root remove work --dry-run", "claude-cost root remove work --yes")
+                 "claude-cost root remove work --dry-run", "claude-cost root remove work --yes",
+                 short="remove a Data root and its requests")
     sp.add_argument("root", help="name or path")
     sp.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     sp.add_argument("--dry-run", action="store_true", help="print what would be removed and change nothing")
     sp.add_argument("--json", action="store_true", help=root_json_help + "; with --dry-run it adds dry_run and requests")
     add_cmd(root_sub, "list", "every Data root: name, path, account and Desktop session store",
-            "claude-cost root list", "claude-cost root list --json") \
+            "claude-cost root list", "claude-cost root list --json", short="every Data root and its account") \
         .add_argument("--json", action="store_true", help=json_help)
-    cfg = add_cmd(sub, "config", "list or change settings in config.toml. "
-                  "Bare `config` is deprecated: use `config list`",
-                  "claude-cost config list", "claude-cost config list --json")
-    cfg.add_argument("--json", action="store_true", help=json_help)
-    cfg_sub = cfg.add_subparsers(dest="config_action", title="subcommands")
+    _, cfg_sub = add_group(sub, "config", "list or change settings in config.toml", "config_action",
+                           "claude-cost config list", "claude-cost config get port")
     cfg_list = add_cmd(cfg_sub, "list", "print every setting with its default and source",
                        "claude-cost config list", "claude-cost config list --json")
-    cfg_list.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
+    cfg_list.add_argument("--json", action="store_true", help=json_help)
     add_cmd(cfg_sub, "path", "print the config file location", "claude-cost config path")
     add_cmd(cfg_sub, "edit", "open the config file in $EDITOR", "claude-cost config edit")
     cfg_get = add_cmd(cfg_sub, "get", "print one setting",
                       "claude-cost config get port", "claude-cost config get port --json")
-    cfg_get.add_argument("key", help="the setting's name (see `claude-cost config`)")
-    cfg_get.add_argument("--json", action="store_true", default=argparse.SUPPRESS,  # keep `config --json get`
-                         help=json_help)
+    cfg_get.add_argument("key", help="the setting's name (see `claude-cost config list`)")
+    cfg_get.add_argument("--json", action="store_true", help=json_help)
     cfg_set = add_cmd(cfg_sub, "set", "validate and write one setting", "claude-cost config set timezone UTC", "claude-cost config set port 9321 --json")
-    cfg_set.add_argument("key", help="the setting's name (see `claude-cost config`)")
+    cfg_set.add_argument("key", help="the setting's name (see `claude-cost config list`)")
     cfg_set.add_argument("value", help="the new value")
-    cfg_set.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
-                         help=json_help)
-    args = parser.parse_args(_mark_project_keys(list(sys.argv[1:] if argv is None else argv)))
+    cfg_set.add_argument("--json", action="store_true", help=json_help)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    noun = argv[0] if argv else None
+    wants_help = any(a in _HELP for a in argv)
+    if noun == "skills":
+        print(_SKILLS_REMOVED, file=out if wants_help else err)
+        return 0 if wants_help else 2
+    if noun in _WAS_BARE:
+        group = _subparsers(parser)[noun]
+        at = next((i for i, a in enumerate(argv) if i and a in _subparsers(group)), None)
+        early = argv[1:at]
+        if wants_help:
+            if early and early[0].startswith("-") and early[0] not in _HELP:  # drop them: help still works
+                argv = [noun, *([argv[at]] if at else []), "--help"]
+        elif at and early and early[0].startswith("-"):
+            command = shlex.join(["claude-cost", noun, argv[at], *early, *argv[at + 1:]])
+            print(f"claude-cost: put flags after the subcommand: `{command}`", file=err)
+            return 2
+        elif at is None and (not early or early[0].startswith("-")):
+            group.print_help(err)
+            print(f"claude-cost: `claude-cost {noun}` needs a subcommand; {_WAS_BARE[noun]}", file=err)
+            return 2
+    shortened = None if wants_help else _shortened_flag(parser, argv)
+    if shortened:
+        print(shortened, file=err)
+        return 2
+    args = parser.parse_args(_mark_project_keys(argv))
     if getattr(args, "drains_action", None) == "show" and (new := RENAMED_IDS.get(args.item)):
         print(f"claude-cost: the finding id {args.item} is now {new}; run: claude-cost drains show {new}", file=err)
         return 2
@@ -1617,18 +1501,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         print(f"claude-cost: --include-none needs a split that can have a (none) row: add {wanted}, "
               "or drop --include-none", file=err)
         return 2
-    if args.command in ("extensions", "startup"):
-        # `--kind` may come before and after the subcommand: both lists count, each kind once
-        given = [k for group in (args.kind or []) + (getattr(args, "list_kind", None) or []) for k in group]
-        args.kind = tuple(dict.fromkeys(given)) or (EXTENSION_KINDS if args.command == "extensions" else None)
-    for missing, group in ((args.command is None, parser),
-                           (args.command == "spotlight" and args.spotlight_action is None, spot),
-                           (args.command == "root" and args.root_action is None, root),
-                           (args.command == "session" and args.session_action is None, p_session),
-                           (args.command == "project" and args.project_action is None, p_project)):
-        if missing:
-            group.print_help(err)
-            return 2
+    if hasattr(args, "kind"):  # a repeated `--kind`: each kind once
+        given = tuple(dict.fromkeys(k for group in args.kind or [] for k in group))
+        args.kind = given or (EXTENSION_KINDS if args.command == "extensions" else None)
+    # a noun given no subcommand; `--` before it gets past the check above
+    if args.command is None or getattr(args, f"{args.command}_action", "") is None:
+        _subparsers(parser).get(args.command, parser).print_help(err)
+        return 2
 
     try:
         if args.command == "config":
@@ -1666,7 +1545,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
 def _run_drains(args, config, now_fn, env, err, out, selected, clock) -> int:
     common = dict(open_service=_opener(config, selected), filters=_filter_values(args, env),
-                  now=now_fn, preset=getattr(args, "period", None),
+                  now=now_fn, preset=args.period,
                   as_json=args.json, selected=selected, out=out, err=err, reporting=lambda: _reporting(err, clock))
     if args.drains_action == "show":
         return nouns.run_show(nouns.DrainsReport(), args.item, since=args.since, until=args.until, by=args.by,
@@ -1695,16 +1574,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         if args.command == "compact":
             return cmd_compact(config, out, err, selected, args.json)
         if args.command == "drains":
-            if args.drains_action:
-                return _run_drains(args, config, now_fn, env, err, out, selected, clock)
-            print("claude-cost: `claude-cost drains` without a subcommand is deprecated; "
-                  "use `claude-cost drains list` or `claude-cost drains show <id>`. "
-                  "It will be removed in the next major release.", file=err)
-            try:
-                return cmd_drains(config, now_fn(), out, err, args.since, selected, args.json, clock)
-            except nouns.PeriodError as e:
-                print(f"claude-cost: {e}", file=err)
-                return 2
+            return _run_drains(args, config, now_fn, env, err, out, selected, clock)
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected,
                                                                     args.json)
     if args.command == "startup":
@@ -1715,7 +1585,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 filters=_filter_values(args, env), by=args.by, include_none=args.include_none)
-        if args.startup_action == "list":
+        else:
             return nouns.run_list(
                 nouns.StartupPluginsReport(args.include_none) if args.by else nouns.StartupReport(),
                 open_service=_opener(config, selected),
@@ -1723,10 +1593,6 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 filters=_filter_values(args, env))
-        print("claude-cost: `claude-cost startup` without a subcommand is deprecated; "
-              "use `claude-cost startup list`. It will be removed in the next major release.", file=err)
-        return cmd_startup(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.all, args.json,
-                           args.kind, selected, clock)
     if args.command in ("session", "project"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         report = nouns.SessionsReport() if args.command == "session" else nouns.ProjectsReport(config_mod.home(env))
@@ -1746,35 +1612,21 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 filters=_filter_values(args, env), by=args.by, include_none=args.include_none)
-        if args.extensions_action == "list":
+        else:
             return nouns.run_list(
                 nouns.ExtensionsReport(), open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 filters=_filter_values(args, env))
-        print("claude-cost: `claude-cost extensions` without a subcommand is deprecated; "
-              "use `claude-cost extensions list`. It will be removed in the next major release.", file=err)
-        return cmd_extensions(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.json,
-                              args.kind, selected, clock=clock)
-    if args.command == "skills":
-        print("`claude-cost skills` is deprecated; use `claude-cost extensions list --kind skill`. "
-              "It will be removed in the next major release.", file=err)
-        selected = select_roots(config.roots, args.root, config_mod.home(env))
-        return cmd_extensions(config, now_fn(), out, err, args.period, args.top, args.json, ("skill",),
-                              selected, legacy_skills=True, clock=clock)
     if args.command == "prices":
-        if args.prices_action:
-            common = dict(open_service=lambda progress: _service(config, None),
-                          now=now_fn, preset=None, as_json=args.json, selected=[],
-                          out=out, err=err, reporting=lambda: _reporting(err, clock))
-            if args.prices_action == "show":
-                return nouns.run_show(nouns.PricesReport(), args.item, **common)
-            return nouns.run_list(nouns.PricesReport(), kinds=None, sort=args.sort, order=args.order, top=None,
-                                  **common)
-        print("claude-cost: `claude-cost prices` without a subcommand is deprecated; "
-              "use `claude-cost prices list`. It will be removed in the next major release.", file=err)
-        return cmd_prices(config, now_fn(), out, err, args.json)
+        common = dict(open_service=lambda progress: _service(config, None),
+                      now=now_fn, preset=None, as_json=args.json, selected=[],
+                      out=out, err=err, reporting=lambda: _reporting(err, clock))
+        if args.prices_action == "show":
+            return nouns.run_show(nouns.PricesReport(), args.item, **common)
+        return nouns.run_list(nouns.PricesReport(), kinds=None, sort=args.sort, order=args.order, top=None,
+                              **common)
     if args.command == "spotlight":
         try:
             if args.spotlight_action == "list" and args.dismissed:

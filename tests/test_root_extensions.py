@@ -77,8 +77,8 @@ def env2(two, configure):
     return env
 
 
-@pytest.mark.parametrize("argv", [["extensions"], ["skills"]])
-def test_extensions_and_skills_take_root(env2, argv):
+@pytest.mark.parametrize("argv", [["extensions", "list"], ["extensions", "list", "--kind", "skill"]])
+def test_extensions_list_takes_root(env2, argv):
     code, out, err = run(argv + ["--json", "--root", "quiet"], env2)
     assert code == 0 and json.loads(out) == []
     assert "Data roots: quiet" in err.splitlines()
@@ -88,11 +88,11 @@ def test_extensions_and_skills_take_root(env2, argv):
 
 
 def test_extensions_without_root_counts_both_and_names_the_roots(env2):
-    code, out, err = run(["extensions", "--json"], env2)
+    code, out, err = run(["extensions", "list", "--json"], env2)
     assert code == 0 and len(json.loads(out)) == 3
     assert "Data roots: busy, quiet" in err.splitlines()
 
 
 def test_extensions_with_an_unmatched_root_exits_with_an_error(env2):
-    code, out, err = run(["extensions", "--root", "nope"], env2)
+    code, out, err = run(["extensions", "list", "--root", "nope"], env2)
     assert code == 1 and out == "" and "nope" in err

@@ -88,11 +88,6 @@ def test_period_and_root_apply_to_show(env):
     assert code == 0 and "Period: 2026-10-01 to 2026-10-30 (month)" in err.splitlines()
 
 
-def test_options_before_the_name_still_apply(env):
-    code, _, err = run(["extensions", "--period", "month", "show", "skill/review"], env)
-    assert code == 0 and "(month)" in err
-
-
 # --- startup show ---
 
 def test_startup_show_prints_a_field_block(env):

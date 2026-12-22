@@ -39,7 +39,7 @@ def forget_results(env):
 
 
 def test_drains_show_a_bar_that_advances_once_per_detector(seeded):
-    code, out, err = run(["drains"], seeded, Terminal())
+    code, out, err = run(["drains", "list"], seeded, Terminal())
     from claude_cost import findings
     n = len(findings.all_findings())
     shown = [p for p in err.split("\r\x1b[K") if "Finding Drains and Opportunities [" in p]
@@ -49,31 +49,20 @@ def test_drains_show_a_bar_that_advances_once_per_detector(seeded):
 
 
 def test_drains_without_a_terminal_print_one_plain_line(seeded):
-    code, out, err = run(["drains", "--json"], seeded)
+    code, out, err = run(["drains", "list", "--json"], seeded)
     assert code == 0 and err.count("claude-cost: finding Drains and Opportunities\n") == 1
     json.loads(out)
 
 
-@pytest.mark.parametrize("argv, line", [(["startup"], "claude-cost: working out Startup costs\n"),
-                                        (["extensions"], "claude-cost: ranking Extensions\n")])
+@pytest.mark.parametrize("argv, line", [(["startup", "list"], "claude-cost: working out Startup costs\n"),
+                                        (["extensions", "list"], "claude-cost: ranking Extensions\n")])
 def test_reports_show_a_spinner_on_a_terminal_and_a_line_otherwise(seeded, argv, line):
     _, out, err = run(argv, seeded)
     assert line in err and "Startup costs" not in out and "Ranking" not in out
     forget_results(seeded)
     _, out, err = run(argv, seeded, Terminal())
-    step = "Working out Startup costs" if argv == ["startup"] else "Ranking Extensions"
+    step = "Working out Startup costs" if argv == ["startup", "list"] else "Ranking Extensions"
     assert f"{step} - 3s\r\x1b[K" in err and "\r" not in out  # shown, then erased before any note
-
-
-@pytest.mark.parametrize("argv, line", [(["startup", "list"], "claude-cost: working out Startup costs\n"),
-                                        (["extensions", "list"], "claude-cost: ranking Extensions\n")])
-def test_list_shows_the_same_spinner_as_the_bare_command(seeded, argv, line):
-    _, out, err = run(argv, seeded)
-    assert line in err and "Startup costs" not in out and "Ranking" not in out
-    forget_results(seeded)
-    _, out, err = run(argv, seeded, Terminal())
-    step = "Working out Startup costs" if argv[0] == "startup" else "Ranking Extensions"
-    assert f"{step} - 3s\r\x1b[K" in err and "\r" not in out
 
 
 def test_update_shows_its_install_and_data_steps_on_stderr_only(env, monkeypatch):

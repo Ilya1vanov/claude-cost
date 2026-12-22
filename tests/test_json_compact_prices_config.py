@@ -39,7 +39,7 @@ def test_prices_json_lists_prices_marks_overrides_and_names_unpriced_models(root
     env = configure(root)
     cfg = Path(env["CLAUDE_COST_CONFIG_DIR"]) / "config.toml"
     cfg.write_text(cfg.read_text() + '\n[prices."claude-opus-5-5"]\ninput = 1\noutput = 3\n')
-    code, out, err = run(["prices", "--json"], env)
+    code, out, err = run(["prices", "list", "--json"], env)
     data = json.loads(out)
     assert code == 0 and "claude-cost update" not in err
     rows = {r["model"]: r for r in data["prices"]}
@@ -53,7 +53,7 @@ def test_prices_json_lists_prices_marks_overrides_and_names_unpriced_models(root
 
 def test_config_json_lists_every_setting_with_value_default_and_source(env):
     run(["config", "set", "port", "9321"], env)
-    code, out, err = run(["config", "--json"], env)
+    code, out, err = run(["config", "list", "--json"], env)
     rows = {r["name"]: r for r in json.loads(out)}
     assert code == 0 and "claude-cost update" not in err
     assert set(rows["port"]) == {"name", "value", "default", "source"}
@@ -72,7 +72,7 @@ def test_config_get_json_reports_value_and_source(env):
     assert code == 0 and json.loads(out) == {"name": "port", "value": 9321, "source": "config"}
 
 
-@pytest.mark.parametrize("argv", [["config", "--json", "get", "port"], ["config", "get", "--json", "port"],
+@pytest.mark.parametrize("argv", [["config", "get", "--json", "port"],
                                   ["config", "get", "port", "--json"]])
 def test_config_get_json_works_in_any_flag_order(env, argv):
     run(["config", "set", "port", "9321"], env)
@@ -104,6 +104,6 @@ def test_text_output_without_json_is_unchanged(root, configure):
     env = configure(root)
     run(["config", "set", "port", "9321"], env)
     assert run(["config", "get", "port"], env)[1] == "9321\n"
-    assert "port = 9321  (default: " in run(["config"], env)[1]
-    assert run(["prices"], env)[1].startswith("Prices in effect")
+    assert "port = 9321  (default: " in run(["config", "list"], env)[1]
+    assert run(["prices", "list"], env)[1].startswith("Prices in effect")
     assert run(["compact"], env)[1].startswith("No compactions observed")

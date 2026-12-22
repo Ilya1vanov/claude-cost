@@ -115,8 +115,8 @@ def test_mcp_mixes_with_other_kinds_in_one_ranking(root, service_for):
 def test_the_extensions_command_lists_mcp_servers_by_default_and_by_kind(root, configure):
     root.write_transcript("p", "s1", _reqs(1, 3), extra_lines=_call(1, 2))
     env = configure(root)
-    for argv in (["extensions", "--json"], ["extensions", "--kind", "mcp", "--json"],
-                 ["extensions", "--kind", "skill,mcp", "--json"]):
+    for argv in (["extensions", "list", "--json"], ["extensions", "list", "--kind", "mcp", "--json"],
+                 ["extensions", "list", "--kind", "skill,mcp", "--json"]):
         out = io.StringIO()
         assert ingested_main(argv, env=env, now=NOW, out=out, err=io.StringIO()) == 0
         rows = json.loads(out.getvalue())
@@ -196,10 +196,10 @@ def test_mcp_amounts_are_estimates_marked_with_a_tilde_in_text_and_on_the_dashbo
     root.write_transcript("p", "s1", _reqs(1, 3, 4), extra_lines=_call(1, 2))
     env = configure(root)
     out = io.StringIO()
-    assert ingested_main(["extensions", "--kind", "mcp"], env=env, now=NOW, out=out, err=io.StringIO()) == 0
+    assert ingested_main(["extensions", "list", "--kind", "mcp"], env=env, now=NOW, out=out, err=io.StringIO()) == 0
     assert out.getvalue().splitlines()[1].split() == ["mcp", "figma", "~$0.08", "2", "6.7%", "1", "~$0.08"]
     out = io.StringIO()
-    ingested_main(["extensions", "--kind", "mcp", "--json"], env=env, now=NOW, out=out, err=io.StringIO())
+    ingested_main(["extensions", "list", "--kind", "mcp", "--json"], env=env, now=NOW, out=out, err=io.StringIO())
     assert json.loads(out.getvalue())[0]["cost"] == pytest.approx(0.08)  # JSON stays a plain number
     cfg = cli.load_config(env)
 

@@ -19,7 +19,7 @@ def run(argv, env, **kw):
 
 @pytest.mark.parametrize("since", ["99999999d", "-5d"])
 def test_bad_since_is_one_line_exit_2(env, root, since):
-    code, _, err = run(["drains", "--since", since], env)
+    code, _, err = run(["drains", "list", "--since", since], env)
     assert code == 2
     assert "claude-cost: --since must be" in err
     assert "Traceback" not in err

@@ -133,7 +133,7 @@ def test_the_period_and_a_root_selection_apply(html, root, configure):
 
 def test_figures_equal_the_cli_report_for_the_same_period(html, root, configure):
     out = io.StringIO()
-    cli.main(["startup", "--period", "week", "--json"], env=configure(root), now=NOW, out=out, err=io.StringIO())
+    cli.main(["startup", "list", "--period", "week", "--json"], env=configure(root), now=NOW, out=out, err=io.StringIO())
     data = json.loads(out.getvalue())
     system = next(i for i in data["items"] if i["name"] == "system prompt")
     row = _row(html, "system", "system prompt")

@@ -191,10 +191,11 @@ def test_a_finding_whose_rows_all_lack_a_figure_has_no_total_either(root, config
     assert "$0.00" not in page.split('id="sessions"')[0].split("Formula")[0]
     env = configure(root)
     out = io.StringIO()
-    ingested_main(["drains"], env=env, now=NOW, out=out)
-    assert "Wide subagent: attributed $0.24, avoidable n/a (1 requests, 1 sessions)" in out.getvalue()
+    ingested_main(["drains", "list"], env=env, now=NOW, out=out)
+    line = next(l for l in out.getvalue().splitlines() if "Wide subagent" in l)
+    assert line.split()[-4:] == ["$0.24", "n/a", "1", "1"]
     out = io.StringIO()
-    ingested_main(["drains", "--json"], env=env, now=NOW, out=out)
+    ingested_main(["drains", "list", "--json"], env=env, now=NOW, out=out)
     [item] = [f for f in json.loads(out.getvalue()) if f["id"] == "wide-subagent"]
     assert (item["avoidable_low"], item["avoidable_high"]) == (None, None)
 
@@ -298,11 +299,11 @@ def test_a_zero_config_value_is_a_real_bare_context_not_learn_it(root, service_f
 def test_an_unset_bare_context_is_listed_as_learned_and_zero_can_be_set(root, configure):
     env = configure(root)
     out = io.StringIO()
-    ingested_main(["config"], env=env, now=NOW, out=out)
+    ingested_main(["config", "list"], env=env, now=NOW, out=out)
     assert f"{BARE} = (learned)" in out.getvalue()
     ingested_main(["config", "set", BARE, "0"], env=env, now=NOW, out=io.StringIO())
     out = io.StringIO()
-    ingested_main(["config"], env=env, now=NOW, out=out)
+    ingested_main(["config", "list"], env=env, now=NOW, out=out)
     assert f"{BARE} = 0 " in out.getvalue()
 
 
@@ -348,9 +349,11 @@ def test_the_bare_context_is_loaded_only_when_a_wide_subagent_needs_it(root, ser
 def test_drains_command_and_pages_show_the_wide_subagent_range(root, configure):
     _wide(root)
     out = io.StringIO()
-    ingested_main(["drains"], env=configure(root), now=NOW, out=out)
+    ingested_main(["drains", "list"], env=configure(root), now=NOW, out=out)
     line = next(l for l in out.getvalue().splitlines() if "Wide subagent" in l)
-    assert "avoidable $0.00–$0.24" in line
+    assert "$0.00–$0.24" in line
+    out = io.StringIO()
+    ingested_main(["drains", "show", "wide-subagent"], env=configure(root), now=NOW, out=out)
     assert "bare context 5.0K (fallback)" in out.getvalue()
     from claude_cost.query import QueryService
     from claude_cost.web import create_app
@@ -369,5 +372,5 @@ def test_drains_command_and_pages_show_the_wide_subagent_range(root, configure):
 
 def test_config_lists_the_bare_subagent_context_override(root, configure):
     out = io.StringIO()
-    ingested_main(["config"], env=configure(root), now=NOW, out=out)
+    ingested_main(["config", "list"], env=configure(root), now=NOW, out=out)
     assert BARE in out.getvalue()

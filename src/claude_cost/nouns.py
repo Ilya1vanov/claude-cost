@@ -322,7 +322,7 @@ def drain_json(f) -> dict:
 
 
 def finding_detail(f) -> list[str]:
-    """A finding's formula, detail and table rows, as the bare `drains` prints them."""
+    """A finding's formula, detail and table rows, as `drains show` prints them."""
     lines = [f.formula + (f" [{f.detail}]" if f.detail else "")] if f.formula else []
     if f.table:  # one line per row; a collapsible cell shows its summary
         lines += ["  ".join(c if isinstance(c, str) else c.summary for c in row) for row in f.table.rows]

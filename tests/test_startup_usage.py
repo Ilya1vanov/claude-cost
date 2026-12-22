@@ -149,7 +149,7 @@ def env(root, configure):
 
 
 def test_text_shows_loaded_used_and_uses_with_a_dash_where_usage_is_unseen(env):
-    code, out, _ = run(["startup"], env)
+    code, out, _ = run(["startup", "list"], env)
     lines = out.splitlines()
     assert code == 0
     assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "subagent", "loaded", "used",
@@ -160,7 +160,7 @@ def test_text_shows_loaded_used_and_uses_with_a_dash_where_usage_is_unseen(env):
 
 
 def test_json_has_plain_numbers_and_null_for_unseen_usage(env):
-    code, out, _ = run(["startup", "--json"], env)
+    code, out, _ = run(["startup", "list", "--json"], env)
     items = {i["name"]: i for i in json.loads(out)["items"]}
     assert (items["Bash"]["loaded"], items["Bash"]["used"], items["Bash"]["uses"]) == (2, 1, 2)
     assert items["system prompt"]["loaded"] == 2

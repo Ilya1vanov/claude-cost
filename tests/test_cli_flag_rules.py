@@ -32,36 +32,21 @@ FORMS = [["--kind", "skill", "--kind", "mcp"], ["--kind", "skill,mcp"],
 @pytest.mark.parametrize("flags", FORMS)
 @pytest.mark.parametrize("prefix,expected", [
     (["extensions", "list"], "Kinds: skill,mcp"),
-    (["extensions"], "Kinds: skill,mcp"),
     (["startup", "list"], "Kinds: tool,system"),
-    (["startup"], "Kinds: tool,system"),
 ])
 def test_repeated_commaed_and_mixed_kinds_give_the_same_result(env, prefix, expected, flags):
     if prefix[0] == "startup":
         flags = [f.replace("skill", "tool").replace("mcp", "system") for f in flags]
     code, _, err = run(prefix + flags, env)
     assert code == 0, err
-    if prefix[-1] == "list":
-        assert kinds_line(err) == expected
-
-
-@pytest.mark.parametrize("prefix", [["extensions", "list"], ["extensions"], ["startup", "list"], ["startup"]])
-def test_kinds_before_and_after_the_subcommand_add_up(env, prefix):
-    kind = "tool" if prefix[0] == "startup" else "skill"
-    other = "system" if prefix[0] == "startup" else "mcp"
-    argv = [prefix[0], "--kind", kind] + prefix[1:] + (["--kind", other] if len(prefix) > 1 else [])
-    code, _, err = run(argv, env)
-    assert code == 0, err
-    if len(prefix) > 1:
-        assert kinds_line(err) == f"Kinds: {kind},{other}"
+    assert kinds_line(err) == expected
 
 
 @pytest.mark.parametrize("argv", [
     ["extensions", "list", "--kind", "skill", "--kind", "nope"],
     ["extensions", "list", "--kind", "skill,nope"],
-    ["extensions", "--kind", "nope", "list"],
     ["startup", "list", "--kind", "tool", "--kind", "nope"],
-    ["startup", "--kind", "nope"],
+    ["startup", "list", "--kind", "nope"],
 ])
 def test_an_unknown_kind_in_any_repeat_exits_2_and_lists_the_valid_kinds(env, argv, capsys):
     with pytest.raises(SystemExit) as e:
@@ -107,7 +92,7 @@ def test_top_level_help_states_the_multi_value_rule_once(capsys):
 
 def test_every_root_help_says_use_only_this_data_root(capsys):
     seen = 0
-    for path in (["today"], ["week"], ["drains"], ["compact"], ["extensions"], ["extensions", "list"],
+    for path in (["today"], ["week"], ["drains", "list"], ["compact"], ["extensions", "list"],
                  ["extensions", "show"], ["startup", "list"], ["spotlight", "list"], ["ingest"]):
         with pytest.raises(SystemExit):
             cli.main(path + ["--help"])

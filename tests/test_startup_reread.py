@@ -176,10 +176,10 @@ def test_the_marker_is_a_number_compared_by_value(root, configure, stored, pendi
         conn.execute("DELETE FROM meta WHERE key = 'transcripts_read'")
         if stored is not None:
             conn.execute("INSERT INTO meta VALUES ('transcripts_read', ?)", (stored,))
-    code, out, err = _cli(["startup"], env)
+    code, out, err = _cli(["startup", "list"], env)
     if pending:
         assert (code, out) == (1, "") and "needs one re-read" in err
-        assert _cli(["ingest"], env)[0] == 0 and _cli(["startup"], env)[0] == 0
+        assert _cli(["ingest"], env)[0] == 0 and _cli(["startup", "list"], env)[0] == 0
     else:
         assert code == 0 and "re-read" not in err
 

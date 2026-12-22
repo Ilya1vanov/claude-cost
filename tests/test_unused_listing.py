@@ -250,19 +250,21 @@ def test_drains_command_says_unused_startup_item_with_one_estimated_figure(root,
     _session(root, "proj-a", "a1", listing)
     _session(root, "proj-b", "b1", listing)
     out = io.StringIO()
-    assert ingested_main(["drains"], env=configure(root), now=NOW, out=out) == 0
+    assert ingested_main(["drains", "list"], env=configure(root), now=NOW, out=out) == 0
     text = out.getvalue()
-    assert "Unused startup item" in text and "isting" not in text
-    assert "avoidable ~$0.17 " in text
-    line = next(l for l in text.splitlines() if "big" in l)
+    assert "Unused startup item" in text and "Unused listing" not in text
+    assert "~$0.17 " in next(l for l in text.splitlines() if "Unused startup item" in l)
+    out = io.StringIO()
+    assert ingested_main(["drains", "show", "unused-startup-item"], env=configure(root), now=NOW, out=out) == 0
+    line = next(l for l in out.getvalue().splitlines() if "big" in l)
     assert "skill" in line and "2 projects" in line and "~$0.17" in line
 
 
 def test_drains_json_keeps_its_fields_with_equal_low_and_high(root, configure):
     _session(root, "p", "s1", [skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))])
     out = io.StringIO()
-    ingested_main(["drains", "--json"], env=configure(root), now=NOW, out=out)
-    item = next(f for f in json.loads(out.getvalue()) if f["id"] == "unused-startup-item")
+    ingested_main(["drains", "show", "unused-startup-item", "--json"], env=configure(root), now=NOW, out=out)
+    item = json.loads(out.getvalue())
     assert set(item) == {"id", "kind", "title", "attributed", "avoidable_low", "avoidable_high",
                          "estimated", "requests", "sessions", "formula", "detail"}
     assert item["avoidable_low"] == item["avoidable_high"] > 0

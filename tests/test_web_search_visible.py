@@ -50,7 +50,7 @@ def test_cache_event_split_has_a_web_search_value_and_sums_to_total(root, servic
 def test_prices_prints_the_per_search_rate_before_the_unpriced_line(root, configure):
     env = configure(_searching_root(root))
     out = io.StringIO()
-    assert ingested_main(["prices"], env=env, now=NOW, out=out) == 0
+    assert ingested_main(["prices", "list"], env=env, now=NOW, out=out) == 0
     lines = out.getvalue().strip().splitlines()
     assert lines[-1].startswith("Unpriced models found")
     assert "web search: $0.01 per search" in lines[-2]
