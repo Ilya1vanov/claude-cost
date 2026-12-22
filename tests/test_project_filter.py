@@ -12,21 +12,18 @@ APP, TMP = "-w-app", "-tmp-work-app"  # printed as `w/app` and `work/app`
 TREE = "-w-app--claude-worktrees-fix"
 
 
-def listing(ts, *names):
-    return skill_listing_line(ts, {n: "d" * 200 for n in names})
+def listing(ts, *names, chars=200):
+    return skill_listing_line(ts, {n: "d" * chars for n in names})
 
 
 def write_split(root, last: str):
     """Session `split` is filed under two Projects, its first Request under `APP`; its last one is
     under `last`."""
-    other = TMP if last == APP else APP
     root.write_transcript(APP, "split", [req("a1", "2026-10-29T10:00:00Z", output=M, write_1h=20_000)],
-                          cwd="/w/app", extra_lines=[listing("2026-10-29T09:59:00Z", "alpha")])
+                          cwd="/w/app", extra_lines=[listing("2026-10-29T09:59:00Z", "alpha", chars=40_000)])
     root.write_transcript(TMP, "split", [req("t1", "2026-10-29T11:00:00Z", output=M, cache_read=20_000)],
                           cwd="/tmp/work/app")
-    d = root.path / "projects" / last / "split.jsonl"
     root.append_to_transcript(last, "split", [req("z", "2026-10-29T12:00:00Z", cache_read=20_000)])
-    assert d.exists() and other != last
 
 
 def startup(env, *flags):
@@ -42,8 +39,8 @@ def test_the_two_projects_of_a_stream_add_up_to_the_whole(root, configure, last)
     app, app_items = startup(env, "--project", APP)
     tmp, tmp_items = startup(env, "--project", TMP)
     assert items["alpha"] > 0 and app_items["alpha"] > 0 and tmp_items["alpha"] > 0
-    assert app_items["alpha"] + tmp_items["alpha"] == pytest.approx(items["alpha"], abs=1e-3)
-    assert app["totals"]["est_cost"] + tmp["totals"]["est_cost"] == pytest.approx(whole["totals"]["est_cost"], abs=1e-3)
+    assert app_items["alpha"] + tmp_items["alpha"] == pytest.approx(items["alpha"])
+    assert app["totals"]["est_cost"] + tmp["totals"]["est_cost"] == pytest.approx(whole["totals"]["est_cost"])
     # the conversation before `work/app` began is not Unaccounted there: the first Request is `w/app`'s
     assert app["est_unaccounted_tokens"] == whole["est_unaccounted_tokens"] > 0
     assert tmp["est_unaccounted_tokens"] == 0  # 0: no Stream counts
@@ -53,13 +50,13 @@ def test_a_stream_under_two_projects_and_two_data_roots(tmp_path, configure):
     first, second = DataRoot(tmp_path / "claude"), DataRoot(tmp_path / "work")
     write_split(first, TMP)
     second.write_transcript(TMP, "split", [req("w1", "2026-10-29T13:00:00Z", cache_read=20_000)],
-                            cwd="/tmp/work/app", extra_lines=[listing("2026-10-29T09:59:00Z", "alpha")])
+                            cwd="/tmp/work/app", extra_lines=[listing("2026-10-29T09:59:00Z", "alpha", chars=40_000)])
     env = configure(first, second)
     for roots in ((), ("--root", "claude")):
         whole, items = startup(env, *roots)
         app, app_items = startup(env, "--project", APP, *roots)
         tmp, tmp_items = startup(env, f"--project={TMP}", *roots)
-        assert app_items["alpha"] + tmp_items["alpha"] == pytest.approx(items["alpha"], abs=1e-3)
+        assert app_items["alpha"] + tmp_items["alpha"] == pytest.approx(items["alpha"])
         assert tmp["est_unaccounted_tokens"] == 0  # 0: no Stream counts
         assert app["est_unaccounted_tokens"] == whole["est_unaccounted_tokens"]
     _, only = startup(env, "--project", TMP, "--root", "work")
