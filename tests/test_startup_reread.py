@@ -288,3 +288,28 @@ def test_an_update_agrees_with_a_fresh_read_on_a_late_first_snapshot(root, tmp_p
     _path(root, lines)
     whole = _figures(_read(tmp_path / "whole.sqlite", root))[0]
     assert _updated(tmp_path, root, monkeypatch, lines, cut) == whole
+
+
+def _returns_beside_its_definition():
+    """A removed server whose text is still in the prompt returns as deferred names; then a compaction."""
+    return [_instructed(0), _listed(0, MCP), *_request(1, write_5m=30_000), _snapshot(1, _tool(MCP)),
+            _instructed(2, "rm", removed=("Gone",), bodies={}), _listed(2, removed=(MCP,), uuid="rm"),
+            *_request(3, cache_read=30_000), _listed(4, MCP, uuid="back"), *_request(5, cache_read=30_000),
+            _compacted(6), _listed(6, MCP, uuid="again"), *_request(7, write_5m=30_000)]
+
+
+@pytest.mark.parametrize("cut", range(1, len(_returns_beside_its_definition()) + 1))
+def test_an_update_agrees_with_a_fresh_read_on_a_return_beside_a_definition(root, tmp_path, monkeypatch, cut):
+    lines = _returns_beside_its_definition()
+    _path(root, lines)
+    whole = _figures(_read(tmp_path / "whole.sqlite", root))[0]
+    assert _updated(tmp_path, root, monkeypatch, lines, cut) == whole
+
+
+def test_an_update_ends_a_removed_definition_at_a_replayed_boundary(root, tmp_path, monkeypatch):
+    root.write_transcript("p", "a-first", [req("other", T.format(1), input=10)], extra_lines=[_compacted(4)])
+    lines = [*_request(1, write_5m=30_000), _snapshot(1, _tool("mcp__Gone__tool")),
+             _instructed(2, "rm", removed=("Gone",), bodies={}), _compacted(4), *_request(5, cache_read=30_000)]
+    _path(root, lines)
+    whole = _figures(_read(tmp_path / "whole.sqlite", root))[0]
+    assert _updated(tmp_path, root, monkeypatch, lines, len(lines)) == whole

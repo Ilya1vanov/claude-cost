@@ -170,9 +170,11 @@ def _next(boundaries: list[float], after: float) -> float:
 def _live_parts(rows, compactions) -> tuple[list[dict], int]:
     """A Stream's parts that carry text, each with the times it starts counting and stops (`end`,
     infinity while it is loaded), and the length of its first prompt. A deferred name is not counted
-    while a definition of the same tool is loaded; the first prompt is no Startup item.
+    while a definition of the same tool is loaded, unless the tool was removed after that definition
+    and before the name: the name is then a second copy. The first prompt is no Startup item.
     `compactions()` gives the Stream's compaction times, which end removed parts; only a Stream with
-    a removal asks for them. The boundaries and snapshots noted in `rows` end the other parts that
+    a removal asks for them. A boundary a resumed Stream replayed is stored there under one Stream
+    only, so the ones noted in `rows` count too. The boundaries and snapshots noted in `rows` end the other parts that
     are announced again after a compaction."""
     removed: dict[tuple, list[float]] = {}
     loaded, boundaries, snapshots, prompt = [], [], [], 0
@@ -192,7 +194,7 @@ def _live_parts(rows, compactions) -> tuple[list[dict], int]:
             removed.setdefault((kind, name, tool_of(part)), []).append(ts)
         else:
             loaded.append((kind, name, part, zone, ts, chars, since))
-    times = compactions() if removed else []
+    times = compactions() + boundaries if removed else []
     boundaries.sort()
     snapshots.sort()
     parts, names = [], []
@@ -217,8 +219,11 @@ def _live_parts(rows, compactions) -> tuple[list[dict], int]:
             defined.setdefault((kind, name, tool_of(part)), []).append((start, end))
         (names if deferred else parts).append(item)
     for item in names:
-        loads = defined.get((item["kind"], item["name"], tool_of(item["part"])), ())
-        if not any(start < item["end"] and item["ts_epoch"] < end for start, end in loads):
+        kind, name, tool = item["kind"], item["name"], tool_of(item["part"])
+        gone = removed.get((kind, name, None), []) + (removed.get((kind, name, tool), []) if tool else [])
+        if not any(start < item["end"] and item["ts_epoch"] < end
+                   and not any(start < r <= item["ts_epoch"] for r in gone)
+                   for start, end in defined.get((kind, name, tool), ())):
             parts.append(item)
     return parts, prompt
 

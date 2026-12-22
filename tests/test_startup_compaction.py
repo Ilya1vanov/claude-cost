@@ -200,3 +200,37 @@ def test_a_removed_deferred_name_does_not_end_a_built_in_definition(root, servic
     root.write_transcript("p", "s1", _reqs(1, 3, 5, 7), extra_lines=[
         _snapshot(1, _tool("Other")), _listed(2, removed=("Other",)), _compacted(4)])
     assert _row(root, service_for).cost == _cost(reads=3)
+
+
+# --- a boundary that a resumed Stream replays, and a return beside a definition ---
+
+def test_a_replayed_boundary_ends_a_removed_servers_definitions(root, service_for):
+    """A resumed Session copies the boundary, uuid and all, which `compactions` keeps under one of them."""
+    root.write_transcript("p", "a-first", [req("other", T.format(1), input=10)], extra_lines=[_compacted(4)])
+    root.write_transcript("p", "resumed", _reqs(1, 3, 5, 7), extra_lines=[
+        _snapshot(1, _tool()), mcp_listing_line(T.format(2), {}, removed=("Gone",), uuid="rm"), _compacted(4)])
+    assert _row(root, service_for).cost == _cost(reads=1)
+
+
+def test_a_server_without_instructions_that_returns_as_names_beside_its_definition_is_paid_twice(root, service_for):
+    root.write_transcript("p", "s1", _reqs(1, 3, 5, 7), extra_lines=[
+        _snapshot(1, _tool(MCP)), _listed(2, removed=(MCP,)), _listed(4, MCP, uuid="back"), _compacted(6)])
+    row = _row(root, service_for)  # the definition on all four, the name's copy on 10:05
+    assert (row.tokens, row.cost) == (1_000, _cost(reads=4))
+
+
+@pytest.mark.parametrize("name, item", KINDS)
+def test_a_tool_listed_both_ways_with_no_removal_counts_once(root, service_for, name, item):
+    root.write_transcript("p", "s1", _reqs(1, 3, 5, 7), extra_lines=[
+        _listed(0, name), _snapshot(1, _tool(name)), _listed(4, name, uuid="again")])
+    row = _row(root, service_for)
+    assert (row.tokens, row.cost) == (1_000, _cost(reads=3))
+
+
+def test_a_removed_server_that_returns_as_names_is_paid_beside_its_old_definition(root, service_for):
+    root.write_transcript("p", "s1", _reqs(1, 3, 5, 7), extra_lines=[
+        _instructed(0), _snapshot(1, _tool(MCP)),
+        mcp_listing_line(T.format(2), {}, removed=("Gone",), uuid="rm"), _listed(2, removed=(MCP,)),
+        _listed(4, MCP, uuid="back"), _compacted(6)])
+    row = _row(root, service_for)  # instructions and definition to 10:05, the name's copy on 10:05
+    assert (row.tokens, row.cost) == (2_000, _cost(reads=5, writes=2))
