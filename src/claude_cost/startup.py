@@ -626,30 +626,31 @@ CREATE TEMP TABLE _report_rated AS SELECT g.*, {_SEGMENT_RATE_SQL} AS rate FROM 
 # one row per Stream, item and MCP part that a Request of the Period carried, with its tokens: an
 # MCP server's part or a tool that was loaded again, after a removal or a compaction, is one copy of
 # its largest size, paid for twice; as a definition (front) or a deferred name (with its line), the
-# larger of the two. Names and other text are sized apart, each at its own rate, and rounded together
-_PARTS_SQL = """
+# larger of the two. Names and other text are sized apart, each at its own rate, and rounded together.
+# One GROUP BY with the zones side by side: one level per step was twice as slow on a large store
+def _zone_chars(zone: str) -> str:
+    return (f"CASE WHEN ids.kind IN ('mcp', 'tool') THEN MAX(CASE g.zone WHEN '{zone}' THEN si.chars ELSE 0 END) "
+            f"ELSE SUM(CASE g.zone WHEN '{zone}' THEN si.chars ELSE 0 END) END AS {zone}")
+
+
+_PARTS_SQL = f"""
 CREATE TEMP TABLE _report_parts AS
 SELECT stem, agent_id, item, kind, sub, cost, last,
        CASE WHEN exact - CAST(exact AS INTEGER) = 0.5 AND CAST(exact AS INTEGER) % 2 = 0
             THEN CAST(exact AS INTEGER) ELSE CAST(ROUND(exact) AS INTEGER) END AS tokens FROM (  -- half to even, as `round`
-  SELECT stem, agent_id, item, kind, sub, SUM(cost) AS cost, MAX(last) AS last,
-         CASE WHEN kind IN ('mcp', 'tool') THEN MAX(exact) ELSE SUM(exact) END AS exact
+  SELECT stem, agent_id, item, kind, sub, cost, last,
+         CASE WHEN kind IN ('mcp', 'tool') THEN MAX(front / cpt, rest / cpt + names / name_cpt)
+              ELSE front / cpt + rest / cpt + names / name_cpt END AS exact
   FROM (
-    SELECT stem, agent_id, item, kind, sub, SUM(cost) AS cost, MAX(last) AS last,
-           SUM(chars / CASE zone WHEN 'names' THEN name_cpt ELSE cpt END) AS exact
-    FROM (
-      SELECT g.stem, g.agent_id, si.item, ids.kind, si.sub, g.zone,
-             CASE WHEN ids.kind IN ('mcp', 'tool') THEN MAX(si.chars) ELSE SUM(si.chars) END AS chars,
-             SUM(si.chars * g.rate) AS cost, MAX(g.last) AS last,
-             COALESCE(l.cpt, c.cpt) AS cpt, COALESCE(l.name_cpt, c.name_cpt) AS name_cpt
-      FROM _report_rated g
-      CROSS JOIN startup_segment_items si ON si.segment = g.id
-      CROSS JOIN startup_item_ids ids ON ids.id = si.item
-      JOIN _report_cpt c ON c.model = g.model
-      LEFT JOIN _report_live l ON l.stem = g.stem AND l.agent = g.agent_id
-      GROUP BY g.stem, g.agent_id, si.item, si.sub, g.zone)
-    GROUP BY stem, agent_id, item, sub, zone = 'front')
-  GROUP BY stem, agent_id, item, sub)"""
+    SELECT g.stem, g.agent_id, si.item, ids.kind, si.sub, SUM(si.chars * g.rate) AS cost, MAX(g.last) AS last,
+           {", ".join(map(_zone_chars, ZONES))},
+           COALESCE(l.cpt, c.cpt) AS cpt, COALESCE(l.name_cpt, c.name_cpt) AS name_cpt
+    FROM _report_rated g
+    CROSS JOIN startup_segment_items si ON si.segment = g.id
+    CROSS JOIN startup_item_ids ids ON ids.id = si.item
+    JOIN _report_cpt c ON c.model = g.model
+    LEFT JOIN _report_live l ON l.stem = g.stem AND l.agent = g.agent_id
+    GROUP BY g.stem, g.agent_id, si.item, si.sub))"""
 _ITEMS_SQL = """
 SELECT p.item, SUM(CASE WHEN p.agent_id = '' THEN p.cost END), SUM(CASE WHEN p.agent_id <> '' THEN p.cost END),
        MAX(p.last), COUNT(DISTINCT COALESCE(sl.logical_session_id, p.stem))
