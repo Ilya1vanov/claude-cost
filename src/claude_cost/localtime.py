@@ -29,6 +29,11 @@ def day_end(day: date, tz: tzinfo | None) -> float:
     return day_start(day + timedelta(1), tz)
 
 
+def days_before(epoch: float, days: int, tz: tzinfo | None) -> float:
+    """Epoch of the same local time of day `days` days earlier."""
+    return (datetime.fromtimestamp(epoch, tz) - timedelta(days)).timestamp()
+
+
 @dataclass(frozen=True)
 class Period:
     """A span of whole local days, or, with `since` and `until`, between two exact moments (aware

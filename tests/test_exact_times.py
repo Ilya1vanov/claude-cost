@@ -165,11 +165,6 @@ def test_drains_list_takes_a_time(env):
     assert code == 2 and "is in the future" in err
 
 
-def test_drains_until_alone_takes_a_time(env):
-    code, _, err = run(["drains", "list", "--until", "2026-10-20T18:00"], env)
-    assert code == 0 and "Period: up to 2026-10-20T18:00:00+00:00 (custom)" in err.splitlines()
-
-
 @pytest.mark.parametrize("exact_first", [False, True])
 def test_findings_over_an_exact_period_are_not_mixed_up_with_those_over_whole_days(env, root, exact_first):
     # cold writes after long breaks: the Cold resume Drain covers each of them
@@ -187,7 +182,7 @@ def test_findings_over_an_exact_period_are_not_mixed_up_with_those_over_whole_da
     first = [requests(*args) for args in order]
     assert first[0] != first[1]
     assert [requests(*args) for args in order] == first
-    assert requests("--period", "all") == requests()
+    assert requests("--period", "all")["cold-resume"] == 2
 
 
 @pytest.fixture

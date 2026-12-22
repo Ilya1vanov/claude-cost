@@ -39,7 +39,7 @@ def forget_results(env):
 
 
 def test_drains_show_a_bar_that_advances_once_per_detector(seeded):
-    code, out, err = run(["drains", "list"], seeded, Terminal())
+    code, out, err = run(["drains", "list", "--period", "all"], seeded, Terminal())
     from claude_cost import findings
     n = len(findings.all_findings())
     shown = [p for p in err.split("\r\x1b[K") if "Finding Drains and Opportunities [" in p]

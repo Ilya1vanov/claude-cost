@@ -21,11 +21,11 @@ def env(root, configure):
     return configure(root)
 
 
-def test_drains_show_help_says_all_time_not_last7(capsys):
+def test_drains_show_help_says_the_last_7_days(capsys):
     with pytest.raises(SystemExit):
         cli.main(["drains", "show", "--help"])
     text = " ".join(capsys.readouterr().out.split())
-    assert "default last7" not in text and "default: all time" in text
+    assert "default last7" in text and "default: all time" not in text
 
 
 def test_drains_show_takes_since(env):

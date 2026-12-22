@@ -112,7 +112,7 @@ def _listed(text, finding):
 def test_cli_drains_list_prints_findings_and_no_total(root, configure):
     _cold_session(root)
     out = io.StringIO()
-    assert ingested_main(["drains", "list"], env=configure(root), now=NOW, out=out) == 0
+    assert ingested_main(["drains", "list", "--period", "all"], env=configure(root), now=NOW, out=out) == 0
     text = out.getvalue()
     assert _listed(text, "cold-resume")[-4:-2] == ["$1.20", "$1.04"]
     assert "Fable usage" in text
@@ -124,7 +124,7 @@ def test_cli_drains_since_and_bad_since(root, configure):
     env = configure(root)
     out = io.StringIO()
     assert ingested_main(["drains", "list", "--since", "2026-10-31"], env=env, now=NOW + timedelta(1), out=out) == 0
-    assert _listed(out.getvalue(), "cold-resume")[-4] == "$0.00"
+    assert "cold-resume" not in out.getvalue()
     err = io.StringIO()
     assert ingested_main(["drains", "list", "--since", "soon"], env=env, now=NOW, out=io.StringIO(), err=err) == 2
 
@@ -134,7 +134,7 @@ def test_cli_config_threshold_applies(root, configure):
     env = configure(root)
     assert ingested_main(["config", "set", "cold_resume_min_context", "200000"], env=env, out=io.StringIO()) == 0
     out = io.StringIO()
-    ingested_main(["drains", "list"], env=env, now=NOW, out=out)
+    ingested_main(["drains", "list", "--period", "all"], env=env, now=NOW, out=out)
     assert _listed(out.getvalue(), "cold-resume")[-4] == "$0.00"
 
 

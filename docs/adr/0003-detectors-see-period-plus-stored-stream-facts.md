@@ -9,4 +9,4 @@ Findings run on every dashboard Period tab, and loading every Request in history
 
 ## Consequences
 
-A new detector that needs history from before the Period must add a stored Stream fact and recompute it at ingest, not read more rows. Lifetime baselines, such as the median first-request context, stay lifetime and do not follow the Period.
+A new detector that needs history from before the Period must add a stored Stream fact and recompute it at ingest, not read more rows. Lifetime baselines, such as the median first-request context, stay lifetime and do not follow the Period. The Unused startup item Drain is the one exception (#272): it reads which items were used over at least the 30 days up to the Period's end, from the stored tool calls, typed commands, skill attribution and Subagent starts. It still sees no Request rows from before the Period, and the window is bounded, so its cost does not grow with total history.

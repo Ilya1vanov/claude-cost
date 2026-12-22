@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import pkgutil
 
-from .core import (DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, Covered, Detection, Finding,  # noqa: F401
+from .core import (DRAIN, LOOK_BACK_DAYS, NOT_ADDITIVE_NOTE, OPPORTUNITY, Covered, Detection, Finding,  # noqa: F401
                    CORE_THRESHOLDS, DEFAULT_COMPARE_MODEL, FindingContext, FindingDef, RequestRow, Threshold, build_finding,
                    format_avoidable, load_rows)
 

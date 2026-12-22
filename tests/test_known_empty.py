@@ -128,8 +128,6 @@ def test_a_known_finding_the_period_leaves_empty(root, configure):
     code, out, _ = run(["drains", "show", "cold-resume", *period, "--by", "model", "--json"], env)
     assert (code, json.loads(out)) == (0, [])
     assert run(["drains", "show", "cold-resum", *period], env)[0] == 1
-    code, out, err = run(["drains", "show", "cold-resume", "--until", "2026-10-15"], env)
-    assert (code, out) == (0, "") and "has no Requests up to 2026-10-15; last active" in err
 
 
 def test_a_finding_that_never_covered_anything_still_prints(root, configure):

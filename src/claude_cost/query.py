@@ -1509,14 +1509,15 @@ class QueryService:
         read everything here, so nothing learned or judged by history is filtered (ADR-0021); each
         finding then covers only the Requests `within` counts, and has no detail or table."""
         lo, hi = self._finding_bounds(since, until)
-        args = [lo, hi] if within is None else [lo, hi, dataclasses.asdict(within._filters)]
+        window = [lo, hi, findings_mod.LOOK_BACK_DAYS]
+        args = window if within is None else [*window, dataclasses.asdict(within._filters)]
         return self._computed("findings", args, lambda: self._detect(
             findings_mod.all_findings(), lo, hi, progress, None if within is None else within.request_ids()))
 
     def _finding_bounds(self, since: date | None, until: date | None) -> tuple[float | None, float | None]:
         """`findings`' epoch range; None on a side that is all history."""
         lo, hi = self._bounds(Period.of(since or date.min, until or date.max))
-        return (lo if since else None), (hi if until else None)
+        return (None if lo == float("-inf") else lo), (None if hi == float("inf") else hi)
 
     def request_ids(self) -> frozenset[str]:
         """The ids of the Requests this service counts."""
@@ -1535,7 +1536,7 @@ class QueryService:
                                           self.compact_thresholds(), self._compare_model,
                                           median_first_context=cache.median_first_context(self._conn, self._roots),
                                           graph=self.graph,
-                                          period_start=lo, period_end=hi, roots=self._roots)
+                                          period_start=lo, period_end=hi, roots=self._roots, tz=self._tz)
         found = []
         for i, d in enumerate(defs):  # one step per detector
             progress("Finding Drains and Opportunities", i / len(defs))
@@ -1555,11 +1556,12 @@ class QueryService:
         hits = [f for f in self.findings(cur.start, cur.end) if f.attributed > 0]
         return sorted(hits, key=lambda f: (-f.attributed, f.id))[:top_n]
 
-    def finding(self, finding_id: str, since: date | None = None) -> findings_mod.Finding:
+    def finding(self, finding_id: str, since: date | None = None,
+                until: date | None = None) -> findings_mod.Finding:
         for d in findings_mod.all_findings():
             if d.id == finding_id:
-                lo, hi = self._finding_bounds(since, None)
-                return self._computed("finding", [finding_id, lo], lambda: self._detect([d], lo, hi)[0])
+                lo, hi = self._finding_bounds(since, until)
+                return self._computed("finding", [finding_id, lo, hi, findings_mod.LOOK_BACK_DAYS], lambda: self._detect([d], lo, hi)[0])
         raise KeyError(finding_id)
 
     def first_request_day(self) -> date | None:

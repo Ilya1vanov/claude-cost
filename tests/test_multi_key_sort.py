@@ -152,7 +152,7 @@ def listed(noun, argv, env):
 
 
 def test_drains_list_sorts_by_two_keys(agents):
-    assert [f["id"] for f in listed("drains", ["--sort", "kind:desc", "--sort", "id:desc"], agents)] == [
+    assert [f["id"] for f in listed("drains", ["--period", "all", "--sort", "kind:desc", "--sort", "id:desc"], agents)] == [
         "wide-subagent", "fork-subagent", "fable-usage", "unused-startup-item", "oversized-context", "cold-resume"]
 
 

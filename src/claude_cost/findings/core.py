@@ -19,6 +19,7 @@ from ..localtime import local_day
 from ..sql import COST_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL, SESSION_JOIN, context_tokens
 
 DRAIN, OPPORTUNITY = "drain", "opportunity"
+LOOK_BACK_DAYS = 30  # "unused" is judged over at least this many days up to the Period's end
 DEFAULT_COMPARE_MODEL = "claude-opus-5-5"  # Fable usage compares against it (fable_compare_model)
 NOT_ADDITIVE_NOTE = ("Avoidable figures are not additive: findings overlap, so they are never summed. "
                      "A range is a conservative lower bound to an upper bound that adds effects "
@@ -197,8 +198,9 @@ class FindingContext:
                  compare_model: str = DEFAULT_COMPARE_MODEL, *,
                  median_first_context: float | None, graph=None,
                  period_start: float | None = None, period_end: float | None = None,
-                 roots: tuple[str, ...] | None = None):
+                 roots: tuple[str, ...] | None = None, tz: tzinfo | None = None):
         self.rows = rows
+        self.tz = tz  # reporting days are local days in it (None = the system's)
         self.roots = roots  # the root selection (None = all): baselines learned from history cover only it
         # the Period's own bounds (end exclusive); None on a side that is all history
         self.period_start, self.period_end = period_start, period_end

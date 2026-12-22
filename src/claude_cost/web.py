@@ -349,7 +349,7 @@ def create_app(service_factory: Callable[..., QueryService],
     def findings():
         service = service_factory()
         since = _since_arg()
-        return render_template("findings.html", findings=service.findings(since), since=since,
+        return render_template("findings.html", findings=service.findings(since, _until(service, since)), since=since,
                                note=NOT_ADDITIVE_NOTE, drain=DRAIN, opportunity=OPPORTUNITY)
 
     @app.get("/findings/<finding_id>")
@@ -357,11 +357,16 @@ def create_app(service_factory: Callable[..., QueryService],
         if new := RENAMED_IDS.get(finding_id):
             abort(404, f"The finding id {finding_id} is now {new}: see /findings/{new}")
         since = _since_arg()
+        service = service_factory()
         try:
-            f = service_factory().finding(finding_id, since)
+            f = service.finding(finding_id, since, _until(service, since))
         except KeyError:
             abort(404)
         return render_template("finding.html", f=f, since=since, note=NOT_ADDITIVE_NOTE, top=FINDING_ROWS)
+
+    def _until(service, since):
+        """With `since` the Period ends today, which the Unused startup item Drain looks back from."""
+        return service.today(now()) if since else None
 
     def _since_arg():
         try:

@@ -1,5 +1,6 @@
 """Drain: Unused startup item. A skill, agent, MCP server or built-in tool loaded in a project's
-sessions that was never used in that project over the period. The avoidable amount is one figure,
+sessions that was never used in that project over the period, nor in the 30 days up to its end when
+the period is shorter. The avoidable amount is one figure,
 the same one `claude-cost startup list` gives the item (ADR-0015), plus the Prompt tier surcharge its
 removal would have saved: a Request that falls from above its model's Prompt tier threshold to at
 or below it with every unused item gone saves the tier's extra on the rest of its cost, counted
@@ -8,9 +9,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from .. import pricing, startup, usage as usage_ledger
+from .. import localtime, pricing, startup, usage as usage_ledger
 from ..projects import project_display_names
-from .core import (DRAIN, CollapsibleCell, Detection, DetailTable, Covered, FindingContext, FindingDef,
+from .core import (DRAIN, LOOK_BACK_DAYS, CollapsibleCell, Detection, DetailTable, Covered, FindingContext, FindingDef,
                    format_avoidable)
 
 TOP = 25  # table rows before the rest are summed into one
@@ -25,7 +26,10 @@ def detect(ctx: FindingContext) -> Detection:
         return Detection([])
     lo = float("-inf") if ctx.period_start is None else ctx.period_start
     hi = float("inf") if ctx.period_end is None else ctx.period_end
-    usage = usage_ledger.collect(ctx.conn, lo, hi)
+    # many items are used every couple of weeks, so a short Period alone would call them unused
+    judged_lo = lo if hi == float("inf") else min(lo, localtime.days_before(hi, LOOK_BACK_DAYS, ctx.tz))
+    judged = usage_ledger.collect(ctx.conn, judged_lo, hi)
+    usage = judged if judged_lo == lo else usage_ledger.collect(ctx.conn, lo, hi)  # the Period's own uses
     by_message = {r.message_id: r for r in ctx.rows}
 
     def surcharge(message_id: str, tokens: float, cost: float) -> float:
@@ -38,7 +42,7 @@ def detect(ctx: FindingContext) -> Detection:
         return max(0.0, r.cost - r.web_search_cost - cost) * (p.tier_mult - 1) / p.tier_mult
 
     charges = startup.charge_items(
-        ctx.conn, lo, hi, lambda project, kind, name: not usage.used_in(project, kind, name), surcharge)
+        ctx.conn, lo, hi, lambda project, kind, name: not judged.used_in(project, kind, name), surcharge)
     covered = [Covered(m, c.cost + c.surcharge) for m, c in charges.requests.items()
                if m in by_message and (c.cost or c.surcharge)]
     items = {k: i for k, i in charges.items.items() if i.cost or i.surcharge}
@@ -70,10 +74,12 @@ def detect(ctx: FindingContext) -> Detection:
 FINDING = FindingDef(
     id="unused-startup-item", kind=DRAIN, title="Unused startup item",
     description="Skills, agents, MCP servers and built-in tools loaded in a project's sessions but "
-                "never used in that project over the period.",
+                "never used in that project over the period, nor in the 30 days up to its end when the "
+                "period is shorter.",
     formula="avoidable = the items' Startup context cost (estimated tokens x what each request paid "
             "per token for input, cache write and cache read, as in claude-cost startup list) plus, for a "
             "request that removing all its unused items takes from above its model's Prompt tier "
             "threshold to at or below it, (tier multiplier - 1) / tier multiplier of the rest of its "
-            "cost (split across the items by token share)",
+            "cost (split across the items by token share); unused = not used in that project over the "
+            "period, nor in the 30 days up to its end when the period is shorter",
     detect=detect, estimated=True)

@@ -1059,13 +1059,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return subs.add_parser(name, help=short or text, description=text + more, formatter_class=argparse.RawDescriptionHelpFormatter,
                                epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
 
-    def add_show_args(p, item_help, helps=None, metavar=None, item_type=str):
-        """`show`'s options. `helps`: (--period, --since, --until) help when the noun's differs."""
+    def add_show_args(p, item_help, metavar=None, item_type=str):
+        """`show`'s options."""
         p.add_argument("item", metavar=metavar, type=item_type, help=item_help)
-        period_text, since_text, until_text = helps or (period_help, since_help, until_help)
-        p.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_text)
-        p.add_argument("--since", metavar="TIME|Nd", help=since_text)
-        p.add_argument("--until", metavar="TIME", help=until_text)
+        p.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
+        p.add_argument("--since", metavar="TIME|Nd", help=since_help)
+        p.add_argument("--until", metavar="TIME", help=until_help)
         p.add_argument("--json", action="store_true", help=json_help)
         add_root(p)
 
@@ -1128,7 +1127,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         add_root(p)
         p.add_argument("--json", action="store_true", help=json_help)
     _, p_drains_sub = add_group(
-        sub, "drains", "Drains and Opportunities (all time unless you choose a Period)", "drains_action",
+        sub, "drains", "Drains and Opportunities (last 7 days unless you choose a Period)", "drains_action",
         "claude-cost drains list", "claude-cost drains show cold-resume")
     p_compact = add_cmd(sub, "compact", "show the learned Compact threshold per model (stderr echoes `Period: all time` and `Data roots:`)",
                         "claude-cost compact", "claude-cost compact --json")
@@ -1249,20 +1248,19 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_include_none(p_startup_show)
     p_drains_list = add_cmd(
         p_drains_sub, "list", "one table of Drains then Opportunities, without their details; "
-        "all time unless you choose a Period. Avoidable spend overlaps between findings: never add it up. "
-        "--session, --project and --started-since narrow each finding's figures, not the history it is judged by; "
-        "one with nothing selected is left out",
+        "the last 7 days unless you choose a Period, so a Drain you fixed drops out: a finding that covers no "
+        "Request is listed only with --period all and no Session filter. Unused startup items are judged over "
+        "the 30 days up to the Period's end when it is shorter. "
+        "Avoidable spend overlaps between findings: never add it up. "
+        "--session, --project and --started-since narrow each finding's figures, not the history it is judged by",
         "claude-cost drains list --sort avoidable --top 5",
         "claude-cost drains list --sort kind:desc --sort attributed",
         "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
-        "claude-cost drains list --until 2026-10-31 --project . --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
+        "claude-cost drains list --period all --project . --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
                             short="Drains then Opportunities, in one table")
-    drains_helps = ("a Period preset, as on the dashboard, or all for all time (default: all time)", since_help,
-                    "count up to this date (2026-10-31), included, or this time (2026-10-31T18:00), left out; "
-                    "alone it means all time up to there")
-    p_drains_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=drains_helps[0])
-    p_drains_list.add_argument("--since", metavar="TIME|Nd", help=drains_helps[1])
-    p_drains_list.add_argument("--until", metavar="TIME", help=drains_helps[2])
+    p_drains_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
+    p_drains_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
+    p_drains_list.add_argument("--until", metavar="TIME", help=until_help)
     add_session(p_drains_list)
     add_project(p_drains_list)
     add_started_since(p_drains_list)
@@ -1282,8 +1280,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains show cold-resume --by project --json",
         "claude-cost drains show unused-startup-item --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
                             short="one Drain or Opportunity, with its formula")
-    add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)",
-                  helps=drains_helps)
+    add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)")
     add_session(p_drains_show)
     add_project(p_drains_show)
     add_started_since(p_drains_show)

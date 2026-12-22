@@ -9,7 +9,7 @@ from helpers import req, skill_listing_line, tool_use_line
 from test_compact import _ramp_sessions
 from test_session_filter import M, js, run, with_desktop
 
-EMPTY = "claude-cost: {} has no Requests in all time under the Session filters; last active {}"
+EMPTY = "claude-cost: {} has no Requests in 2026-10-24 to 2026-10-30 under the Session filters; last active {}"
 OMITTED = "claude-cost: the detail line and table cover every Request, so they are left out with Session filters"
 
 
@@ -90,7 +90,8 @@ def test_a_list_left_empty_says_why(data):
     code, out, err = run(["drains", "list", "--session", "quiet"], data)
     assert code == 0
     assert out.split() == ["id", "kind", "title", "attributed", "avoidable", "requests", "sessions"]
-    assert "claude-cost: no Drains or Opportunities cover a Request under the Session filters" in err.splitlines()
+    assert ("claude-cost: no Drains or Opportunities cover a Request in 2026-10-24 to 2026-10-30 under the Session filters"
+            in err.splitlines())
 
 
 def test_by_splits_only_the_selected_requests(data):
@@ -130,9 +131,9 @@ def test_an_unknown_id_exits_1_under_filters(data):
     assert (code, out) == (1, "") and "no item named 'nope'" in err
 
 
-def test_an_idle_session_is_named_with_until_alone(data):
-    _, _, err = run(["drains", "list", "--session", "new", "--until", "2026-10-29"], data)
-    assert ("claude-cost: no Requests of Session new up to 2026-10-29; last active 2026-10-30 13:00"
+def test_an_idle_session_is_named_with_a_past_period(data):
+    _, _, err = run(["drains", "list", "--session", "new", "--since", "2026-10-01", "--until", "2026-10-29"], data)
+    assert ("claude-cost: no Requests of Session new in 2026-10-01 to 2026-10-29; last active 2026-10-30 13:00"
             in err.splitlines())
 
 

@@ -88,7 +88,7 @@ class FilterValues:
 class Scope:
     """Everything a command line chose, read once: the same value drives the query and the stderr lines,
     so what is printed cannot drift from what was counted."""
-    period: Period | None           # None: the noun counts all time
+    period: Period | None           # None: the noun has no Period option
     preset: str
     kinds: tuple[str, ...] | None   # None: the noun has no kinds
     all_kinds: tuple[str, ...]
@@ -97,7 +97,6 @@ class Scope:
     model: str | None = None        # "all" or an id; None: the noun has no model filter
     today: date | None = None
     dated: bool = True              # False: no Period line (`prices` has no Period at all)
-    until: date | None = None       # all time up to this day or moment (`drains --until` alone)
     filters: SessionFilters = SessionFilters()
     accepts: tuple[str, ...] = ()   # the Session filters the command takes (`SessionFilters` fields)
     lifetime: tuple = ()            # with filters on, `activity()` as it is without them
@@ -110,14 +109,13 @@ class Scope:
 
     @property
     def bounds(self) -> tuple[date | None, date | None]:
-        """(start, end) counted, each a day or an exact moment (`datetime`); None is open: all time has neither."""
+        """(start, end) of the Period, each a day or an exact moment (`datetime`)."""
         p = self.period
-        return (p.since or p.start, p.until or p.end) if p else (None, self.until)
+        return p.since or p.start, p.until or p.end
 
     def header_lines(self) -> list[str]:
         lines = [] if not self.dated else [
-            f"Period: {self.period} ({self.preset})" if self.period not in (None, ALL_TIME)
-            else f"Period: up to {self.until.isoformat()} ({self.preset})" if self.until else "Period: all time"]
+            f"Period: {self.period} ({self.preset})" if self.period not in (None, ALL_TIME) else "Period: all time"]
         lines += self.filters.lines(self.accepts)
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
@@ -144,7 +142,6 @@ class Report:
     split_has_tokens = False        # True: each `show --by` row has the item's estimated tokens
     default_top: int | None = None  # rows `list` cuts to without `--top` or `--all`
     all_time = False                # no Period options at all (Spotlight totals, prices)
-    all_time_default = False        # all time unless `--period` or `--since` says otherwise (drains)
     has_model = False               # the Scope carries a model and no Period line (prices)
     roots = True                    # False: the noun reads no Data root (prices)
     all_rows = False                # `show` prints every row of the item, not one block
@@ -327,7 +324,6 @@ def finding_detail(f) -> list[str]:
 
 class DrainsReport(Report):
     noun = "drains"
-    all_time_default = True         # no `--period`, `--since` or `--until`: every request
     session_filters = ("sessions", "projects", "started_since")
     judges_by_history = True        # learned figures and Unused startup item verdicts stay unfiltered
     by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
@@ -345,13 +341,14 @@ class DrainsReport(Report):
     )
 
     def rows(self, svc, scope: Scope, progress) -> list[DrainLine]:
-        """Every finding; with Session filters, those covering a selected Request (`known`: all)."""
+        """The findings covering a counted Request (`known`: all); all of them in all time without
+        Session filters."""
         since, until = scope.bounds
         found = svc.findings(since, until, progress=progress, within=scope.selection)
         rows = [DrainLine(f.id, f.kind, f.title, f.attributed, f.avoidable, f.avoidable_high, f.estimated,
                           len(f.requests), len(f.sessions), f)
                 for kind in (DRAIN, OPPORTUNITY) for f in found if f.kind == kind]
-        if scope.selection is None:
+        if scope.selection is None and scope.period == ALL_TIME:
             return rows
         listed = Listed(r for r in rows if r.requests)
         listed.known = rows
@@ -363,7 +360,8 @@ class DrainsReport(Report):
     def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
         if all_rows:
             return []
-        return ["claude-cost: no Drains or Opportunities cover a Request under the Session filters"]
+        under = " under the Session filters" if scope.filters.narrows else ""
+        return [f"claude-cost: no Drains or Opportunities cover a Request {_counted_when(scope.period)}{under}"]
 
     def omitted_note(self, scope: Scope) -> str | None:
         if not scope.filters.narrows:
@@ -387,9 +385,9 @@ class DrainsReport(Report):
         return finding_detail(r.finding)
 
     def empty_note(self, svc, scope: Scope, r) -> str | None:
-        """Every finding is a row whatever it covers, so one with no Requests is empty only when it
-        has some in all time."""
-        if r.requests or (scope.period is None and scope.until is None and not scope.filters.narrows):
+        """Every finding can be shown whatever it covers, so one with no Requests is empty only when
+        it has some in all time."""
+        if r.requests or (scope.period == ALL_TIME and not scope.filters.narrows):
             return None
         ever = next(f for f in svc.findings() if f.id == r.id).requests
         if not ever:
@@ -842,14 +840,13 @@ def parse_start(flag: str, text: str, now: datetime, tz: tzinfo | None) -> date:
 
 
 def check_period_options(noun: str, preset: str | None, since: str | None, until: str | None,
-                         verb: str = "list", until_alone: bool = False) -> None:
-    """The checks that need no data. `preset` is None when `--period` was not given. A noun whose
-    `--until` may stand alone (drains) passes `until_alone`."""
+                         verb: str = "list") -> None:
+    """The checks that need no data. `preset` is None when `--period` was not given."""
     example = f"claude-cost {noun} {verb} --since 2026-10-01 --until 2026-10-31"
     if preset is not None and (since is not None or until is not None):
         raise PeriodError(f"--period cannot be combined with --since or --until; "
                           f"use one or the other. Example: {example}")
-    if until is not None and since is None and not until_alone:
+    if until is not None and since is None:
         raise PeriodError(f"--until needs --since. Example: {example}")
 
 
@@ -885,18 +882,6 @@ def _ends_after(today: date, period: Period, tz: tzinfo | None) -> bool:
     if period.until is not None:
         return period.until.timestamp() > localtime.day_end(today, tz)
     return period.end > today
-
-
-def parse_open_until(until: str | None, now: datetime, tz: tzinfo | None) -> date | None:
-    """`--until` of a noun counting all time up to it: a date or a time, not after today."""
-    if until is None:
-        return None
-    today = localtime.today(now, tz)
-    end = parse_time_option("--until", until, today, tz)
-    period = Period.of(date.min, end)
-    if _ends_after(today, period, tz):
-        raise PeriodError(f"--until {period.last} is after today ({today}); use a date up to today")
-    return end
 
 
 PART_COLUMNS = (
@@ -984,12 +969,6 @@ def format_table(columns: Sequence[Column], rows: Sequence) -> str:
     return "\n".join([fmt([c.name for c in columns])] + [fmt(row) for row in cells])
 
 
-def open_ended(report: Report, preset: str | None, since: str | None) -> bool:
-    """True when a noun that counts all time by default was given no preset and no `--since`: it counts
-    everything, up to `--until` if given."""
-    return report.all_time_default and preset is None and since is None
-
-
 def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], now: Callable[[], datetime],
                preset: str | None, since: str | None, until: str | None, kinds: tuple[str, ...] | None,
                sorts: tuple[SortKey, ...], selected: Sequence[DataRootInfo], err,
@@ -1000,18 +979,12 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
     by them: `open_service(progress, filters)`, after the values are looked up in the one without. Raises
     PeriodError before anything is read when an option is wrong, UnknownValue for a value naming nothing."""
     if not report.all_time:
-        check_period_options(report.noun, preset, since, until, verb, until_alone=report.all_time_default)
+        check_period_options(report.noun, preset, since, until, verb)
     svc = open_service(progress)
-    end = None
-    if open_ended(report, preset, since):
-        period, preset = None, CUSTOM_MODE if until is not None else "all time"
-        end = parse_open_until(until, now(), svc.tz)
-    elif report.all_time:
+    if report.all_time:
         period, preset = None, preset or DEFAULT_PERIOD_MODE
     else:
         period, preset = resolve_period_options(preset, since, until, now(), svc.tz)
-        if report.all_time_default and period == ALL_TIME:
-            period = None  # as when no Period is chosen
     filters, idle, lifetime, selection = SessionFilters(), [], (), None
     all_idle = False  # every value of one filter has a note of its own
     if values != FilterValues():  # looked up, and lifetime facts read, before anything is narrowed
@@ -1019,8 +992,8 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
         if values.started_since is not None:
             given["started_since"] = parse_start("--started-since", values.started_since, now(), svc.tz)
         progress("Looking up the Session filters", None)
-        lifetime = tuple(svc.activity(period or (Period.of(date.min, end) if end else None)))
-        when = _counted_when(period, end)
+        lifetime = tuple(svc.activity(period))
+        when = _counted_when(period)
         if values.sessions:
             found = find_sessions(svc, values.sessions, lifetime)
             if isinstance(found, Miss):
@@ -1048,7 +1021,7 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
             idle += _nothing_together(svc, filters, when, lifetime)
         progress(None)  # before the lines below, which a bar would run into
     scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sorts,
-                  tuple(r.name for r in selected) if report.roots else (), until=end,
+                  tuple(r.name for r in selected) if report.roots else (),
                   filters=filters, lifetime=lifetime, selection=selection,
                   accepts=report.session_filters if verb == "list" or report.show_takes_filters else (),
                   **({"model": model, "today": svc.today(now()), "dated": False} if report.has_model else {}))
@@ -1274,14 +1247,14 @@ def hide_none(rows: Sequence, include: bool, *, value: Callable[[Any], str], cou
     return shown, notes
 
 
-def _counted_when(period: Period | None, until: date | None) -> str:
+def _counted_when(period: Period | None) -> str:
     """The time a command counts, as its notes word it."""
-    return f"in {period}" if period else f"up to {until.isoformat()}" if until else "in all time"
+    return f"in {period}" if period else "in all time"
 
 
 def nothing_note(svc, scope: Scope, shown: str, lacks: str, verb: str, epoch: float) -> str:
     """Why a known item is empty: what it lacks under which Period and filters, and when it last did not."""
-    when = _counted_when(scope.period, scope.until)
+    when = _counted_when(scope.period)
     under = " under the Session filters" if scope.filters.narrows else ""
     return f"{shown} {lacks} {when}{under}; {verb} {_when(svc.local_time(epoch))}"
 

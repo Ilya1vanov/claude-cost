@@ -56,10 +56,10 @@ def test_week_json_delta_pct_is_null_without_a_baseline(root, configure):
 
 def test_drains_json_lists_findings_in_text_order_with_ranges_never_totalled(root, configure):
     _cold_session(root)
-    code, out, _ = run(["drains", "list", "--json"], configure(root))
+    code, out, _ = run(["drains", "list", "--period", "all", "--json"], configure(root))
     data = json.loads(out)
     assert code == 0 and isinstance(data, list)
-    _, text, _ = run(["drains", "list"], configure(root))
+    _, text, _ = run(["drains", "list", "--period", "all"], configure(root))
     assert [f["id"] for f in data] == [l.split()[0] for l in text.splitlines()[1:]]
     assert [f["kind"] for f in data] == sorted((f["kind"] for f in data), key=lambda k: k != "drain")
     cold = next(f for f in data if f["title"] == "Cold resume")
@@ -82,8 +82,7 @@ def test_drains_json_since_applies_the_date_filter(root, configure):
     ingested_main(["drains", "list", "--json", "--since", "2026-10-31"], env=configure(root), now=NOW + timedelta(1),
                   out=buf, err=io.StringIO())
     out = buf.getvalue()
-    cold = next(f for f in json.loads(out) if f["title"] == "Cold resume")
-    assert cold["attributed"] == 0 and cold["requests"] == 0
+    assert json.loads(out) == []  # nothing covers a Request from that day on
 
 
 @pytest.fixture
