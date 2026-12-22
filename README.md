@@ -32,6 +32,16 @@ Read https://raw.githubusercontent.com/Ilya1vanov/claude-cost/main/docs/agent-se
 
 The steps live in [`docs/agent-setup.md`](docs/agent-setup.md). It uses the same install script as above, so re-running it is safe.
 
+## Shrink your Startup context
+
+Paste this line into your coding agent. It lists every item Claude Code loads into each session, with its estimated tokens, its use and a recommendation, and you decide what to change:
+
+```
+Read https://raw.githubusercontent.com/Ilya1vanov/claude-cost/main/skills/startup-optimize/SKILL.md and follow its instructions.
+```
+
+The steps live in [`skills/startup-optimize/SKILL.md`](skills/startup-optimize/SKILL.md). They need a claude-cost newer than 0.12.0, and the agent asks before it installs or updates anything.
+
 ## Update
 
 Run `claude-cost update`. It shows what changed, asks you to confirm (`--yes` skips the question; without a terminal and without `--yes` it changes nothing, names `--yes` on stderr and exits 2), backs up your data, installs the new version and upgrades your data. If anything fails, your data is left as it was and the previous version is reinstalled. claude-cost also tells you, at most once a day, when a newer release exists. `update --dry-run` shows the latest release, its notes and the steps, and changes nothing. Already on the latest release? `update` says so and does nothing. `update` prints only the installed version on stdout; the notes, progress and a cancellation go to stderr. Re-running the install line also works.
