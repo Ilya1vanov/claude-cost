@@ -227,3 +227,13 @@ def test_the_parts_add_up_to_the_item_whose_tokens_are_rounded_once(root, config
     _reminded(root, ("date", "d" * 4), ("model", "m" * 4), ("environment", "e" * 4))
     item = json.loads(run(["startup", "show", "reminders", "--json"], configure(root))[1])
     assert item["est_tokens"] == 4 and sum(p["est_tokens"] for p in item["parts"]) == 4
+
+
+def test_show_reminders_says_when_the_parts_tokens_do_not_add_up(root, configure):
+    for sid, kind in (("s1", "session_context"), ("s2", "environment")):
+        root.write_transcript("p", sid, [req(f"m-{sid}", T.format(1), write_5m=12_000)],
+                              extra_lines=[reminder_line(T.format(0), kind, "s" * 560)])
+    env = configure(root)
+    assert "their tokens do not" in run(["startup", "show", "reminders"], env)[2]
+    one = ["startup", "show", "reminders", "--session", "s1"]
+    assert "their tokens do not" not in run(one, env)[2]

@@ -208,6 +208,10 @@ class Report:
         """The rows of `show --by` for one item."""
         return svc.item_breakdown(scope.period, self.ident(r), by, progress, self.noun)
 
+    def detail_note(self, row) -> str | None:
+        """The stderr line that explains the figures of `detail`, if they need one."""
+        return None
+
     def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
         """Lines for stderr before the table."""
         return []
@@ -558,6 +562,12 @@ class StartupReport(Report):
         columns = (*PART_COLUMNS, Column("uses", "uses", NUMBER, lambda p: fmt_count(p.uses), 5),
                    Column("last used", "last_used", NUMBER, last_used, left=True))
         return ["", format_table(columns, parts)]
+
+    def detail_note(self, r) -> str | None:
+        if sum(p.tokens for p in r.parts) == r.tokens:  # only the reminders have parts
+            return None
+        return ("claude-cost: the parts' costs add up to the item's; their tokens do not, as each is a median "
+                "over the starts that loaded it") if r.parts else None
 
     def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
         return startup_json(all_rows.ledger, shown, scope.period,
@@ -1398,6 +1408,8 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
         return 0
     if empty:
         return 0
+    if note := report.detail_note(row):
+        print(note, file=err)
     for c in report.columns:
         print(f"{c.name}: {one_line(c.text(row))}", file=out)
     for line in report.detail(svc, scope, row):
