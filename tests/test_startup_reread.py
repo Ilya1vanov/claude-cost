@@ -53,9 +53,10 @@ def _story():
         # stamped before the boundary it follows
         _instructed(4, "again", stamp="2026-10-29T10:03:59.800Z"),
         _listed(4, MCP, uuid="again", stamp="2026-10-29T10:03:59.800Z"),
-        *_request(5, write_5m=30_000), _snapshot(5, _tool("mcp__Gone__up_front"), _tool("Read")),
+        *_request(5, write_5m=30_000), _snapshot(5, _tool("mcp__Gone__up_front"), _tool("Read"), _tool("New")),
         _listed(6, LATE), _listed(7, removed=(MCP,)), _listed(8, MCP, uuid="back"), *_request(9, cache_read=30_000),
         _compacted(10), _listed(10, LATE, uuid="again"), *_request(11, write_5m=30_000), _snapshot(11),
+        _snapshot(12, _tool("mcp__Gone__second")),
         *_request(12, cache_read=30_000),
     ]
 

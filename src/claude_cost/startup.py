@@ -168,10 +168,12 @@ def _next(boundaries: list[float], after: float) -> float:
 
 
 def _live_parts(rows, compactions) -> tuple[list[dict], int]:
-    """A Stream's parts that carry text, each with the time it stops counting (`end`, infinity
-    while it is loaded), and the length of its first prompt. A tool defined in full is never also
-    counted as a deferred name; the first prompt is no Startup item. `compactions()` gives the
-    Stream's compaction times; only a Stream with a removal asks for them."""
+    """A Stream's parts that carry text, each with the times it starts counting and stops (`end`,
+    infinity while it is loaded), and the length of its first prompt. A deferred name is not counted
+    while a definition of the same tool is loaded; the first prompt is no Startup item.
+    `compactions()` gives the Stream's compaction times, which end removed parts; only a Stream with
+    a removal asks for them. The boundaries and snapshots noted in `rows` end the other parts that
+    are announced again after a compaction."""
     removed: dict[tuple, list[float]] = {}
     loaded, boundaries, snapshots, prompt = [], [], [], 0
     for kind, name, part, zone, ts, chars in rows:
@@ -184,7 +186,8 @@ def _live_parts(rows, compactions) -> tuple[list[dict], int]:
         elif kind == "boundary":
             boundaries.append(ts)
         elif kind == "snapshot":
-            snapshots.append(ts)
+            if since > float("-inf"):  # one before the first boundary ends nothing
+                snapshots.append(ts)
         elif part.startswith("removed"):
             removed.setdefault((kind, name, tool_of(part)), []).append(ts)
         else:
@@ -196,7 +199,8 @@ def _live_parts(rows, compactions) -> tuple[list[dict], int]:
     defined: dict[tuple, list[tuple[float, float]]] = {}  # tool -> when its definitions are loaded
     for kind, name, part, zone, ts, chars, since in loaded:
         deferred, definition = part.startswith("deferred"), part.startswith("definition")
-        removals = removed.get((kind, name, None), [])
+        # a whole server's removal ends all its parts; a tool's (built-in or a server's) its deferred name
+        removals = removed.get((kind, name, None), []) if deferred or kind != "tool" else []
         if deferred and tool_of(part):  # one tool of a server removed on its own
             removals = removals + removed.get((kind, name, tool_of(part)), [])
         start = max(ts, since)  # announced after a boundary: in the prompt it rebuilt

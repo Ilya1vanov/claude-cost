@@ -188,3 +188,15 @@ def test_a_subagents_parts_end_at_the_subagents_own_compaction(root, service_for
         "p", "s1", "a1", _reqs(1, 3, 5, 7), meta={"agentType": "Explore"},
         extra_lines=[_instructed(0)] + ([_compacted(4, "cs")] if where == "sub" else []))
     assert _row(root, service_for).cost == _cost(reads)
+
+
+def test_built_in_definitions_come_from_the_streams_first_snapshot_only(root, service_for):
+    root.write_transcript("p", "s1", _reqs(1, 3, 5, 7), extra_lines=[
+        _snapshot(1, _tool("Other")), _compacted(4), _snapshot(6, _tool("Other"), _tool("New"), uuid="after")])
+    assert _row(root, service_for).name == "Other"
+
+
+def test_a_removed_deferred_name_does_not_end_a_built_in_definition(root, service_for):
+    root.write_transcript("p", "s1", _reqs(1, 3, 5, 7), extra_lines=[
+        _snapshot(1, _tool("Other")), _listed(2, removed=("Other",)), _compacted(4)])
+    assert _row(root, service_for).cost == _cost(reads=3)

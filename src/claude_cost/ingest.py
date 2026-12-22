@@ -58,7 +58,8 @@ def _result_text(content: object) -> str:
 def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[tuple],
                    boundaries: list[float], resumed: bool) -> None:
     """The first of a Stream's items wins. A full tool snapshot read in an earlier batch (or by
-    an earlier read of the same file) rules the Stream: a later one adds no tools.
+    an earlier read of the same file) rules it: built-in definitions come from the Stream's first
+    one, MCP definitions from the first one of each stretch between compact boundaries.
 
     `items` are (item, time, the compact boundary before it in the batch or None) and `boundaries`
     the batch's own. A compaction ends MCP servers and deferred tools until they are announced
@@ -68,10 +69,11 @@ def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[
     `resumed` read goes on after the last boundary noted."""
     carried = conn.execute("SELECT MAX(ts_epoch) FROM startup_items WHERE stem = ? AND agent_id = ? "
                            "AND kind = 'boundary'", (stem, agent)).fetchone()[0] if resumed else None
-    # an MCP server's definitions are read once per stretch between boundaries, built-in ones once
-    defined = {startup_records.boundary_of(r[0]) for r in conn.execute(
-        "SELECT part FROM startup_items WHERE stem = ? AND agent_id = ? AND part LIKE 'definition%'",
-        (stem, agent))}
+    # the stretches whose snapshot was read before this batch (a store from before the snapshots
+    # were noted shows it by its definitions)
+    seen = {startup_records.boundary_of(r[0]) for r in conn.execute(
+        "SELECT part FROM startup_items WHERE stem = ? AND agent_id = ? "
+        "AND (kind = 'snapshot' OR part LIKE 'definition%')", (stem, agent))}
     # A removed MCP server or deferred tool that is added again counts again from its return: a
     # part written after a removal is a new row (its part gets "#<removal time>"), and a later
     # removal is one too. A record that removes and adds one replaces it, so a part of the removal's
@@ -89,12 +91,12 @@ def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[
         boundary = carried if boundary is None else boundary
         part, tool = i.part, startup_records.tool_of(i.part)
         if i.kind == "snapshot":
-            if boundary is not None:  # before the first one there is nothing it could end
-                rows.append((stem, agent, i.kind, i.name, f"snapshot@{boundary}", i.zone, boundary, 0))
+            rows.append((stem, agent, i.kind, i.name, "snapshot" if boundary is None else f"snapshot@{boundary}",
+                         i.zone, boundary or 0.0, 0))
             continue
         if part.startswith("definition"):
-            stretch = boundary if i.kind == "mcp" and boundary is not None else float("-inf")
-            if stretch in defined:
+            stretch = float("-inf") if boundary is None else boundary
+            if (i.kind == "tool" and seen) or (i.kind == "mcp" and stretch in seen):
                 continue
             if boundary is not None and i.kind == "mcp":
                 ts = boundary  # recorded after the first Request that follows it, in the prompt from it
@@ -161,7 +163,8 @@ class Parsed:
     compactions: list[tuple] = field(default_factory=list)  # (uuid, ts, trigger, pre, post)
     turns: list[tuple] = field(default_factory=list)  # (uuid, ts): prompts the user typed
     startup: list[tuple] = field(default_factory=list)  # (startup_records.Item, ts); ts 0 = from the Stream's start
-    tools_seen: bool = False  # a full tool snapshot was read: a later one is ignored until a compaction
+    tools_seen: bool = False  # a full tool snapshot was read since the last boundary: a later one is ignored
+    builtins_seen: bool = False  # one was read at all: later ones add no built-in tools
     uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
     results: list[tuple] = field(default_factory=list)  # (tool_use_id, ts, characters) of MCP tool_results
     commands: list[tuple] = field(default_factory=list)  # (uuid, ts, name): typed slash commands
@@ -420,9 +423,9 @@ def _parse_lines(lines: list[bytes], stem: str,
                     ts = _parse_ts(rec["timestamp"]).timestamp()
                     items = startup_records.read(att)
                     if att.get("type") == "prompt_snapshot" and "tools" in att:
-                        if parsed.tools_seen:  # the first full snapshot rules the whole Stream
-                            items = [i for i in items if not i.part.startswith("definition")]
-                        parsed.tools_seen = True
+                        items = [i for i in items if not (i.part.startswith("definition") and (
+                            parsed.builtins_seen if i.kind == "tool" else parsed.tools_seen))]
+                        parsed.tools_seen = parsed.builtins_seen = True
                         # noted even when it lists no tools: after a boundary it is what shows that
                         # the definitions from before it are gone
                         items.append(startup_records.Item("snapshot", "", "tools", "front", 0, True))
