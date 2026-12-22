@@ -14,7 +14,7 @@ from conftest import NOW
 from helpers import ingested_main, DataRoot, prompt_line, req, skill_listing_line, tool_use_line
 from test_compact import _ramp_sessions
 from test_subagent_opportunities import READ, WRITE, _wide, _wide_finding
-from test_unused_listing import _by_id, _session, _skill
+from test_unused_startup_item import _by_id, _session, _skill
 
 D = "2026-10-29T"  # in this week
 
@@ -98,7 +98,7 @@ def test_a_selection_without_enough_runs_falls_back_to_the_default(pair, service
     assert "bare context 5.0K (fallback)" in f.formula
 
 
-def test_unused_listing_counts_uses_only_in_the_selected_roots(pair, service_for):
+def test_unused_startup_item_counts_uses_only_in_the_selected_roots(pair, service_for):
     one, two = pair
     listing = [skill_listing_line("2026-10-30T09:59:00Z", _skill("tdd", 10_000))]
     use = tool_use_line("2026-10-30T10:06:00Z", "t1", "Skill", {"skill": "tdd"})

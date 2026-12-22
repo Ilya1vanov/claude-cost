@@ -10,7 +10,7 @@ from claude_cost import ingest, pricing, startup, store
 from claude_cost.query import Period, QueryService
 
 from helpers import compact_line, instructions_line, mcp_listing_line, req, skill_listing_line
-from test_unused_listing import HAIKU, _drain, _skill
+from test_unused_startup_item import HAIKU, _drain, _skill
 
 D29, D30 = datetime.date(2026, 10, 29), datetime.date(2026, 10, 30)
 READ = 2e-7  # claude-opus-5-5 per token read
