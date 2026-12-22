@@ -54,6 +54,13 @@ def test_session_and_project_alone_print_their_help(env, tmp_path, noun):
     (["drains", "--root", "nope", "list"], "claude-cost drains list --root nope"),
     (["prices", "--json", "list"], "claude-cost prices list --json"),
     (["config", "--json", "get", "port"], "claude-cost config get --json port"),
+    (["root", "--json", "list"], "claude-cost root list --json"),
+    (["spotlight", "--json", "list"], "claude-cost spotlight list --json"),
+    (["session", "--top", "3", "list"], "claude-cost session list --top 3"),
+    (["project", "--since", "7d", "show", "app"], "claude-cost project show --since 7d app"),
+    (["startup", "--project", "show", "list"], "claude-cost startup list --project show"),
+    (["startup", "--project", "-home-me-app", "list"], "claude-cost startup list --project -home-me-app"),
+    (["drains", "--json", "show", "unused-listing"], "claude-cost drains show --json unused-startup-item"),
 ])
 def test_flags_before_the_subcommand_say_to_put_them_after_it(env, tmp_path, argv, replacement):
     err = refused(argv, env, tmp_path)
@@ -73,12 +80,48 @@ def test_an_early_flag_the_subcommand_does_not_take_is_in_no_suggested_command(e
                    f"takes no {flag}\n")
 
 
+@pytest.mark.parametrize("argv, command", [
+    (["extensions", "--by", "model", "list"], "extensions list"),
+    (["drains", "--json", "show"], "drains show"),
+    (["session", "--top", "x", "list"], "session list"),
+])
+def test_an_early_flag_suggests_no_command_that_would_not_run(env, tmp_path, argv, command):
+    err = refused(argv, env, tmp_path)
+    assert err == f"claude-cost: put flags after the subcommand; see `claude-cost {command} --help`\n"
+
+
+@pytest.mark.parametrize("argv", [["startup", "--root", "list"], ["drains", "--session=x", "--root", "show"],
+                                  ["root", "--json"], ["session", "--top", "3"]])
+def test_a_flags_value_is_not_the_subcommand(env, tmp_path, argv):
+    err = refused(argv, env, tmp_path)
+    assert f"usage: claude-cost {argv[0]}" in err and "put flags" not in err
+    assert ("needs a subcommand" in err) == (argv[0] in FIVE)
+
+
+def test_an_early_flag_is_dropped_for_the_help_of_every_noun(env, capsys):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["session", "--top", "3", "list", "--help"], env=env)
+    assert stop.value.code == 0 and "usage: claude-cost session list" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("noun", FIVE)
+def test_a_bare_noun_after_a_double_dash_names_the_replacement_last(env, tmp_path, noun):
+    err = refused(["--", noun], env, tmp_path)
+    assert f"`claude-cost {noun} list`" in err.rstrip("\n").splitlines()[-1]
+
+
+def test_a_double_dash_is_not_suggested_as_a_flag(env, tmp_path):
+    code, out, err = run(["startup", "--", "list"], env, main=ingested_main)
+    assert "takes no --" not in err and "`claude-cost startup list --`" not in err
+
+
 def test_an_early_shortened_flag_names_the_full_one(env, tmp_path):
     err = refused(["startup", "--sin", "7d", "list"], env, tmp_path)
     assert err == "claude-cost: unknown flag --sin; flags are not shortened: use --since\n"
 
 
-@pytest.mark.parametrize("argv", [["skills"], ["skills", "--top", "5", "--json"]])
+@pytest.mark.parametrize("argv", [["skills"], ["skills", "--top", "5", "--json"], ["skills", "--help"],
+                                  ["skills", "-h"]])
 def test_skills_names_extensions_list(env, tmp_path, argv):
     err = refused(argv, env, tmp_path)
     assert err.count("\n") == 1 and "`claude-cost extensions list --kind skill`" in err
@@ -118,8 +161,7 @@ def test_no_parser_accepts_shortened_flags(monkeypatch):
 
 
 @pytest.mark.parametrize("argv", [["startup", "--help"], ["startup", "--top", "3", "--help"],
-                                  ["startup", "--top", "3", "list", "-h"], ["startup", "list", "--sin", "7d", "-h"],
-                                  ["skills", "--help"]])
+                                  ["startup", "--top", "3", "list", "-h"], ["startup", "list", "--sin", "7d", "-h"]])
 def test_help_still_exits_0_on_stdout(env, capsys, argv):
     try:
         code, out, err = run(argv, env)

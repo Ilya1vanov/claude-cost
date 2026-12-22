@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import io
 import json
 import os
 import shlex
@@ -1009,20 +1010,35 @@ def _removed_order_line(parser: argparse.ArgumentParser, argv: Sequence[str]) ->
     return None
 
 
+def _subcommand_at(group: argparse.ArgumentParser, argv: Sequence[str]) -> int | None:
+    """Where the subcommand of the noun `argv[0]` is, or None. A word that is a flag's value is not it."""
+    subs = _subparsers(group)
+    takes_value = {name for p in subs.values() for name, a in p._option_string_actions.items() if a.nargs != 0}
+    return next((i for i in range(1, len(argv)) if argv[i] in subs and argv[i - 1] not in takes_value), None)
+
+
 def _early_flags_line(parser: argparse.ArgumentParser, noun: str, sub: str, early: list[str],
                       after: list[str]) -> str:
-    """The line for flags written before the subcommand. It shows a command only when the subcommand
-    takes every one of them, so what it suggests runs."""
+    """The line for flags written before the subcommand. It shows a command only when argparse takes
+    it, so what it suggests runs."""
     moved = [noun, sub, *early, *after]
     if removed := _removed_order_line(parser, moved):
         return removed
     if shortened := _shortened_flag(parser, moved):
         return shortened
     taken = _subparsers(_subparsers(parser)[noun])[sub]._option_string_actions
-    extra = [name for name in (w.split("=", 1)[0] for w in early) if name.startswith("--") and name not in taken]
+    extra = [name for name in (w.split("=", 1)[0] for w in early) if name.startswith("--") and name != "--"
+             and name not in taken]
     if extra:
         return (f"claude-cost: put flags after the subcommand; `claude-cost {noun} {sub}` "
                 f"takes no {', '.join(extra)}")
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):  # argparse's own message would name the moved words
+            args = parser.parse_args(_mark_project_keys(moved))
+    except SystemExit:
+        return f"claude-cost: put flags after the subcommand; see `claude-cost {noun} {sub} --help`"
+    if getattr(args, "drains_action", None) == "show" and args.item in RENAMED_IDS:
+        moved = [RENAMED_IDS.get(w, w) for w in moved]
     return f"claude-cost: put flags after the subcommand: `{shlex.join(['claude-cost', *moved])}`"
 
 
@@ -1496,24 +1512,28 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     cfg_set.add_argument("value", help="the new value")
     cfg_set.add_argument("--json", action="store_true", help=json_help)
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--"] and argv[1:] and argv[1] in (*_subparsers(parser), "skills"):
+        argv = argv[1:]  # so a command after `--` gets the same lines as without it
     noun = argv[0] if argv else None
     wants_help = any(a in _HELP for a in argv)
-    if noun == "skills":
-        print(_SKILLS_REMOVED, file=out if wants_help else err)
-        return 0 if wants_help else 2
-    if noun in _WAS_BARE:
-        group = _subparsers(parser)[noun]
-        at = next((i for i, a in enumerate(argv) if i and a in _subparsers(group)), None)
+    if noun == "skills":  # removed, so `--help` is refused too
+        print(_SKILLS_REMOVED, file=err)
+        return 2
+    group = _subparsers(parser).get(noun)
+    if group and _subparsers(group):
+        at = _subcommand_at(group, argv)
         early = argv[1:at]
+        flagged = bool(early) and early[0].startswith("-")
         if wants_help:
-            if early and early[0].startswith("-") and early[0] not in _HELP:  # drop them: help still works
+            if flagged and early[0] not in _HELP:  # drop them: help still works
                 argv = [noun, *([argv[at]] if at else []), "--help"]
-        elif at and early and early[0].startswith("-"):
+        elif at and flagged and early[0] != "--":
             print(_early_flags_line(parser, noun, argv[at], early, argv[at + 1:]), file=err)
             return 2
-        elif at is None and (not early or early[0].startswith("-")):
+        elif at is None and (flagged or not early):
             group.print_help(err)
-            print(f"claude-cost: `claude-cost {noun}` needs a subcommand; {_WAS_BARE[noun]}", file=err)
+            if noun in _WAS_BARE:
+                print(f"claude-cost: `claude-cost {noun}` needs a subcommand; {_WAS_BARE[noun]}", file=err)
             return 2
     refusal = None if wants_help else _removed_order_line(parser, argv) or _shortened_flag(parser, argv)
     if refusal:
@@ -1531,7 +1551,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     if hasattr(args, "kind"):  # a repeated `--kind`: each kind once
         given = tuple(dict.fromkeys(k for group in args.kind or [] for k in group))
         args.kind = given or (EXTENSION_KINDS if args.command == "extensions" else None)
-    # a noun given no subcommand; `--` before it gets past the check above
+    # no command, or a noun whose `--` leaves it without a subcommand
     if args.command is None or getattr(args, f"{args.command}_action", "") is None:
         _subparsers(parser).get(args.command, parser).print_help(err)
         return 2
