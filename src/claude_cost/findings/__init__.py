@@ -9,6 +9,9 @@ from .core import (DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, Covered, Detection, Fi
                    CORE_THRESHOLDS, DEFAULT_COMPARE_MODEL, FindingContext, FindingDef, RequestRow, Threshold, build_finding,
                    format_avoidable, load_rows)
 
+# Ids changed in 1.0, old to new. The old one fails and names the new one, like a removed command.
+RENAMED_IDS = {"unused-listing": "unused-startup-item"}
+
 
 def all_findings() -> list[FindingDef]:
     """Registered definitions, Drains first, then by id."""

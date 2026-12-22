@@ -68,7 +68,7 @@ def detect(ctx: FindingContext) -> Detection:
 
 
 FINDING = FindingDef(
-    id="unused-listing", kind=DRAIN, title="Unused startup item",
+    id="unused-startup-item", kind=DRAIN, title="Unused startup item",
     description="Skills, agents, MCP servers and built-in tools loaded in a project's sessions but "
                 "never used in that project over the period.",
     formula="avoidable = the items' Startup context cost (estimated tokens x what each request paid "

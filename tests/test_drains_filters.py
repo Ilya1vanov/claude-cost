@@ -156,23 +156,23 @@ def listed(root, configure):
 
 def test_unused_verdicts_stay_those_of_every_session(listed):
     """`other` never used `tdd`, but the Project did: only `big` is charged to it, as unfiltered."""
-    everything = finding(listed, id="unused-listing")
-    one = finding(listed, "--session", "other", id="unused-listing")
+    everything = finding(listed, id="unused-startup-item")
+    one = finding(listed, "--session", "other", id="unused-startup-item")
     assert "1 unused startup item in 1 project" in everything["detail"]
     assert one["avoidable_low"] == pytest.approx(everything["avoidable_low"] / 2)
     assert one["requests"] == 2
 
 
 def test_show_leaves_out_the_detail_and_table_and_says_so(listed):
-    _, plain, err = run(["drains", "show", "unused-listing"], listed)
+    _, plain, err = run(["drains", "show", "unused-startup-item"], listed)
     assert "unused startup item in" in plain and "\nbig  skill  " in plain and OMITTED not in err
-    code, out, err = run(["drains", "show", "unused-listing", "--session", "other"], listed)
+    code, out, err = run(["drains", "show", "unused-startup-item", "--session", "other"], listed)
     assert code == 0 and "unused startup item in" not in out and "\nbig  skill  " not in out
     assert out.splitlines()[-1].startswith("avoidable = ")  # the formula stays
     assert OMITTED in err.splitlines()
-    one = finding(listed, "--session", "other", id="unused-listing")
+    one = finding(listed, "--session", "other", id="unused-startup-item")
     assert one["detail"] == ""
-    assert OMITTED not in run(["drains", "show", "unused-listing", "--session", "other", "--by", "project"],
+    assert OMITTED not in run(["drains", "show", "unused-startup-item", "--session", "other", "--by", "project"],
                               listed)[2]
 
 

@@ -1,4 +1,4 @@
-"""Unused startup item Drain (id `unused-listing`, #207) through the query service (seam 1) and the
+"""Unused startup item Drain (id `unused-startup-item`, #207) through the query service (seam 1) and the
 drains command (seam 2). The amount is one `~` figure: the items' Startup context cost plus the
 Prompt tier surcharge their removal would have saved."""
 import datetime
@@ -28,7 +28,7 @@ def _by_id(findings):
 
 
 def _drain(svc, *args):
-    return _by_id(svc.findings(*args))["unused-listing"]
+    return _by_id(svc.findings(*args))["unused-startup-item"]
 
 
 def _session(root, project, sid, extra, reads=1_000_000):
@@ -262,7 +262,7 @@ def test_drains_json_keeps_its_fields_with_equal_low_and_high(root, configure):
     _session(root, "p", "s1", [skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))])
     out = io.StringIO()
     ingested_main(["drains", "--json"], env=configure(root), now=NOW, out=out)
-    item = next(f for f in json.loads(out.getvalue()) if f["id"] == "unused-listing")
+    item = next(f for f in json.loads(out.getvalue()) if f["id"] == "unused-startup-item")
     assert set(item) == {"id", "kind", "title", "attributed", "avoidable_low", "avoidable_high",
                          "estimated", "requests", "sessions", "formula", "detail"}
     assert item["avoidable_low"] == item["avoidable_high"] > 0
@@ -284,9 +284,9 @@ def test_the_detail_page_shows_the_table(root, configure):
         ingest.ingest(conn, cfg.data_roots)
         return QueryService(conn, cfg.timezone)
     client = create_app(factory, lambda: NOW).test_client()
-    page = client.get("/findings/unused-listing").get_data(as_text=True)
+    page = client.get("/findings/unused-startup-item").get_data(as_text=True)
     assert 'id="detail"' in page and "2 projects" in page and "<details>" in page and "~$" in page
-    gone = lambda html: "listing" not in html.replace("unused-listing", "").lower()  # the id stays
+    gone = lambda html: "listing" not in html.lower()
     assert gone(page) and gone(client.get("/findings").get_data(as_text=True))
 
 
@@ -295,7 +295,7 @@ def test_the_subagents_table_marks_its_avoidable_figure_as_an_estimate(root, ser
     _session(root, "p", "s1", [])
     root.write_subagent_transcript("p", "s1", "a1", [req("sub", "2026-10-30T10:01:00Z", write_1h=100_000)],
                                    extra_lines=[skill_listing_line("2026-10-30T10:00:30Z", _skill("big", 10_000))])
-    page = create_app(lambda: service_for(root), lambda: NOW).test_client().get("/findings/unused-listing")
+    page = create_app(lambda: service_for(root), lambda: NOW).test_client().get("/findings/unused-startup-item")
     assert [r[-1] for r in page_rows(page.get_data(as_text=True))["subagents"]] == ["~$0.08"]
 
 
@@ -359,3 +359,65 @@ def test_the_surcharge_is_the_whole_saving_of_dropping_below_the_tier_when_the_e
     request = f.requests[0].cost
     assert item < request
     assert f.avoidable == pytest.approx(request - (request - item) / 5)
+
+
+# --- the old id (#273): treated as a removed command ---
+
+OLD_ID = "unused-listing"
+NEW_ID = "unused-startup-item"
+
+
+@pytest.mark.parametrize("flags", [[], ["--json", "--session", "x"], ["--since", "soon", "--by", "model"],
+                                   ["--root", "nowhere"]])
+def test_drains_show_of_the_old_id_names_the_new_one_before_the_store_is_opened(root, configure, flags):
+    env = configure(root)
+    out, err = io.StringIO(), io.StringIO()
+    assert cli.main(["drains", "show", OLD_ID, *flags], env=env, now=NOW, out=out, err=err) == 2
+    assert out.getvalue() == ""
+    assert err.getvalue() == (f"claude-cost: the finding id {OLD_ID} is now {NEW_ID}; "
+                              f"run: claude-cost drains show {NEW_ID}\n")
+    assert not cli.load_config(env).store_path.exists()
+
+
+def test_help_beside_the_old_id_still_exits_0(root, configure, capsys):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["drains", "show", OLD_ID, "--help"], env=configure(root), now=NOW)
+    assert stop.value.code == 0 and OLD_ID not in capsys.readouterr().out
+
+
+def test_the_new_id_is_shown_and_in_json(root, configure):
+    _session(root, "p", "s1", [skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))])
+    env = configure(root)
+    out = io.StringIO()
+    assert ingested_main(["drains", "show", NEW_ID, "--json"], env=env, now=NOW, out=out, err=io.StringIO()) == 0
+    assert json.loads(out.getvalue())["id"] == NEW_ID
+
+
+def _client(root, service_for):
+    from claude_cost.web import create_app
+    _session(root, "p", "s1", [skill_listing_line("2026-10-30T09:59:00Z", _skill("big", 10_000))])
+    return create_app(lambda: service_for(root), lambda: NOW).test_client()
+
+
+@pytest.mark.parametrize("query", ["", "?since=7d", "?since=soon"])
+def test_the_old_page_fails_naming_the_new_id_without_a_redirect(root, service_for, query):
+    page = _client(root, service_for).get(f"/findings/{OLD_ID}{query}")
+    assert page.status_code == 404 and "Location" not in page.headers
+    assert f"/findings/{NEW_ID}" in page.get_data(as_text=True)
+
+
+def test_links_to_the_finding_use_the_new_id(root, service_for):
+    client = _client(root, service_for)
+    for url in ("/findings", "/"):
+        page = client.get(url).get_data(as_text=True)
+        assert f"/findings/{NEW_ID}" in page and OLD_ID not in page
+
+
+@pytest.mark.parametrize("url, table", [("/explore?group=project&", "breakdowns-table"),
+                                        ("/sessions?", "sessions-table")])
+def test_the_drain_filter_on_explore_and_sessions_still_selects_the_findings_requests(root, service_for, url, table):
+    _session(root, "q", "plain", [])  # loads nothing unused, so the filter leaves it out
+    client = _client(root, service_for)
+    all_time = "date=2026-10-01..2026-10-30"
+    rows = lambda extra: page_rows(client.get(f"{url}{all_time}{extra}").get_data(as_text=True))[table]
+    assert len([r for r in rows("") if r]) > len([r for r in rows("&drain=Unused+startup+item") if r]) > 0

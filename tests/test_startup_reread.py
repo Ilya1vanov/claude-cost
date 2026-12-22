@@ -153,7 +153,7 @@ def test_report_drain_and_explore_agree_over_compactions(root, service_for):
     svc = service_for(root)
     rows = {f"{r.kind}:{r.name}": r.cost for r in svc.startup(WEEK).rows}
     explored = {r.value: r.cost for r in svc.explore(ExploreSpec("startup_item", {})).rows}
-    drain = next(f for f in svc.findings() if f.id == "unused-listing")
+    drain = next(f for f in svc.findings() if f.id == "unused-startup-item")
     assert {k: explored[k] for k in rows} == pytest.approx(rows)
     assert drain.avoidable == pytest.approx(sum(rows.values()))
 

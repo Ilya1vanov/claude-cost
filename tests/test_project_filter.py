@@ -274,7 +274,7 @@ def test_session_filters_agree_over_names_a_removed_server_and_a_compaction(root
     def figures(*flags):
         _, items = startup(env, *flags)
         drain = js(["drains", "list", *flags], env)
-        (avoidable,) = [f["avoidable_low"] for f in drain if f["id"] == "unused-listing"]
+        (avoidable,) = [f["avoidable_low"] for f in drain if f["id"] == "unused-startup-item"]
         assert avoidable == pytest.approx(sum(items.values()))
         return items
 

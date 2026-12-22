@@ -142,7 +142,7 @@ def test_report_drain_and_explore_agree_on_a_server_charged_twice(root, service_
     _returning(root, back=T.format(6), compact=T.format(8), listed=(3, 5, 7, 9))
     svc = service_for(root)
     cost = svc.startup(WEEK).rows[0].cost
-    drain = next(f for f in svc.findings() if f.id == "unused-listing")
+    drain = next(f for f in svc.findings() if f.id == "unused-startup-item")
     assert drain.avoidable == pytest.approx(cost)
     explored = {r.value: r for r in svc.explore(ExploreSpec("startup_item", {})).rows}["mcp:gone"]
     assert (explored.cost, explored.requests) == (pytest.approx(cost), 5)

@@ -30,7 +30,7 @@ from . import root_ops
 from .progress import Progress, quiet
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
-from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
+from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY, RENAMED_IDS
 from .startup import KINDS as STARTUP_KINDS
 from .startup import DEFAULT_TOP as STARTUP_TOP
 from .query import DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PeriodComparison, QueryService
@@ -1389,7 +1389,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains show cold-resume",
         "claude-cost drains show cold-resume --since 2026-10-01 --until 2026-10-31",
         "claude-cost drains show cold-resume --by project --json",
-        "claude-cost drains show unused-listing --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
+        "claude-cost drains show unused-startup-item --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)",
                   helps=drains_helps, since_default=keep)
     add_session(p_drains_show)
@@ -1613,6 +1613,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         wanted = " or ".join(f"--by {d}" for d in args.none_by)
         print(f"claude-cost: --include-none needs a split that can have a (none) row: add {wanted}, "
               "or drop --include-none", file=err)
+        return 2
+    if getattr(args, "drains_action", None) == "show" and (new := RENAMED_IDS.get(args.item)):
+        print(f"claude-cost: the finding id {args.item} is now {new}; run: claude-cost drains show {new}", file=err)
         return 2
     if args.command in ("extensions", "startup"):
         # `--kind` may come before and after the subcommand: both lists count, each kind once

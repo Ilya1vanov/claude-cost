@@ -17,7 +17,7 @@ from .cache import COLD
 from .config import ConfigError
 from .explore import ExploreSpec
 from .localtime import parse_since
-from .findings import DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, format_avoidable
+from .findings import DRAIN, NOT_ADDITIVE_NOTE, OPPORTUNITY, RENAMED_IDS, format_avoidable
 from .query import COMPARISON_MODES, CUSTOM_MODE, DEFAULT_PERIOD_MODE, PERIOD_MODES, Period, QueryService, resolve_periods
 from .releases import Release
 from .root_ops import RootManager
@@ -354,6 +354,8 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.get("/findings/<finding_id>")
     def finding_detail(finding_id: str):
+        if new := RENAMED_IDS.get(finding_id):
+            abort(404, f"The finding id {finding_id} is now {new}: see /findings/{new}")
         since = _since_arg()
         try:
             f = service_factory().finding(finding_id, since)

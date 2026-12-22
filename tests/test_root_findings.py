@@ -67,10 +67,10 @@ def test_findings_cover_only_requests_of_the_selected_roots(pair, service_for):
     listing = [skill_listing_line("2026-10-30T09:59:00Z", _skill("tdd", 10_000))]
     _session(one, "p", "s1", listing)
     _session(two, "p", "s2", listing)
-    f = _by_id(service_for(one, two, selection=[one.path]).findings())["unused-listing"]
+    f = _by_id(service_for(one, two, selection=[one.path]).findings())["unused-startup-item"]
     assert [s.session_id for s in f.sessions] == ["s1"]
     assert {r.message_id for r in f.requests} <= {"s1-1", "s1-2", "s1-3"}
-    both = _by_id(service_for(one, two).findings())["unused-listing"]
+    both = _by_id(service_for(one, two).findings())["unused-startup-item"]
     assert f.attributed < both.attributed and f.avoidable == pytest.approx(0.084)
     assert both.avoidable == pytest.approx(0.168)
 
@@ -104,9 +104,9 @@ def test_unused_listing_counts_uses_only_in_the_selected_roots(pair, service_for
     use = tool_use_line("2026-10-30T10:06:00Z", "t1", "Skill", {"skill": "tdd"})
     _session(one, "p", "s1", listing)
     _session(two, "p", "s2", listing + [use])  # same project name, the other root's habit
-    alone = _by_id(service_for(one, two, selection=[one.path]).findings())["unused-listing"]
+    alone = _by_id(service_for(one, two, selection=[one.path]).findings())["unused-startup-item"]
     assert [s.session_id for s in alone.sessions] == ["s1"]
-    assert _by_id(service_for(one, two).findings())["unused-listing"].requests == ()
+    assert _by_id(service_for(one, two).findings())["unused-startup-item"].requests == ()
 
 
 # --- Concurrency and Turns -------------------------------------------------------------------
