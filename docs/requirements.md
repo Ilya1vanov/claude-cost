@@ -53,7 +53,7 @@ All terms in this spec are defined in `GLOSSARY.md`.
 24. As a user, I want US-only inference priced at 1.1×, so that regional pricing is reflected when it appears.
 25. As a user, I want each Cost component (input, output, cache write 5m, cache write 1h, cache read, web search) priced separately, so that I can see what drives each request's cost.
 26. As a user, I want requests with an unknown model flagged rather than silently priced, so that I know when the price table is out of date.
-27. As a user, I want `claude-cost prices` to list the table in effect and any unpriced models found, so that I can check pricing quickly.
+27. As a user, I want `claude-cost prices list` to list the table in effect and any unpriced models found, so that I can check pricing quickly.
 28. As a user, I want to override prices in config, so that I can correct the table without waiting for a release.
 
 ### Periods and comparison
@@ -125,7 +125,7 @@ All terms in this spec are defined in `GLOSSARY.md`.
 78. As a user, I want the threshold to fall back to a global value when a model has fewer than 20 compactions, so that thin data doesn't produce a wild number.
 79. As a user, I want to see the cost-vs-threshold curve and the payback in requests, so that I can judge how reliable the threshold is.
 80. As a user, I want the compaction cost in that model to use a pessimistic (p75) estimate, so that unmeasurable rework after compacting doesn't make savings look better.
-81. As a user, I want an Unused startup item Drain (id `unused-startup-item`) for skills, agents, MCP servers and built-in tools loaded in a project's sessions but never used there in the period, with one estimated `~` avoidable figure: the items' Startup context cost, as `claude-cost startup` shows it, plus the Prompt tier surcharge their removal would have saved (ADR-0006, ADR-0015), so that I know what to turn off per project.
+81. As a user, I want an Unused startup item Drain (id `unused-startup-item`) for skills, agents, MCP servers and built-in tools loaded in a project's sessions but never used there in the period, with one estimated `~` avoidable figure: the items' Startup context cost, as `claude-cost startup list` shows it, plus the Prompt tier surcharge their removal would have saved (ADR-0006, ADR-0015), so that I know what to turn off per project.
 82. As a user, I want "unused" judged per project, so that a skill used daily in one project isn't flagged because another project never uses it.
 83. As a user, I want a Fable usage Opportunity, with avoidable spend = Fable cost minus the same tokens at Opus 5.5 prices, so that I can decide when Fable is worth it.
 84. As a user, I want a Wide subagent Opportunity for Subagents whose first request has at least 50K context, with avoidable spend a range from $0 to an upper bound that prices the extra context (first-request context minus the Bare subagent context, learned from my leanest subagent type with 20+ non-fork runs, fallback 5,000, overridable by `bare_subagent_context_tokens`) as one block, so that I can spot expensive delegations and judge what a lean start could have saved.
@@ -137,8 +137,8 @@ All terms in this spec are defined in `GLOSSARY.md`.
 
 88. As a user, I want `claude-cost serve` to ingest, start the server on localhost and open the browser, so that one command gets me to the Dashboard.
 89. As a user, I want `claude-cost today` and `claude-cost week` to print spend tables with comparison deltas, so that I can check spend without a browser.
-90. As a user, I want `claude-cost drains [--since]` to list findings with attributed and avoidable spend, so that I can review them in the terminal.
-91. As a user, I want `claude-cost config` to print every value in effect, with its default and where it came from, so that I know what the tool is using.
+90. As a user, I want `claude-cost drains list [--since]` to list findings with attributed and avoidable spend, so that I can review them in the terminal.
+91. As a user, I want `claude-cost config list` to print every value in effect, with its default and where it came from, so that I know what the tool is using.
 92. As a user, I want `claude-cost config get` and `config set` with validation of key and type, so that I can change one value safely.
 93. As a user, I want `claude-cost config edit` and `config path`, so that I can edit the file directly when I prefer.
 94. As a user, I want the config file created with commented defaults on first run, so that I can discover the options.
@@ -156,11 +156,11 @@ All terms in this spec are defined in `GLOSSARY.md`.
 100. As a user, I want Skill invocations counted (the `Skill` tool and typed skill commands, not built-ins like `/model`), including those only a Subagent makes, so that every skill used shows up.
 101. As a Dashboard user, I want a Top extensions card with the 10 costliest skills, agents and MCP servers, their share, invocations and average cost per invocation ("—" without invocations), and a link to Explore grouped by Extension.
 102. As an Explore user grouping by Extension, I want Invocations and Avg / invocation columns (also in the CSV) and "(none)" for requests no selected kind claims.
-103. As a user, I want `claude-cost skills [--period] [--top N] [--json]` to print the same rows as the Top skills card, so that I can check skill spend without a browser.
+103. As a user, I want `claude-cost extensions list --kind skill [--period] [--top N] [--json]` to print the same rows as the Top skills card, so that I can check skill spend without a browser.
 
 ### Startup context
 
-104. As a user, I want `claude-cost startup [--period] [--kind KINDS] [--top N | --all] [--root ROOT]... [--json]` to list the Startup items of my sessions and Subagents, so far the system prompt and each built-in tool (a deferred tool counts only its name, a definition loaded through tool search is left out), costliest first with estimated tokens per start (median over starts), Startup context cost, its main and Subagent parts and the day it was last loaded; estimated figures show a leading `~` and JSON fields are named `est_*` (see ADR-0015 and ADR-0016 and #201).
+104. As a user, I want `claude-cost startup list [--period] [--kind KINDS] [--top N | --all] [--root ROOT]... [--json]` to list the Startup items of my sessions and Subagents, so far the system prompt and each built-in tool (a deferred tool counts only its name, a definition loaded through tool search is left out), costliest first with estimated tokens per start (median over starts), Startup context cost, its main and Subagent parts and the day it was last loaded; estimated figures show a leading `~` and JSON fields are named `est_*` (see ADR-0015 and ADR-0016 and #201).
 
 ## Implementation Decisions
 

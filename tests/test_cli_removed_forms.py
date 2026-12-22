@@ -49,7 +49,7 @@ def test_session_and_project_alone_print_their_help(env, tmp_path, noun):
 
 @pytest.mark.parametrize("argv, replacement", [
     (["startup", "--top", "3", "list"], "claude-cost startup list --top 3"),
-    (["extensions", "--kind", "skill", "show", "x"], "claude-cost extensions show --kind skill x"),
+    (["extensions", "--kind", "skill", "list"], "claude-cost extensions list --kind skill"),
     (["drains", "--since", "7d", "show", "cold-resume"], "claude-cost drains show --since 7d cold-resume"),
     (["drains", "--root", "nope", "list"], "claude-cost drains list --root nope"),
     (["prices", "--json", "list"], "claude-cost prices list --json"),
@@ -58,6 +58,24 @@ def test_session_and_project_alone_print_their_help(env, tmp_path, noun):
 def test_flags_before_the_subcommand_say_to_put_them_after_it(env, tmp_path, argv, replacement):
     err = refused(argv, env, tmp_path)
     assert err == f"claude-cost: put flags after the subcommand: `{replacement}`\n"
+
+
+@pytest.mark.parametrize("argv, command, flag", [
+    (["extensions", "--kind", "skill", "show", "x"], "extensions show", "--kind"),
+    (["startup", "--top", "3", "show", "x"], "startup show", "--top"),
+    (["startup", "--all", "show", "x"], "startup show", "--all"),
+    (["config", "--json", "path"], "config path", "--json"),
+    (["config", "--json", "edit"], "config edit", "--json"),
+])
+def test_an_early_flag_the_subcommand_does_not_take_is_in_no_suggested_command(env, tmp_path, argv, command, flag):
+    err = refused(argv, env, tmp_path)
+    assert err == (f"claude-cost: put flags after the subcommand; `claude-cost {command}` "
+                   f"takes no {flag}\n")
+
+
+def test_an_early_shortened_flag_names_the_full_one(env, tmp_path):
+    err = refused(["startup", "--sin", "7d", "list"], env, tmp_path)
+    assert err == "claude-cost: unknown flag --sin; flags are not shortened: use --since\n"
 
 
 @pytest.mark.parametrize("argv", [["skills"], ["skills", "--top", "5", "--json"]])

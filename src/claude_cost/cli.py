@@ -994,6 +994,21 @@ def _shortened_flag(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str
     return None
 
 
+def _early_flags_line(parser: argparse.ArgumentParser, noun: str, sub: str, early: list[str],
+                      after: list[str]) -> str:
+    """The line for flags written before the subcommand. It shows a command only when the subcommand
+    takes every one of them, so what it suggests runs."""
+    moved = [noun, sub, *early, *after]
+    if shortened := _shortened_flag(parser, moved):
+        return shortened
+    taken = _subparsers(_subparsers(parser)[noun])[sub]._option_string_actions
+    extra = [name for name in (w.split("=", 1)[0] for w in early) if name.startswith("--") and name not in taken]
+    if extra:
+        return (f"claude-cost: put flags after the subcommand; `claude-cost {noun} {sub}` "
+                f"takes no {', '.join(extra)}")
+    return f"claude-cost: put flags after the subcommand: `{shlex.join(['claude-cost', *moved])}`"
+
+
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
          now: datetime | None = None, out=None, err=None, run_server: Callable | None = None,
          open_browser: Callable[[str], object] = webbrowser.open,
@@ -1157,7 +1172,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "Per item: sessions that loaded it, sessions that used it and its uses in the Period (a dash, null in JSON, "
         "for the system prompt, reminders and instruction files, whose use cannot be seen). Token counts are estimates, so every figure "
         "that depends on one is shown with a leading ~ (JSON: fields named est_*). Costliest first, "
-        f"{STARTUP_TOP} rows by default. For what using an Extension cost see `extensions`; "
+        f"{STARTUP_TOP} rows by default. For what using an Extension cost see `extensions list`; "
         "for waste to remove see `drains list`")
     _, p_startup_sub = add_group(
         sub, "startup", startup_text, "startup_action",
@@ -1481,8 +1496,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             if early and early[0].startswith("-") and early[0] not in _HELP:  # drop them: help still works
                 argv = [noun, *([argv[at]] if at else []), "--help"]
         elif at and early and early[0].startswith("-"):
-            command = shlex.join(["claude-cost", noun, argv[at], *early, *argv[at + 1:]])
-            print(f"claude-cost: put flags after the subcommand: `{command}`", file=err)
+            print(_early_flags_line(parser, noun, argv[at], early, argv[at + 1:]), file=err)
             return 2
         elif at is None and (not early or early[0].startswith("-")):
             group.print_help(err)
