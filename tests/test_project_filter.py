@@ -7,7 +7,8 @@ import pytest
 from claude_cost import store, usage
 from claude_cost.query import QueryService
 from claude_cost.session_filters import LearnedFigureError, Project, SessionFilters
-from helpers import DataRoot, req, skill_listing_line, slash_command_line, skill_body_line, tool_use_line
+from helpers import (DataRoot, compact_line, deferred_tools_line, mcp_listing_line, req, skill_listing_line,
+                     slash_command_line, skill_body_line, tool_use_line)
 from test_session_filter import M, costs, js, run
 
 APP, TMP = "-w-app", "-tmp-work-app"  # printed as `w/app` and `work/app`
@@ -248,3 +249,45 @@ def test_an_idle_project_does_not_count_as_an_idle_session(apps):
                         "--started-since", "2026-10-30T02:00"], apps)
     assert code == 0 and "every Session of Project w/app started before" in err
     assert NOTHING_TOGETHER in err
+
+
+def test_session_filters_agree_over_names_a_removed_server_and_a_compaction(root, configure):
+    """`split` is filed under two Projects, `early` started the day before; both load a server that is
+    removed and a built-in name that is announced again after a compaction."""
+    server, builtin = "mcp__Gone__" + "x" * 1_689, "B" * 1_700
+
+    def lines(day):
+        at = lambda minute: f"2026-10-{day}T10:0{minute}:00Z"
+        return [mcp_listing_line(at(0), {"Gone": "i" * 2_792}), deferred_tools_line(at(0), (server, builtin)),
+                mcp_listing_line(at(2), {}, removed=("Gone",), uuid="rm"),
+                deferred_tools_line(at(2), (), removed=(server,), uuid="rm"),
+                compact_line(f"c{day}", at(4), 20_000, 5_000), deferred_tools_line(at(4), (builtin,), uuid="again")]
+
+    for sid, day in (("split", "29"), ("early", "28")):
+        root.write_transcript(APP, sid, [req(f"{sid}-1", f"2026-10-{day}T10:01:00Z", write_1h=12_000)],
+                              cwd="/w/app", extra_lines=lines(day))
+    root.write_transcript(TMP, "split", [req("t3", "2026-10-29T10:03:00Z", cache_read=12_000),
+                                         req("t5", "2026-10-29T10:05:00Z", cache_read=12_000)],
+                          cwd="/tmp/work/app")
+    env = configure(root)
+
+    def figures(*flags):
+        _, items = startup(env, *flags)
+        drain = js(["drains", "list", *flags], env)
+        (avoidable,) = [f["avoidable_low"] for f in drain if f["id"] == "unused-listing"]
+        assert avoidable == pytest.approx(sum(items.values()))
+        return items
+
+    def added(*parts):
+        return {name: sum(p.get(name, 0.0) for p in parts) for name in set().union(*parts)}
+
+    whole = figures()
+    assert set(whole) == {"gone", builtin}
+    split, early = figures("--session", "split"), figures("--session", "early")
+    assert added(split, early) == pytest.approx(whole)
+    app, tmp = figures("--project", APP), figures("--project", TMP)
+    assert added(app, tmp) == pytest.approx(whole)
+    assert added(figures("--session", "split", "--project", APP), tmp) == pytest.approx(split)
+    assert figures("--started-since", "2026-10-29") == pytest.approx(split)
+    # the server stops at the compaction: `t3` reads both, `t5` the built-in name (1_000 tokens, $0.20 per 1M) alone
+    assert tmp[builtin] == pytest.approx(2 * 1_000 * 2e-7)
