@@ -41,7 +41,7 @@ Ask the user, in one message: which Data roots (all of them by default, or one),
 
 The Period is the last 30 days. The **filters** are `--root <name>` when the user picked one, and `--started-since <time>` when they gave a time. Add the filters to every `startup` and `extensions` command below.
 
-With `--started-since`, only Sessions started since then count, for use too. Soon after a change, items used now and then look unused: say so, and weigh it before recommending that anything be removed.
+With `--started-since`, only Sessions started since then count, for use too. Soon after a change, items used now and then look unused: say so. Before you recommend anything for an unused item, look it up in one `claude-cost startup list --since 30d --all` without `--started-since` (keep `--root`): used there means `keep`, unused there too means treat it as unused. That list is only for this lookup; it also holds items the user has since removed, so take no row from it.
 
 Done when `ingest` has exited 0 and you know the folder and the filters.
 
@@ -315,10 +315,10 @@ Recommend the cheapest option that keeps the item reachable. An item in use wher
 
 - **Skills:** first `"skillOverrides": {"<skill>": "user-invocable-only"}` in a settings file, which keeps `/<skill>` working; `"off"` only when the user would not type it either. A skill's size in the Startup context differs by project, because Claude Code cuts a long set of skills short: for a used skill it is in `<folder>/lookups.json`, for another run `claude-cost startup show skill/<name> --since 30d --by project`. `skillOverrides` does not reach a Plugin's skills (named `<plugin>:<skill>`): decide those through the Plugin. `"disableBundledSkills": true` turns off all the skills Claude Code ships with.
 - **Agents:** deny an unused one with `"Agent(<name>)"` in `permissions.deny`. A Plugin's agent goes with its Plugin.
-- **MCP tools:** deny a whole group at once, `"mcp__<server>__<group>"` in `permissions.deny`, where `<group>` is a name such as `list_*` that `rows.py` printed with `all unused`. Under auto mode every deny rule is repeated in a reminder, adding ~17 tokens, and denying a deferred tool saves ~22: make no rule for a single deferred tool. A group rule still pays when it covers several tools.
-- **Server names:** the item name is normalised (lowercase, `_` for other signs). Take the exact spelling for a rule or a command from your tool names (`mcp__<server>__<tool>`) or `claude mcp list`.
-- **Existing deny rules:** give their cost, printed above as auto mode's deny rules. Suggest dropping rules that only save context and save less than they cost. A rule that blocks a risky action stays.
-- **Where is it used?** For a server, `claude-cost extensions show mcp/<name> --since 30d --by project`. For a Plugin, `claude-cost startup list --by plugin --all --since 30d --project <project> --json` in each Project that loads it, sent to a file. `startup show --by project` shows where an item loads, not where it is used. An empty result does not prove there was no use when some is unknown.
+- **MCP tools:** deny a whole group at once, `"mcp__<server>__<group>"` in `permissions.deny`, where `<group>` is a name such as `list_*` that `rows.py` printed with `all unused`. Under auto mode every deny rule is repeated in a reminder, adding ~17 tokens (less for a short name), and denying a deferred tool saves ~22: make no rule for a single deferred tool. A group rule still pays when it covers several tools.
+- **Server names:** the item name is normalised (lowercase, `_` for other signs). Take the exact spelling for a rule or a command from your tool names (`mcp__<server>__<tool>`) or `claude mcp list`. Prefix every `claude mcp` and `claude plugin` command with `CLAUDE_CONFIG_DIR` as in step 2, so it reads the right Data root.
+- **Existing deny rules:** give their cost, printed above as auto mode's deny rules, on the reminders row. Suggest dropping a rule only when you can show that it just saves context and saves less than it costs, such as one for a single deferred MCP tool. A rule that blocks a risky action stays, and so does one whose purpose or tool you don't know: name it and let the user say.
+- **Where is it used?** Read the uses in each Project that loads it (`claude-cost startup show mcp/<name> --since 30d --by project` names them): `claude-cost startup list --kind mcp --all --since 30d --project <project>` for a server, `claude-cost startup list --by plugin --all --since 30d --project <project>` for a Plugin. No use found does not prove there was none when some is unknown.
 - **Plugin used in one project:** `"enabledPlugins": {"<plugin>@<marketplace>": true}` in that project's `.claude/settings.local.json` and `false` in the user's settings. `claude plugin list` gives the key.
 - **MCP server used in one project:** add it there with `claude mcp add --scope local` and remove it from the user scope with `claude mcp remove <name> --scope user`. For a `.mcp.json` server, list it in `"disabledMcpjsonServers"`; any server can be switched off for one project with `/mcp disable <server>`.
 - **Plugin or server used nowhere, and no use unknown:** turn the Plugin off (`enabledPlugins` `false`), or remove the server with `claude mcp remove <name> --scope <local|project|user>`. `"disableClaudeAiConnectors": true` turns off all claude.ai connectors.
@@ -418,9 +418,9 @@ claude-cost root list --json
 ```
 Add the filters to the first. For a Plugin, ask about one of its items.
 
-- **One project:** its `.claude/settings.local.json`, which affects only this user.
+- **One project,** when the item is used elsewhere or loads only there: its `.claude/settings.local.json`, which affects only this user.
 - **The whole team,** only when the user says so: the project's `.claude/settings.json`.
-- **Every project:** `settings.json` in the folder of each Data root being changed.
+- **Every project,** also for an item used nowhere: `settings.json` in the folder of each Data root being changed.
 - **Managed settings** (`/Library/Application Support/ClaudeCode/` on macOS, `/etc/claude-code/` on Linux): leave them unwritten. When they enable the item, tell the user, who has to take it to whoever manages them.
 
 A `claude mcp` command changes config too: prefix it with `CLAUDE_CONFIG_DIR=<root path>` as in step 2, and run one with `--scope local` or `project` in the project's folder. `claude mcp add` needs the server's own settings, which may hold secrets: give the user the command with blanks to run. `/mcp disable` is also theirs to type.
@@ -437,7 +437,7 @@ In one reply, show every diff and command, grouped by file and numbered by the i
 
 A change for one project shows only in a Session started in that folder. Before applying, run step 2 in each folder and Data root an accepted change reaches that has no "before" Session yet.
 
-Then apply only the accepted ones, with one write per file. Merge: add keys to objects such as `skillOverrides`, append to lists such as `permissions.deny`, and keep everything else. Run the JSON check again after each settings write.
+Then apply only the accepted ones, with one write per file, made with your file-editing tool so that Manual mode can ask about each. Copy an instruction file to `<folder>` before you edit it, and tell the user where the copy is. Merge: add keys to objects such as `skillOverrides`, append to lists such as `permissions.deny`, and keep everything else. Run the JSON check again after each settings write.
 
 Done when every accepted change is applied, or reported to the user with why not.
 
