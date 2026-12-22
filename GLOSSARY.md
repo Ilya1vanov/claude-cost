@@ -117,7 +117,7 @@ What Claude Code loads into a Stream's context by itself, before and regardless 
 _Avoid_: baseline context, system overhead, context bloat
 
 **Startup item**:
-One named piece of the Startup context: the system prompt, a built-in tool, an MCP server, a skill, an agent, an instruction or memory file, or the remaining reminders taken together. An MCP server is one item, made of its instructions, the tool definitions loaded without being asked for and the lines naming its deferred tools; one that connects late counts from the Request that first carries it. A definition loaded through tool search is a cost of use, not a Startup item.
+One named piece of the Startup context: the system prompt, a built-in tool, an MCP server, a skill, an agent, an instruction or memory file, or the remaining reminders taken together (their parts are the reminder types, with the deny rules of auto mode as one of them). An MCP server is one item, made of its instructions, the tool definitions loaded without being asked for and the lines naming its deferred tools; one that connects late counts from the Request that first carries it. A definition loaded through tool search is a cost of use, not a Startup item.
 _Avoid_: listing, manifest, context entry
 
 **Startup context cost**:

@@ -476,7 +476,8 @@ def startup_item_json(r: ItemRow, day: Callable[[float], str]) -> dict:
             "est_subagent_cost": r.subagent_cost, "loaded": r.loaded, "used": r.used,
             "uses": r.uses, "last_loaded": day(r.last_loaded),
             **({"instructions": part(r.instructions) if r.instructions else None,
-                "tools": [tool(t) for t in r.tools]} if r.kind == "mcp" else {})}
+                "tools": [tool(t) for t in r.tools]} if r.kind == "mcp" else {}),
+            **({"parts": [part(p) for p in r.parts]} if r.kind == "reminders" else {})}
 
 
 def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[[float], str],
@@ -534,7 +535,7 @@ class StartupReport(Report):
     def emptied(r):
         seen = lambda count: None if count is None else 0  # None: use cannot be seen
         return dataclasses.replace(r, tokens=0, tokens_min=0, tokens_max=0, cost=0.0, main_cost=0.0,
-                                   subagent_cost=0.0, tools=(), instructions=None, loaded=0,
+                                   subagent_cost=0.0, tools=(), instructions=None, parts=(), loaded=0,
                                    used=seen(r.used), uses=seen(r.uses))
 
     def kinds_named(self, svc, name: str) -> set[str]:
@@ -545,7 +546,9 @@ class StartupReport(Report):
         return "not loaded", "last loaded", r.last_loaded
 
     def detail(self, svc, scope: Scope, r) -> list[str]:
-        """An MCP server's parts: its instructions, then each tool."""
+        """An MCP server's parts (its instructions, then each tool) or the reminders' (each type)."""
+        if r.kind == "reminders":
+            return ["", format_table(PART_COLUMNS, r.parts)] if r.parts else []
         if r.kind != "mcp":
             return []
         parts = ([r.instructions] if r.instructions else []) + list(r.tools)

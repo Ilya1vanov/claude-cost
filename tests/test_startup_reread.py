@@ -11,7 +11,7 @@ from claude_cost.explore import ExploreSpec
 from claude_cost.query import Period, QueryService
 from conftest import NOW
 from helpers import (assistant_lines, compact_line, deferred_tools_line, mcp_listing_line, prompt_snapshot_line,
-                     req)
+                     reminder_line, req)
 
 T = "2026-10-29T10:{:02}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -328,3 +328,77 @@ def test_an_update_agrees_with_a_fresh_read_on_a_name_listed_again_after_its_rem
     _path(root, lines)
     whole = _figures(_read(tmp_path / "whole.sqlite", root))[0]
     assert _updated(tmp_path, root, monkeypatch, lines, cut) == whole
+
+
+# --- the deny rules, stored apart from the rest of the auto mode reminder (#268) ---
+
+DENY = "Denied tool calls, as tool or tool(pattern):\n- AskUserQuestion\n- Bash(rm*)"
+RULES = "i" * 2_800 + "\n\n" + DENY + "\n\n" + "b" * 2_800
+
+
+def _rules(minute, text=RULES):
+    return reminder_line(T.format(minute), "auto_mode_rules", text, uuid=f"am{minute}")
+
+
+def _session():
+    return [_rules(0), reminder_line(T.format(0), "session_context", "s" * 280), *_request(1, write_5m=30_000)]
+
+
+def _parts(conn):
+    row, = [r for r in QueryService(conn, "UTC").startup(WEEK).rows if r.kind == "reminders"]
+    return {p.name: (p.tokens, round(p.cost, 12)) for p in row.parts}
+
+
+def _whole_rules(db, root, monkeypatch):
+    """A store as the build before this left it: the auto mode reminder in one row, no types in the
+    segments, and an older marker."""
+    with monkeypatch.context() as m:
+        m.setattr(startup_records, "_reminder", lambda att: [startup_records.Item(
+            "reminders", "reminders", att["type"], "rest", len(att["text"]), False)])
+        conn = _read(db, root)
+    with conn:
+        conn.execute("UPDATE startup_segment_items SET sub = NULL")
+        conn.execute("UPDATE meta SET value = '1' WHERE key = 'transcripts_read'")
+    return conn
+
+
+def test_an_update_replaces_the_whole_auto_mode_row(root, tmp_path, monkeypatch):
+    _path(root, _session())
+    fresh = _read(tmp_path / "fresh.sqlite", root)
+    conn = _whole_rules(tmp_path / "old.sqlite", root, monkeypatch)
+    total = _figures(conn)[0]
+    assert ingest.pending_reread(conn)
+    ingest.ingest(conn, [root.path])
+    assert _figures(conn) == _figures(fresh) and _figures(conn)[0] == total
+    assert _parts(conn) == _parts(fresh) and set(_parts(conn)) == {"auto_mode_rules", "deny_rules", "session_context"}
+    ingest.ingest(conn, [root.path], rebuild=True)
+    assert _figures(conn) == _figures(fresh)
+
+
+def test_a_transcript_that_is_gone_keeps_its_whole_auto_mode_row(root, tmp_path, monkeypatch):
+    path = _path(root, _session())
+    conn = _whole_rules(tmp_path / "old.sqlite", root, monkeypatch)
+    total = _figures(conn)[0]
+    path.unlink()
+    ingest.ingest(conn, [root.path])
+    assert _figures(conn)[0] == total
+    assert set(_parts(conn)) == {"auto_mode_rules", "session_context"}
+
+
+@pytest.mark.parametrize("appended", [False, True], ids=["one batch", "appended"])
+@pytest.mark.parametrize("first, later", [("i" * 500, RULES), (RULES, "i" * 500),
+                                          (RULES, RULES.replace("rm*", "rm -rf*"))],
+                         ids=["rules gain a deny list", "rules lose it", "rules change it"])
+def test_only_a_streams_first_auto_mode_record_counts(root, tmp_path, first, later, appended):
+    path = _path(root, [_rules(0, first), *_request(1, write_5m=30_000)])
+    alone = _figures(_read(tmp_path / "alone.sqlite", root))[1]
+    if appended:
+        conn = _read(tmp_path / "s.sqlite", root)
+    with path.open("a") as fh:
+        fh.write(_rules(2, later) + "\n")
+    if not appended:
+        conn = store.connect(tmp_path / "s.sqlite")
+    ingest.ingest(conn, [root.path])
+    assert _figures(conn)[1] == alone
+    ingest.ingest(conn, [root.path], rebuild=True)
+    assert _figures(conn)[1] == alone

@@ -54,6 +54,25 @@ def _result_text(content: object) -> str:
     return ""
 
 
+def _rules_rows(conn: sqlite3.Connection, stem: str, agent: str, items: list[tuple]) -> list[tuple]:
+    """The rows of a Stream's auto mode reminder: its deny rules (part "deny_rules") apart from the
+    rest. Both come from the Stream's first record, so a later one adds nothing. A store from before
+    the split holds that record as one row, which the two replace; where the transcript is gone the
+    row stays whole."""
+    first = next(((i, ts) for i, ts, _ in items if i.part == "auto_mode_rules"), None)
+    if first is None:
+        return []
+    item, ts = first
+    where = "FROM startup_items WHERE stem = ? AND agent_id = ? AND kind = 'reminders' AND part = 'auto_mode_rules'"
+    stored = conn.execute(f"SELECT ts_epoch, chars {where}", (stem, agent)).fetchone()
+    if stored is not None:
+        if not item.denied or tuple(stored) != (ts, item.chars):  # not this record, whole
+            return []
+        conn.execute(f"DELETE {where}", (stem, agent))
+    return [(stem, agent, item.kind, item.name, part, item.zone, ts, chars)
+            for part, chars in ((item.part, item.chars - item.denied), ("deny_rules", item.denied)) if chars]
+
+
 def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[tuple],
                    boundaries: list[float], resumed: bool) -> None:
     """The first of a Stream's items wins. A full tool snapshot read in an earlier batch (or by
@@ -95,7 +114,10 @@ def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[
         if i.part.startswith("removed"):
             removals.setdefault((i.kind, i.name, startup_records.tool_of(i.part)), []).append(ts)
     rows = [(stem, agent, "boundary", "", f"boundary@{ts}", "rest", ts, 0) for ts in boundaries]
+    rows += _rules_rows(conn, stem, agent, items)
     for i, ts, boundary in items:
+        if i.part == "auto_mode_rules":
+            continue
         boundary = carried if boundary is None else boundary
         part, tool = i.part, startup_records.tool_of(i.part)
         if i.kind == "snapshot":

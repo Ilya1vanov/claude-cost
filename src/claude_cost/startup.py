@@ -63,7 +63,7 @@ FROM (
 
 @dataclass(frozen=True)
 class PartRow:
-    """One tool (or the instructions) of an MCP server."""
+    """One tool (or the instructions) of an MCP server, or one type of the reminders."""
     name: str
     tokens: int            # estimated, median per start that loaded it
     cost: float
@@ -87,6 +87,7 @@ class ItemRow:
     loaded: int = 0                           # Sessions that loaded it in the Period
     used: int | None = None                   # Sessions that used it; None where use cannot be seen
     uses: int | None = None                   # its uses in the Period; None where use cannot be seen
+    parts: tuple[PartRow, ...] = ()           # the reminders' types, the deny rules one of them
 
 
 @dataclass(frozen=True)
@@ -323,6 +324,14 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
             part = mcp.setdefault(item, {}).setdefault(sub, [[], 0.0])
             part[0].append((count, n))
             part[1] += cost
+        reminders: dict[int, dict[str, list]] = {}  # item -> type -> [(tokens, 1)], cost
+        chars_so_far: dict[tuple, int] = {}
+        for stem, agent, item, sub, chars, cost, cpt in conn.execute(_REMINDER_PARTS_SQL):
+            before = chars_so_far.get((stem, agent, item), 0)
+            after = chars_so_far[stem, agent, item] = before + chars
+            part = reminders.setdefault(item, {}).setdefault(sub or "reminders", [[], 0.0])
+            part[0].append((round(after / cpt) - round(before / cpt), 1))  # adds up to the Stream's total
+            part[1] += cost
         starts: tuple[dict, dict] = ({}, {})  # per Stream: all its items' tokens, main then Subagent
         for stem, agent, count in conn.execute(_STARTS_SQL):
             starts[bool(agent)][stem, agent] = count
@@ -345,10 +354,11 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
         tools = tuple(part(sub, e, usage_ledger.tool_use(calls.get(name, {}), sub)) for sub, e in sorted(parts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
                       if sub is not None)
         instructions = part("instructions", parts[None]) if None in parts else None
+        types = tuple(part(sub, e) for sub, e in sorted(reminders.get(item, {}).items()))
         used, uses = usage.of(kind, name) if kind in usage_ledger.KINDS else (None, None)
         main, sub_cost = main or 0.0, sub_cost or 0.0
         rows.append(ItemRow(kind, name, round(_median(counts)), counts[0][0], counts[-1][0],
-                            main + sub_cost, main, sub_cost, seen, tools, instructions, sessions, used, uses))
+                            main + sub_cost, main, sub_cost, seen, tools, instructions, sessions, used, uses, types))
     return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)),
                   tuple(n for *_, n in sorted(unaccounted)),
                   tuple(starts[0][k] for k in sorted(starts[0])), tuple(starts[1][k] for k in sorted(starts[1])))
@@ -523,7 +533,8 @@ def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, s
             item = (p["kind"], p["name"])
             if item not in ids:
                 ids[item] = conn.execute("INSERT INTO startup_item_ids (kind, name) VALUES (?,?)", item).lastrowid
-            items.append((seg, ids[item], tool_of(p["part"]) if p["kind"] == "mcp" else None, p["chars"]))
+            sub = (tool_of(p["part"]) if p["kind"] == "mcp" else p["part"] if p["kind"] == "reminders" else None)
+            items.append((seg, ids[item], sub, p["chars"]))
         conn.executemany("INSERT INTO startup_segment_items VALUES (?,?,?,?)", items)
     return int(len({r["data_root"] for r in reqs}) > 1), prompt
 
@@ -637,6 +648,9 @@ def _zone_chars(zone: str) -> str:
             f"ELSE SUM(CASE g.zone WHEN '{zone}' THEN si.chars ELSE 0 END) END AS {zone}")
 
 
+# only an MCP server's parts are sized apart: the reminders' types are read by _REMINDER_PARTS_SQL, as
+# tokens rounded type by type would not add up to the item's, which is rounded once
+_MCP_SUB = "CASE WHEN ids.kind = 'mcp' THEN si.sub END"
 _PARTS_SQL = f"""
 CREATE TEMP TABLE _report_parts AS
 SELECT stem, agent_id, item, kind, sub, cost, last,
@@ -646,7 +660,7 @@ SELECT stem, agent_id, item, kind, sub, cost, last,
          CASE WHEN kind IN ('mcp', 'tool') THEN MAX(front / cpt, rest / cpt + names / name_cpt)
               ELSE front / cpt + rest / cpt + names / name_cpt END AS exact
   FROM (
-    SELECT g.stem, g.agent_id, si.item, ids.kind, si.sub, SUM(si.chars * g.rate) AS cost, MAX(g.last) AS last,
+    SELECT g.stem, g.agent_id, si.item, ids.kind, {_MCP_SUB} AS sub, SUM(si.chars * g.rate) AS cost, MAX(g.last) AS last,
            {", ".join(map(_zone_chars, ZONES))},
            COALESCE(l.cpt, c.cpt) AS cpt, COALESCE(l.name_cpt, c.name_cpt) AS name_cpt
     FROM _report_rated g
@@ -654,7 +668,7 @@ SELECT stem, agent_id, item, kind, sub, cost, last,
     CROSS JOIN startup_item_ids ids ON ids.id = si.item
     JOIN _report_cpt c ON c.model = g.model
     LEFT JOIN _report_live l ON l.stem = g.stem AND l.agent = g.agent_id
-    GROUP BY g.stem, g.agent_id, si.item, si.sub))"""
+    GROUP BY g.stem, g.agent_id, si.item, {_MCP_SUB}))"""
 _ITEMS_SQL = """
 SELECT p.item, SUM(CASE WHEN p.agent_id = '' THEN p.cost END), SUM(CASE WHEN p.agent_id <> '' THEN p.cost END),
        MAX(p.last), COUNT(DISTINCT COALESCE(sl.logical_session_id, p.stem))
@@ -665,6 +679,15 @@ SELECT item, tokens, COUNT(*) FROM (SELECT item, SUM(tokens) AS tokens FROM _rep
                                     GROUP BY stem, agent_id, item) GROUP BY item, tokens"""
 _MCP_PARTS_SQL = """
 SELECT item, sub, tokens, COUNT(*), SUM(cost) FROM _report_parts WHERE kind = 'mcp' GROUP BY item, sub, tokens"""
+_REMINDER_PARTS_SQL = """
+SELECT g.stem, g.agent_id, si.item, si.sub, SUM(si.chars), SUM(si.chars * g.rate), COALESCE(l.cpt, c.cpt)
+FROM _report_rated g
+CROSS JOIN startup_segment_items si ON si.segment = g.id
+CROSS JOIN startup_item_ids ids ON ids.id = si.item AND ids.kind = 'reminders'
+JOIN _report_cpt c ON c.model = g.model
+LEFT JOIN _report_live l ON l.stem = g.stem AND l.agent = g.agent_id
+GROUP BY g.stem, g.agent_id, si.item, si.sub
+ORDER BY g.stem, g.agent_id, si.item, si.sub"""
 _STARTS_SQL = "SELECT stem, agent_id, SUM(tokens) FROM _report_parts GROUP BY stem, agent_id"
 _UNACCOUNTED_SQL = """
 SELECT st.stem, st.agent_id, st.unaccounted FROM startup_streams st

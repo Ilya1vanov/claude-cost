@@ -1308,11 +1308,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup_show = add_cmd(
         p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools, each "
         "tool with its uses in the Period and its last use in all history. Uses of — (--json: null) are unknown: "
-        "some calls of the server have no tool name, as their transcript is gone. "
+        "some calls of the server have no tool name, as their transcript is gone. The reminders add each of their "
+        "types, with the deny rules of auto mode as deny_rules (--json: parts). "
         "A known one with nothing under the Period and filters exits 0, prints no text (--json: zero figures) "
         "and says on stderr when it was last loaded; an unknown name exits 1",
-        "claude-cost startup show 'system prompt'",
         "claude-cost startup show instructions//abs/path/CLAUDE.md --period month",
+        "claude-cost startup show reminders --json",
         "claude-cost startup show mcp/gh --by project --project app --project lib --started-since 7d --json",
         "claude-cost startup show mcp/gh --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "

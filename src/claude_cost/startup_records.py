@@ -20,6 +20,7 @@ class Item:
     zone: str      # place in the prompt: "front" (tools, system prompt) or "rest" (the reminders after it)
     chars: int
     at_start: bool  # applies from the start of the Stream, not from the record's own time
+    denied: int = 0  # of `chars`, the deny rules' (auto mode reminder): ingest stores them apart
 
 
 def base_part(part: str) -> str:
@@ -145,9 +146,25 @@ def _text_chars(value) -> int:
     return 0
 
 
+_DENY_HEADING = "Denied tool calls, as tool or tool(pattern):"
+
+
+def _denied_chars(text: str) -> int:
+    """Characters of the deny rules in the auto mode reminder: their heading and the list under it."""
+    lines = text.split("\n")
+    if _DENY_HEADING not in lines:
+        return 0
+    start = lines.index(_DENY_HEADING)
+    end = start + 1
+    while end < len(lines) and lines[end].startswith("- "):
+        end += 1
+    return len("\n".join(lines[start:end]))
+
+
 def _reminder(att: dict) -> list[Item]:
     chars = _text_chars({k: v for k, v in att.items() if k != "type"})
-    return [Item("reminders", "reminders", att["type"], "rest", chars, False)] if chars else []
+    denied = _denied_chars(str(att.get("text") or "")) if att["type"] == "auto_mode_rules" else 0
+    return [Item("reminders", "reminders", att["type"], "rest", chars, False, denied)] if chars else []
 
 
 def _skills(att: dict) -> list[Item]:

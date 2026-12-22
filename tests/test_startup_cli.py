@@ -7,7 +7,8 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import ingested_main, deferred_tools_line, instructions_line, mcp_listing_line, prompt_snapshot_line, req
+from helpers import (ingested_main, deferred_tools_line, instructions_line, mcp_listing_line, prompt_snapshot_line,
+                     reminder_line, req)
 
 LAST_INGEST = "Last ingest: 2026-10-30 12:00"
 T = "2026-10-29T10:0{}:00Z"
@@ -189,3 +190,40 @@ def test_bare_startup_prints_one_deprecation_note_and_the_filters(started):
 
 def test_flags_work_before_or_after_list(started):
     assert run(["startup", "--kind", "tool", "list"], started)[1] == run(["startup", "list", "--kind", "tool"], started)[1]
+
+
+# --- the parts of the reminders (#268) ---
+
+# 280 characters are 100 tokens: the deny rules are 280 of the record's 840
+DENY_HEAD = "Denied tool calls, as tool or tool(pattern):\n- "
+DENIED = DENY_HEAD + "a" * (280 - len(DENY_HEAD))
+RULES = "i" * 278 + "\n\n" + DENIED + "\n\n" + "b" * 278
+
+
+def _reminded(root, *reminders):
+    root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)],
+                          extra_lines=[reminder_line(T.format(0), kind, text, uuid=f"r{n}")
+                                       for n, (kind, text) in enumerate(reminders)])
+
+
+def test_show_reminders_lists_each_type_and_the_deny_rules_apart(root, configure):
+    _reminded(root, ("auto_mode_rules", RULES), ("session_context", "s" * 560))
+    env = configure(root)
+    code, out, _ = run(["startup", "show", "reminders", "--json"], env)
+    item = json.loads(out)
+    assert code == 0 and item["est_tokens"] == 500
+    parts = {p["name"]: p["est_tokens"] for p in item["parts"]}
+    assert parts == {"auto_mode_rules": 200, "deny_rules": 100, "session_context": 200}
+    assert sum(p["est_cost"] for p in item["parts"]) == pytest.approx(item["est_cost"])
+    out = run(["startup", "show", "reminders"], env)[1]
+    table = [line.split() for line in out.split("\n\n")[1].splitlines()]
+    assert table[0] == ["part", "tokens", "cost"]
+    assert [row[:2] for row in table[1:]] == [["auto_mode_rules", "~200"], ["deny_rules", "~100"],
+                                              ["session_context", "~200"]]
+
+
+def test_the_parts_add_up_to_the_item_whose_tokens_are_rounded_once(root, configure):
+    # 4 characters are 1.43 tokens: three of them round to 1 each, and together to 4
+    _reminded(root, ("date", "d" * 4), ("model", "m" * 4), ("environment", "e" * 4))
+    item = json.loads(run(["startup", "show", "reminders", "--json"], configure(root))[1])
+    assert item["est_tokens"] == 4 and sum(p["est_tokens"] for p in item["parts"]) == 4
