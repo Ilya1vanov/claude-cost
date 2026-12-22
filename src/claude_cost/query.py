@@ -2371,8 +2371,8 @@ class QueryService:
     def explore(self, spec: explore.ExploreSpec) -> explore.ExploreResult:
         """Cost and requests per value of `spec.group`, over the requests the filters keep."""
         if spec.group == "startup_item":  # the only grouping slow enough to keep
-            return self._computed("explore", [spec.group, sorted(spec.filters.items()), spec.sort, spec.kinds],
-                                  lambda: self._explore(spec))
+            args = [spec.group, sorted(spec.filters.items()), spec.sort, spec.kinds, findings_mod.LOOK_BACK_DAYS]
+            return self._computed("explore", args, lambda: self._explore(spec))
         return self._explore(spec)
 
     def _explore(self, spec: explore.ExploreSpec) -> explore.ExploreResult:

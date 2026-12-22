@@ -1,9 +1,14 @@
 """Seam: Explore's Drain filter and grouping judge over the Date filter's days, as `drains show` does
 over the same Period (#272). The data is made as in test_drains_default_period: NOW is 2026-10-30."""
+from datetime import date
+
 import pytest
 
+from claude_cost import findings
 from claude_cost.explore import ExploreSpec
 
+from helpers import req
+from test_compact import _ramp_sessions
 from test_drains_default_period import UNUSED, load, use
 from test_session_filter import js
 
@@ -76,3 +81,41 @@ def test_dates_with_a_gap_are_judged_as_one_period_from_first_to_last(root, conf
 
 def test_a_reversed_date_range_keeps_nothing(svc):
     assert svc.sessions(spec(dates=("2026-10-30..2026-10-24",), drain=TITLE)).rows == ()
+
+
+def test_the_other_findings_cover_the_same_requests_in_a_range_as_over_all_time(root, service_for):
+    """Only the Unused startup item verdict depends on the Period: Explore uses which Requests a
+    finding covers, and these ones decide that per Request."""
+    _ramp_sessions(root, 20)
+    for day in ("10", "28"):
+        at = lambda hour: f"2026-10-{day}T{hour}:00:00Z"  # noqa: E731
+        root.write_transcript("p", f"s{day}", [
+            req(f"first-{day}", at(10), write_1h=20_000),
+            req(f"resume-{day}", at(13), write_1h=200_000),  # Cold resume
+            req(f"fable-{day}", f"2026-10-{day}T13:30:00Z", model="claude-fable-5-2", output=1_000),
+            req(f"big-{day}", at(14), cache_read=400_000)])  # Oversized context
+        for agent, meta in (("wide", {"agentType": "x"}), ("fork", {"agentType": "fork", "isFork": True})):
+            root.write_subagent_transcript("p", f"s{day}", f"{agent}{day}",
+                                           [req(f"{agent}-{day}", at(11), write_1h=300_000)], meta=meta)
+    svc = service_for(root)
+    ever = {f.id: f.requests for f in svc.findings() if f.id != UNUSED}
+    ranged = {f.id: {r.message_id for r in f.requests}
+              for f in svc.findings(date(2026, 10, 24), date(2026, 10, 30)) if f.id != UNUSED}
+    assert set(ever) == {"cold-resume", "oversized-context", "wide-subagent", "fable-usage", "fork-subagent"}
+    for id_, requests in ever.items():
+        inside = {r.message_id for r in requests if svc.local_time(r.ts).date() >= date(2026, 10, 24)}
+        assert inside and len(inside) < len(requests), id_
+        assert ranged[id_] == inside, id_
+
+
+def test_one_page_finds_once(svc, monkeypatch):
+    calls, real = [], svc.findings
+    monkeypatch.setattr(svc, "findings", lambda *a: calls.append(a) or real(*a))
+    opportunity = next(d.title for d in findings.all_findings() if d.kind == "opportunity")
+    svc.explore(spec("drain", opportunity=opportunity))
+    assert calls == [(date(2026, 10, 24), date(2026, 10, 30))]
+
+
+def test_the_stored_startup_item_grouping_follows_the_date_filter(svc):
+    for dates, requests in (((LAST7,), 1), ((), 0), ((LAST7,), 1)):
+        assert svc.explore(spec("startup_item", dates=dates, drain=TITLE)).total_requests == requests
