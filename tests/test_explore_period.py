@@ -162,6 +162,12 @@ def test_explore_reads_only_the_period_and_the_requests_behind_its_invocations(s
     assert set().union(*loaded) <= {*in_period, "t0", "y1", "o1"}
 
 
+@pytest.mark.parametrize("by", ["project", "session"])
+def test_a_split_of_one_item_does_not_name_the_sessions_of_the_whole_store(svc, monkeypatch, by):
+    monkeypatch.setattr(svc, "session_labels", lambda: pytest.fail("reads every Request"))
+    assert svc.item_breakdown(DAYS, ("skill", "late"), by)
+
+
 def test_a_drain_splits_over_the_requests_it_covers_alone(root, service_for, monkeypatch):
     root.write_transcript("p", "s1", [
         req("first", "2026-10-30T10:01:00Z", write_1h=20_000),

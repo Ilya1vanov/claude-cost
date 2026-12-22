@@ -676,21 +676,20 @@ ITEM_BREAKDOWNS = {"root": "data_root", "project": "project", "date": "date", "m
                    "component": "component", "session": "session"}
 
 
-def _split(conn, tz, filters: dict, by: str, labels: dict[str, str], findings=None,
+def _split(conn, tz, filters: dict, by: str, findings=None,
            period: Period | None = None, only: list[str] | None = None) -> tuple[ExploreRow, ...]:
     """The rows of a `show --by` split over the requests `filters` keep. `session` takes its rows
     from the Sessions listing (value: the Session id), costliest first."""
     if by != "session":
         return run(conn, tz, ExploreSpec(ITEM_BREAKDOWNS[by], filters), findings,
                    period=period, only=only).rows
-    listed = sessions(conn, tz, datetime.fromtimestamp, labels, ExploreSpec(filters=filters, sort="-cost"),
+    listed = sessions(conn, tz, datetime.fromtimestamp, {}, ExploreSpec(filters=filters, sort="-cost"),
                       findings, period, only)
     return tuple(ExploreRow(r.session_id, r.cost, r.requests, r.share) for r in listed.rows)
 
 
 def item_breakdown(conn, tz, period, roots, item: tuple[str, str], by: str,
-                   progress: Callable[[str, float | None], None] = quiet, noun: str = "extensions",
-                   labels: dict[str, str] | None = None
+                   progress: Callable[[str, float | None], None] = quiet, noun: str = "extensions"
                    ) -> tuple[ExploreRow, ...]:
     """One item's cost and requests per value of `by` (a key of `ITEM_BREAKDOWNS`) over the Period's
     bounds, the rows the Explore page shows for the same filters. `item` is `(kind, name)`;
@@ -707,19 +706,18 @@ def item_breakdown(conn, tz, period, roots, item: tuple[str, str], by: str,
     if kind not in EXTENSION_KINDS:
         raise ValueError(f"cannot break down a {kind!r} item")
     filters = {"extension": (f"{kind}:{name}",), **days}
-    return _split(conn, tz, filters, by, labels or {}, period=period)
+    return _split(conn, tz, filters, by, period=period)
 
 
 def finding_breakdown(conn, tz, finding, roots, by: str,
-                      progress: Callable[[str, float | None], None] = quiet, labels: dict[str, str] | None = None
-                      ) -> tuple[ExploreRow, ...]:
+                      progress: Callable[[str, float | None], None] = quiet) -> tuple[ExploreRow, ...]:
     """The spend a Drain or Opportunity covers, per value of `by`: Explore's Drain (or Opportunity)
     filter over the requests `finding` (already found for the Period) covers."""
     progress("Splitting by " + by, None)
     filters = {finding.kind: (finding.title,)}
     if roots is not None:
         filters["data_root"] = tuple(str(r) for r in roots)
-    return _split(conn, tz, filters, by, labels or {}, lambda: [finding],
+    return _split(conn, tz, filters, by, lambda: [finding],
                   only=[r.message_id for r in finding.requests])
 
 
@@ -789,7 +787,8 @@ def filter_options(conn, tz, spec: ExploreSpec, key: str, q: str = "",
     readable label or the value). Values `spec` already selects for `key` are always listed,
     at 0 when the other filters leave them nothing. `value_names(key)` maps a dimension's
     values to readable names (`"session"` gives the Session labels)."""
-    session_labels = value_names("session")
+    # naming Sessions reads every Request, so only the Session name filter asks for the labels
+    session_labels = value_names("session") if key == "session_name" or "session_name" in spec.filters else {}
     if key == "session_name":
         return _session_name_options(conn, tz, spec, q, session_labels, findings, limit)
     labels = value_names(key)

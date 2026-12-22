@@ -21,7 +21,7 @@ from . import findings as findings_mod
 from . import pricing, session_graph, spotlights, store
 from . import timeline_rows as timeline_rows_mod
 from .findings import cold_resume as cold_resume_mod
-from .localtime import Period, day_end, day_start, local_day, today, zone_in_effect
+from .localtime import Period, local_day, today, zone_in_effect
 from .progress import quiet
 from .projects import project_display_names
 from .sql import (COMPONENTS, CONTEXT_SQL, COST_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL,
@@ -1415,8 +1415,8 @@ class QueryService:
     def _detect(self, defs, since: date | None, until: date | None = None,
                 progress: Callable[[str, float | None], None] = quiet) -> list[findings_mod.Finding]:
         """The findings of `defs` alone: no other detector runs."""
-        lo = day_start(since, self._tz) if since else None
-        hi = day_end(until, self._tz) if until else None
+        lo, hi = Period(since or date.min, until or date.max).bounds(self._tz)
+        lo, hi = lo if since else None, hi if until else None
         progress("Finding Drains and Opportunities", 0.0)
         rows = findings_mod.load_rows(self._conn, self._tz, lo, hi)
         by_id = {r.message_id: r for r in rows}
@@ -2279,13 +2279,12 @@ class QueryService:
                        noun: str = "extensions") -> tuple[explore.ExploreRow, ...]:
         """One item split by a dimension (see `explore.item_breakdown`), over the selected Data roots."""
         return explore.item_breakdown(self._conn, self._tz, p, self._roots, item, by, progress,
-                                      noun, self.session_labels())
+                                      noun)
 
     def finding_breakdown(self, finding: findings_mod.Finding, by: str,
                           progress: Callable[[str, float | None], None] = quiet) -> tuple[explore.ExploreRow, ...]:
         """A found Drain or Opportunity's spend split by a dimension (see `explore.finding_breakdown`)."""
-        return explore.finding_breakdown(self._conn, self._tz, finding, self._roots, by, progress,
-                                         self.session_labels())
+        return explore.finding_breakdown(self._conn, self._tz, finding, self._roots, by, progress)
 
     def sessions(self, spec: explore.ExploreSpec) -> explore.SessionsResult:
         """One row per logical Session over the requests the filters keep (the group-by is ignored)."""
