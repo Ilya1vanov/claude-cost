@@ -409,8 +409,8 @@ def test_a_removed_server_that_is_added_again_counts_again_from_its_return(root,
             req("m5", T.format(8), cache_read=11_000)]
     _start(root, reqs=reqs, extra=[mcp_listing_line(T.format(0), {"Gone": "i" * 2_792}),
                                    mcp_listing_line(T.format(4), {}, removed=("Gone",), uuid="rm"),
-                                   mcp_listing_line(T.format(6), {"Gone": "i" * 2_792}, uuid="back"),
-                                   _compacted("c1", 4)])
+                                   _compacted("c1", 4),
+                                   mcp_listing_line(T.format(6), {"Gone": "i" * 2_792}, uuid="back")])
     row = _rows(service_for(root))[("mcp", "gone")]
     assert row.cost == pytest.approx(2 * (row.tokens * WRITE + row.tokens * READ))  # m3 fell in between
 
@@ -420,9 +420,10 @@ def test_a_server_removed_twice_stops_counting_both_times(root, service_for):
             req("m4", T.format(7), cache_read=10_000, write_5m=1_000), req("m5", T.format(9), cache_read=10_000)]
     _start(root, reqs=reqs, extra=[mcp_listing_line(T.format(0), {"Gone": "i" * 2_792}),
                                    mcp_listing_line(T.format(4), {}, removed=("Gone",), uuid="rm"),
+                                   _compacted("c1", 4),
                                    mcp_listing_line(T.format(6), {"Gone": "i" * 2_792}, uuid="back"),
                                    mcp_listing_line(T.format(8), {}, removed=("Gone",), uuid="rm2"),
-                                   _compacted("c1", 4), _compacted("c2", 8)])
+                                   _compacted("c2", 8)])
     row = _rows(service_for(root))[("mcp", "gone")]
     assert row.cost == pytest.approx(row.tokens * WRITE + row.tokens * WRITE)  # m1 and m4 wrote it; m5 is after
 
@@ -437,7 +438,8 @@ def test_a_server_removed_and_added_in_one_record_keeps_counting(root, service_f
     reqs = [req("m1", T.format(1), write_5m=50_000), req("m2", T.format(3), cache_read=50_000)]
     _start(root, reqs=reqs, extra=[
         mcp_listing_line(T.format(0), {"x": "i" * 2_800}),
-        mcp_listing_line(T.format(2), {"x": "j" * 5_600}, uuid="again", removed=("x",)), _compacted("c1", 2)])
+        mcp_listing_line(T.format(2), {"x": "j" * 5_600}, uuid="again", removed=("x",)), _compacted("c1", 2),
+        mcp_listing_line(T.format(2), {"x": "j" * 5_600}, uuid="after")])
     row = _rows(service_for(root))[("mcp", "x")]
     chars = len("## x\n")
     assert row.cost == pytest.approx((2_800 + chars) / 2.8 * WRITE + (5_600 + chars) / 2.8 * READ)

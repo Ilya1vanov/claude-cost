@@ -72,7 +72,7 @@ def test_a_removed_server_counts_until_the_next_compaction(root, service_for):
 
 def test_a_compaction_before_the_removal_does_not_end_the_server(root, service_for):
     root.write_transcript("p", "s1", _reqs(1, 3, 5),
-                          extra_lines=[_added(0), _compacted(2), _removed(4)])
+                          extra_lines=[_added(0), _compacted(2), _added(2, "again"), _removed(4)])
     (row,) = _gone(root, service_for).rows
     assert row.cost == _cost(reads=2)
 
@@ -102,10 +102,15 @@ TOOL = "mcp__Gone__" + "a_tool_name" * 3
 
 def _returning(root, *, back, compact, listed=()):
     """The server is loaded at 10:00, removed at 10:04, listed again at `back`; `listed` are the
-    Requests after the first one."""
-    lines = [_added(0), deferred_tools_line(T.format(0), (TOOL,), uuid="d1"), _removed(4),
-             mcp_listing_line(back, BODY, uuid="back"), deferred_tools_line(back, (TOOL,), uuid="d2"),
-             compact_line("c1", compact, 20_000, 5_000)]
+    Requests after the first one. The compaction at `compact` announces the server again, so
+    the boundary comes first in the file when `back` is that announcement."""
+    def announced(ts, uuid):
+        return [mcp_listing_line(ts, BODY, uuid=uuid), deferred_tools_line(ts, (TOOL,), uuid=f"d-{uuid}")]
+    boundary = [compact_line("c1", compact, 20_000, 5_000)]
+    early = back < compact and back != "2026-10-29T10:05:59.800Z"  # stamped before it, written after
+    lines = [_added(0), deferred_tools_line(T.format(0), (TOOL,), uuid="d1"), _removed(4)]
+    lines += announced(back, "back") + boundary + announced(compact, "again") if early \
+        else boundary + announced(back, "back")
     root.write_transcript("p", "s1", _reqs(1, *listed), extra_lines=lines)
 
 

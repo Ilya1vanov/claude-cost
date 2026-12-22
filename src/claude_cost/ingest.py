@@ -38,6 +38,10 @@ def _parse_ts(value: str) -> datetime:
 REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_calls",
                    "web_searches", "skill_attribution", "skill_invocations", "skill_confirmation",
                    "skill_body_link", "mcp_results", "mcp_result_chars", "startup_items", "tool_calls")
+# The number of the latest change that needs transcripts read again, kept in `meta`: raise it for the
+# next one, instead of adding a marker above. A store with none or a lower one re-reads once.
+REREAD = 1
+_REREAD_KEY = "transcripts_read"
 
 RETENTION_DAYS = 60
 
@@ -51,29 +55,59 @@ def _result_text(content: object) -> str:
     return ""
 
 
-def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[tuple]) -> None:
+def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[tuple],
+                   boundaries: list[float], resumed: bool) -> None:
     """The first of a Stream's items wins. A full tool snapshot read in an earlier batch (or by
-    an earlier read of the same file) rules the Stream: a later one adds no tools."""
-    if conn.execute("SELECT 1 FROM startup_items WHERE stem = ? AND agent_id = ? AND part LIKE 'definition%'",
-                    (stem, agent)).fetchone():
-        items = [(i, ts) for i, ts in items if not i.part.startswith("definition")]
-    # An MCP server removed and added again counts again from its return: a part written after a
-    # removal is a new row (its part gets "#<removal time>"), and a later removal is one too. A
-    # record that removes and adds a server replaces it, so a part of the removal's time is after it.
-    removals: dict[str, list[float]] = {}
-    for name, ts in conn.execute("SELECT name, ts_epoch FROM startup_items WHERE stem = ? AND agent_id = ? "
-                                 "AND kind = 'mcp' AND part LIKE 'removed%'", (stem, agent)):
-        removals.setdefault(name, []).append(ts)
-    for i, ts in items:
-        if i.kind == "mcp" and i.part == "removed":
-            removals.setdefault(i.name, []).append(ts)
-    rows = []
-    for i, ts in items:
-        part = i.part
-        if i.kind == "mcp" and part == "removed" and ts > min(removals[i.name]):
-            part = f"removed#{ts}"
-        elif i.kind == "mcp" and (earlier := [t for t in removals.get(i.name, ()) if t <= ts]):
-            part = f"{part}#{max(earlier)}"
+    an earlier read of the same file) rules the Stream: a later one adds no tools.
+
+    `items` are (item, time, the compact boundary before it in the batch or None) and `boundaries`
+    the batch's own. A compaction ends MCP servers and deferred tools until they are announced
+    again, so their parts after one are new rows ("@<boundary time>"), and each boundary read is
+    noted: a Stream without the notes (its transcript gone) keeps its parts. File order decides
+    which side of a boundary a record is on, as an announcement can be stamped before it. A
+    `resumed` read goes on after the last boundary noted."""
+    carried = conn.execute("SELECT MAX(ts_epoch) FROM startup_items WHERE stem = ? AND agent_id = ? "
+                           "AND kind = 'boundary'", (stem, agent)).fetchone()[0] if resumed else None
+    # an MCP server's definitions are read once per stretch between boundaries, built-in ones once
+    defined = {startup_records.boundary_of(r[0]) for r in conn.execute(
+        "SELECT part FROM startup_items WHERE stem = ? AND agent_id = ? AND part LIKE 'definition%'",
+        (stem, agent))}
+    # A removed MCP server or deferred tool that is added again counts again from its return: a
+    # part written after a removal is a new row (its part gets "#<removal time>"), and a later
+    # removal is one too. A record that removes and adds one replaces it, so a part of the removal's
+    # time is after it. A removal is of a whole server (no tool) or of one deferred tool.
+    removals: dict[tuple, list[float]] = {}
+    for kind, name, part, ts in conn.execute(
+            "SELECT kind, name, part, ts_epoch FROM startup_items WHERE stem = ? AND agent_id = ? "
+            "AND (part LIKE 'removed%')", (stem, agent)):
+        removals.setdefault((kind, name, startup_records.tool_of(part)), []).append(ts)
+    for i, ts, _ in items:
+        if i.part.startswith("removed"):
+            removals.setdefault((i.kind, i.name, startup_records.tool_of(i.part)), []).append(ts)
+    rows = [(stem, agent, "boundary", "", f"boundary@{ts}", "rest", ts, 0) for ts in boundaries]
+    for i, ts, boundary in items:
+        boundary = carried if boundary is None else boundary
+        part, tool = i.part, startup_records.tool_of(i.part)
+        if i.kind == "snapshot":
+            if boundary is not None:  # before the first one there is nothing it could end
+                rows.append((stem, agent, i.kind, i.name, f"snapshot@{boundary}", i.zone, boundary, 0))
+            continue
+        if part.startswith("definition"):
+            stretch = boundary if i.kind == "mcp" and boundary is not None else float("-inf")
+            if stretch in defined:
+                continue
+            if boundary is not None and i.kind == "mcp":
+                ts = boundary  # recorded after the first Request that follows it, in the prompt from it
+        if part.startswith("removed"):
+            if ts > min(removals[i.kind, i.name, tool]):
+                part = f"{part}#{ts}"
+        else:
+            earlier = [t for key in {(i.kind, i.name, None), (i.kind, i.name, tool)}
+                       for t in removals.get(key, ()) if t <= ts]
+            if earlier:
+                part = f"{part}#{max(earlier)}"
+            if boundary is not None and startup_records.restarts(i.kind, i.part):
+                part = f"{part}@{boundary}"
         rows.append((stem, agent, i.kind, i.name, part, i.zone, ts, i.chars))
     conn.executemany("INSERT OR IGNORE INTO startup_items VALUES (?,?,?,?,?,?,?,?)", rows)
 
@@ -127,7 +161,7 @@ class Parsed:
     compactions: list[tuple] = field(default_factory=list)  # (uuid, ts, trigger, pre, post)
     turns: list[tuple] = field(default_factory=list)  # (uuid, ts): prompts the user typed
     startup: list[tuple] = field(default_factory=list)  # (startup_records.Item, ts); ts 0 = from the Stream's start
-    tools_seen: bool = False  # the Stream's full tool snapshot was read: a later one is ignored
+    tools_seen: bool = False  # a full tool snapshot was read: a later one is ignored until a compaction
     uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
     results: list[tuple] = field(default_factory=list)  # (tool_use_id, ts, characters) of MCP tool_results
     commands: list[tuple] = field(default_factory=list)  # (uuid, ts, name): typed slash commands
@@ -373,6 +407,8 @@ def _parse_lines(lines: list[bytes], stem: str,
                     int(meta.get("preTokens") or 0), int(meta.get("postTokens") or 0)))
             except (KeyError, TypeError, ValueError):
                 pass
+            else:
+                parsed.tools_seen = False
             continue
         turn = _turn(rec)
         if turn:
@@ -387,7 +423,11 @@ def _parse_lines(lines: list[bytes], stem: str,
                         if parsed.tools_seen:  # the first full snapshot rules the whole Stream
                             items = [i for i in items if not i.part.startswith("definition")]
                         parsed.tools_seen = True
-                    parsed.startup.extend((i, 0.0 if i.at_start else ts) for i in items)
+                        # noted even when it lists no tools: after a boundary it is what shows that
+                        # the definitions from before it are gone
+                        items.append(startup_records.Item("snapshot", "", "tools", "front", 0, True))
+                    boundary = parsed.compactions[-1][1] if parsed.compactions else None
+                    parsed.startup.extend((i, 0.0 if i.at_start else ts, boundary) for i in items)
                 except (KeyError, TypeError, ValueError):
                     pass
             continue
@@ -852,8 +892,11 @@ def is_first_run(conn: sqlite3.Connection) -> bool:
 
 def pending_reread(conn: sqlite3.Connection) -> bool:
     """An ingested store from before one of the REBUILD_MARKERS (Explore attributes, Turns, Subagent
-    compactions): its next ingest re-reads every transcript once."""
-    return bool(conn.execute("SELECT 1 FROM ingest_files LIMIT 1").fetchone()) and any(
+    compactions) or before REREAD: its next ingest re-reads every transcript once."""
+    if not conn.execute("SELECT 1 FROM ingest_files LIMIT 1").fetchone():
+        return False
+    read = conn.execute("SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?", (_REREAD_KEY,)).fetchone()
+    return read is None or read[0] < REREAD or any(
         not conn.execute("SELECT 1 FROM meta WHERE key = ?", (marker,)).fetchone()
         for marker in REBUILD_MARKERS)
 
@@ -1041,8 +1084,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 agent = sub["agent_id"] if sub is not None else ""
                 startup_streams.add((stem, agent))
                 _store_startup(conn, stem, agent, parsed.startup + (
-                    [(startup_records.Item("prompt", "first prompt", "text", "rest", parsed.prompt_chars, False), 0.0)]
-                    if parsed.prompt_chars else []))
+                    [(startup_records.Item("prompt", "first prompt", "text", "rest", parsed.prompt_chars, False), 0.0, None)]
+                    if parsed.prompt_chars else []), [c[1] for c in parsed.compactions], offset > 0)
                 conn.executemany("INSERT OR IGNORE INTO tool_uses VALUES (?,?,?,?,?,?,?)",
                                  [(uid, stem, agent, project, k, n, ts)
                                   for uid, k, n, ts in parsed.uses])
@@ -1097,6 +1140,8 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         if fresh or set(root_order or roots) <= set(roots):  # a partial ingest leaves the other roots to rebuild
             for marker in REBUILD_MARKERS:
                 conn.execute("INSERT OR REPLACE INTO meta VALUES (?, '1')", (marker,))
+            conn.execute("INSERT INTO meta VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value "
+                         "WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)", (_REREAD_KEY, str(REREAD)))
     reprice(conn, price_table)
     _store_compact(conn, price_table, compact_settings, changed or desktop_changed)
     spotlight_migration.run(conn)  # once, after the Sessions are grouped

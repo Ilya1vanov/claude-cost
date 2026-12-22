@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 
 from . import tokens
 from . import usage as usage_ledger
-from .startup_records import base_part
+from .startup_records import base_part, boundary_of, restarts, tool_of
 from .session_filters import split_stems_sql, unfiltered
 from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL, compaction_times
 from .tokens import chars_per_token, estimate_tokens
@@ -161,39 +161,62 @@ def _end(loaded: float, removals: list[float], compactions: list[float]) -> floa
     return min((t for t in compactions if t > removed), default=float("inf"))
 
 
+def _next(boundaries: list[float], after: float) -> float:
+    """The first of the sorted `boundaries` after `after`, infinity when there is none."""
+    i = bisect.bisect_right(boundaries, after)
+    return boundaries[i] if i < len(boundaries) else float("inf")
+
+
 def _live_parts(rows, compactions) -> tuple[list[dict], int]:
     """A Stream's parts that carry text, each with the time it stops counting (`end`, infinity
     while it is loaded), and the length of its first prompt. A tool defined in full is never also
     counted as a deferred name; the first prompt is no Startup item. `compactions()` gives the
     Stream's compaction times; only a Stream with a removal asks for them."""
-    removed: dict[tuple[str, str], list[float]] = {}
-    defined, loaded, prompt = set(), [], 0
+    removed: dict[tuple, list[float]] = {}
+    loaded, boundaries, snapshots, prompt = [], [], [], 0
     for kind, name, part, zone, ts, chars in rows:
+        since = boundary_of(part)
         part = base_part(part)
         if part.startswith("deferred") and not part.startswith("deferred-line"):
             zone = "names"  # here, not in the reader: stored rows say "rest", transcript or no transcript
         if kind == "prompt":
             prompt = chars
-        elif part == "removed":
-            removed.setdefault((kind, name), []).append(ts)
+        elif kind == "boundary":
+            boundaries.append(ts)
+        elif kind == "snapshot":
+            snapshots.append(ts)
+        elif part.startswith("removed"):
+            removed.setdefault((kind, name, tool_of(part)), []).append(ts)
         else:
-            loaded.append((kind, name, part, zone, ts, chars))
-            if part.startswith("definition"):
-                defined.add((kind, name, _sub(part)))
+            loaded.append((kind, name, part, zone, ts, chars, since))
     times = compactions() if removed else []
-    parts = []
-    for kind, name, part, zone, ts, chars in loaded:
-        if part.startswith("deferred") and (kind, name, _sub(part)) in defined:
+    boundaries.sort()
+    snapshots.sort()
+    parts, names = [], []
+    defined: dict[tuple, list[tuple[float, float]]] = {}  # tool -> when its definitions are loaded
+    for kind, name, part, zone, ts, chars, since in loaded:
+        deferred, definition = part.startswith("deferred"), part.startswith("definition")
+        removals = removed.get((kind, name, None), [])
+        if deferred and tool_of(part):  # one tool of a server removed on its own
+            removals = removals + removed.get((kind, name, tool_of(part)), [])
+        start = max(ts, since)  # announced after a boundary: in the prompt it rebuilt
+        end = _end(start, removals, times)  # a return is a part of its own
+        if restarts(kind, part):  # a definition is gone only once a later snapshot shows it
+            end = min(end, _next(snapshots if definition else boundaries, since))
+        # also a part a store noted no boundary for, announced after one: read again, it has a row
+        # with its boundary, and this older row ends before it starts
+        if end <= start:
             continue
-        end = _end(ts, removed.get((kind, name), []), times)  # a return is a part of its own
-        parts.append({"kind": kind, "name": name, "part": part, "zone": zone, "ts_epoch": ts,
-                      "chars": chars, "end": end})
+        item = {"kind": kind, "name": name, "part": part, "zone": zone, "ts_epoch": start,
+                "chars": chars, "end": end}
+        if definition:
+            defined.setdefault((kind, name, tool_of(part)), []).append((start, end))
+        (names if deferred else parts).append(item)
+    for item in names:
+        loads = defined.get((item["kind"], item["name"], tool_of(item["part"])), ())
+        if not any(start < item["end"] and item["ts_epoch"] < end for start, end in loads):
+            parts.append(item)
     return parts, prompt
-
-
-def _sub(part: str) -> str | None:
-    """The tool of an MCP part, or None for the server's instructions."""
-    return part.partition(":")[2] or None
 
 
 class _Spans:
@@ -452,7 +475,7 @@ def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, s
         conn.execute("DELETE FROM startup_segments WHERE stem = ? AND agent_id = ?", key)
     rows = _stream_items(conn, key)
     reqs = sorted(conn.execute(_STREAM_REQUESTS_SQL, key), key=lambda r: (r["ts_epoch"], r["message_id"]))
-    if not rows or not reqs:
+    if all(r[0] in ("boundary", "snapshot") for r in rows) or not reqs:
         return None
     parts, prompt = _live_parts(rows, lambda: compaction_times(conn, stem, agent))
     spans = _Spans(parts, reqs)
@@ -487,7 +510,7 @@ def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, s
             item = (p["kind"], p["name"])
             if item not in ids:
                 ids[item] = conn.execute("INSERT INTO startup_item_ids (kind, name) VALUES (?,?)", item).lastrowid
-            items.append((seg, ids[item], _sub(p["part"]) if p["kind"] == "mcp" else None, p["chars"]))
+            items.append((seg, ids[item], tool_of(p["part"]) if p["kind"] == "mcp" else None, p["chars"]))
         conn.executemany("INSERT INTO startup_segment_items VALUES (?,?,?,?)", items)
     return int(len({r["data_root"] for r in reqs}) > 1), prompt
 
@@ -591,27 +614,32 @@ FROM (SELECT g.*, st.multi_root OR {split} AS summed, st.first_model AS model FR
       WHERE g.loaded_until > :lo AND g.loaded_from < :hi) g"""
 _RATED_SQL = f"""
 CREATE TEMP TABLE _report_rated AS SELECT g.*, {_SEGMENT_RATE_SQL} AS rate FROM _report_segments g WHERE g.last >= g.start"""
-# one row per Stream, item and MCP part that a Request of the Period carried, with its tokens: a
-# server's part that was loaded again after a removal is one part of its largest size, paid for twice.
-# Names and other text are sized apart, each at its own rate, and rounded together
+# one row per Stream, item and MCP part that a Request of the Period carried, with its tokens: an
+# MCP server's part or a tool that was loaded again, after a removal or a compaction, is one copy of
+# its largest size, paid for twice; as a definition (front) or a deferred name (with its line), the
+# larger of the two. Names and other text are sized apart, each at its own rate, and rounded together
 _PARTS_SQL = """
 CREATE TEMP TABLE _report_parts AS
 SELECT stem, agent_id, item, kind, sub, cost, last,
        CASE WHEN exact - CAST(exact AS INTEGER) = 0.5 AND CAST(exact AS INTEGER) % 2 = 0
             THEN CAST(exact AS INTEGER) ELSE CAST(ROUND(exact) AS INTEGER) END AS tokens FROM (  -- half to even, as `round`
   SELECT stem, agent_id, item, kind, sub, SUM(cost) AS cost, MAX(last) AS last,
-         SUM(chars / CASE zone WHEN 'names' THEN name_cpt ELSE cpt END) AS exact
+         CASE WHEN kind IN ('mcp', 'tool') THEN MAX(exact) ELSE SUM(exact) END AS exact
   FROM (
-    SELECT g.stem, g.agent_id, si.item, ids.kind, si.sub, g.zone,
-           CASE WHEN ids.kind = 'mcp' THEN MAX(si.chars) ELSE SUM(si.chars) END AS chars,
-           SUM(si.chars * g.rate) AS cost, MAX(g.last) AS last,
-           COALESCE(l.cpt, c.cpt) AS cpt, COALESCE(l.name_cpt, c.name_cpt) AS name_cpt
-    FROM _report_rated g
-    CROSS JOIN startup_segment_items si ON si.segment = g.id
-    CROSS JOIN startup_item_ids ids ON ids.id = si.item
-    JOIN _report_cpt c ON c.model = g.model
-    LEFT JOIN _report_live l ON l.stem = g.stem AND l.agent = g.agent_id
-    GROUP BY g.stem, g.agent_id, si.item, si.sub, g.zone)
+    SELECT stem, agent_id, item, kind, sub, SUM(cost) AS cost, MAX(last) AS last,
+           SUM(chars / CASE zone WHEN 'names' THEN name_cpt ELSE cpt END) AS exact
+    FROM (
+      SELECT g.stem, g.agent_id, si.item, ids.kind, si.sub, g.zone,
+             CASE WHEN ids.kind IN ('mcp', 'tool') THEN MAX(si.chars) ELSE SUM(si.chars) END AS chars,
+             SUM(si.chars * g.rate) AS cost, MAX(g.last) AS last,
+             COALESCE(l.cpt, c.cpt) AS cpt, COALESCE(l.name_cpt, c.name_cpt) AS name_cpt
+      FROM _report_rated g
+      CROSS JOIN startup_segment_items si ON si.segment = g.id
+      CROSS JOIN startup_item_ids ids ON ids.id = si.item
+      JOIN _report_cpt c ON c.model = g.model
+      LEFT JOIN _report_live l ON l.stem = g.stem AND l.agent = g.agent_id
+      GROUP BY g.stem, g.agent_id, si.item, si.sub, g.zone)
+    GROUP BY stem, agent_id, item, sub, zone = 'front')
   GROUP BY stem, agent_id, item, sub)"""
 _ITEMS_SQL = """
 SELECT p.item, SUM(CASE WHEN p.agent_id = '' THEN p.cost END), SUM(CASE WHEN p.agent_id <> '' THEN p.cost END),

@@ -345,10 +345,10 @@ def prompt_snapshot_line(ts: str, system: tuple[str, ...] = (), tools: list[dict
 
 
 def deferred_tools_line(ts: str, names: tuple[str, ...], surfaced: tuple[str, ...] = (),
-                        uuid: str = "dt") -> str:
+                        uuid: str = "dt", removed: tuple[str, ...] = ()) -> str:
     """A `deferred_tools_delta` attachment; `surfaced` names were loaded through tool search."""
     att = {"type": "deferred_tools_delta", "addedNames": list(names), "addedLines": list(names),
-           "removedNames": []}
+           "removedNames": list(removed)}
     if surfaced:
         att["surfacedNames"] = list(surfaced)
     return _attachment_line(ts, att, uuid)

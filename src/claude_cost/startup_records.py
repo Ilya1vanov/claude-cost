@@ -21,9 +21,26 @@ class Item:
 
 
 def base_part(part: str) -> str:
-    """A stored part without its "#<time>" suffix, which tells a server's part after a removal from
-    the one before it (ingest `_store_startup`)."""
-    return part.partition("#")[0]
+    """A stored part without its suffixes (ingest `_store_startup`): "#<time>" tells a part after a
+    removal from the one before it, "@<time>" one announced after that compact boundary."""
+    return part.partition("@")[0].partition("#")[0]
+
+
+def boundary_of(part: str) -> float:
+    """The compact boundary a stored part was announced after, -infinity when before the first."""
+    at = part.partition("@")[2]
+    return float(at) if at else float("-inf")
+
+
+def restarts(kind: str, part: str) -> bool:
+    """Whether a compact boundary ends the part until it is announced again: MCP servers' parts and
+    deferred tools. Everything else keeps counting (ADR-0015)."""
+    return kind == "mcp" or (kind == "tool" and part.startswith("deferred"))
+
+
+def tool_of(part: str) -> str | None:
+    """The tool of an MCP server's part, or None for the server's instructions or whole server."""
+    return base_part(part).partition(":")[2] or None
 
 
 def server_key(name: str) -> str:
@@ -86,6 +103,16 @@ def _deferred(att: dict) -> list[Item]:
         items.append(Item(kind, name, f"deferred{tool}", "rest", len(n), False))
         if more:
             items.append(Item(kind, name, f"deferred-line{tool}", "rest", more, False))
+    # a removal is a part without characters, of one tool: the tool stops counting at the next compaction
+    for n in att.get("removedNames") or []:
+        if not isinstance(n, str):
+            continue
+        if n.startswith("mcp__"):
+            server, short = _mcp_name(n)
+            if server and short:
+                items.append(Item("mcp", server, f"removed:{short}", "rest", 0, False))
+        else:
+            items.append(Item("tool", n, "removed", "rest", 0, False))
     return items
 
 

@@ -4,7 +4,14 @@ The Startup context sits at the front of the prompt, so a request normally reads
 
 Unused startup item shows one avoidable figure rather than a range: the item's Startup context cost, plus the Prompt tier surcharge its removal would have saved. The reads and writes are recorded in the transcripts, so what is left to estimate is mainly the item's token count (ADR-0016). That is why ADR-0006's objection to one figure, that it mixes measured reads with modelled effects, does not apply here.
 
-A removed MCP server is not out of the prompt: its text stays until a compaction rebuilds the prompt (#251), and every Request until then pays for it. So a removal ends the server's parts at the Stream's next compaction after it, and never when the Stream does not compact again. A Subagent is its own Stream and follows its own compactions. A server that returns before then is in the prompt twice: both copies are charged, while its tokens per start stay the size of one. This was measured for server instructions and deferred tool names; the server's tool definitions follow the same rule without a measurement of their own.
+A removed MCP server is not out of the prompt: its text stays until a compaction rebuilds the prompt (#251), and every Request until then pays for it. So a removal ends the server's parts at the Stream's next compaction after it, and never when the Stream does not compact again. A Subagent is its own Stream and follows its own compactions. A server that returns before then is in the prompt twice: both copies are charged, while its tokens per start stay the size of one. This was measured for server instructions and deferred tool names; the server's tool definitions follow the same rule without a measurement of their own. A removed deferred tool, MCP or built-in, is treated the same way.
+
+A removal is not always recorded: a server or tool can be missing after a compaction without one. So every compaction ends each MCP server and deferred tool of the Stream, and the announcements after it start them again. Skills, agents, instruction files, reminders, the system prompt and built-in definitions keep counting.
+
+- The boundary and what follows it are paired by their order in the transcript, not by time: an announcement is often stamped a fraction of a second before the boundary it follows. It counts from the boundary.
+- Instructions and deferred names end at the boundary even when nothing at all is announced after it. In the transcripts checked, what was not announced again was not sent.
+- Tool definitions are recorded only after the first Request that follows the boundary, and count from the boundary, so that Request pays for them. Until such a record is read, the earlier definitions keep counting: its absence does not show that anything is gone.
+- Announcing a name again without a compaction changes nothing.
 
 ## Considered Options
 
@@ -15,5 +22,6 @@ A removed MCP server is not out of the prompt: its text stays until a compaction
 
 - Startup context cost and Extension spend answer different questions about the same skill, agent or MCP server, and are never summed.
 - A definition loaded through tool search is a cost of use and is left out; an MCP server that connects late counts from the request that first carries it.
-- A compaction without a recorded removal ends nothing, so a Stream with no stored removal keeps its figures. One with a stored removal follows the rule even when its transcript is gone.
+- A compaction ends what is not announced again only in a Stream whose later announcements were read, which the store notes per compaction. A Stream whose transcript was gone before that keeps its figures, except that a stored removal ends its parts at the next compaction. Deferred tool removals were not stored before, so such a Stream has none.
+- Reading the later announcements and the deferred removals needs transcripts read again once. The store keeps the number of the latest change that needs this; a later one raises it.
 - The Drain was called Unused listing. Its id stays `unused-listing` in JSON and URLs until the next major release, because it is public API.
