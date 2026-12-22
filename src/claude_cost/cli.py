@@ -1311,17 +1311,23 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                      + ", ".join(nouns.StartupReport.by))
     p_drains_list = add_cmd(
         p_drains_sub, "list", "one table of Drains then Opportunities, without their details; "
-        "all time unless you choose a Period. Avoidable spend overlaps between findings: never add it up",
+        "all time unless you choose a Period. Avoidable spend overlaps between findings: never add it up. "
+        "--session, --project and --started-since narrow each finding's figures, not the history it is judged by; "
+        "one with nothing selected is left out",
         "claude-cost drains list --sort avoidable --top 5",
         "claude-cost drains list --sort kind:desc --sort attributed",
         "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
-        "claude-cost drains list --until 2026-10-31")
+        "claude-cost drains list --until 2026-10-31",
+        "claude-cost drains list --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05 --project . --started-since 7d")
     drains_helps = ("a Period preset, as on the dashboard, or all for all time (default: all time)", since_help,
                     "count up to this date (2026-10-31), included, or this time (2026-10-31T18:00), left out; "
                     "alone it means all time up to there")
     p_drains_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=keep, help=drains_helps[0])
     p_drains_list.add_argument("--since", metavar="TIME|Nd", default=keep, help=drains_helps[1])
     p_drains_list.add_argument("--until", metavar="TIME", help=drains_helps[2])
+    add_session(p_drains_list)
+    add_project(p_drains_list)
+    add_started_since(p_drains_list)
     add_top(p_drains_list, "only the first N rows, after sorting")
     p_drains_list.add_argument("--json", action="store_true", default=keep, help=json_help)
     p_drains_list.add_argument("--root", action="append", default=keep, help=root_help)
@@ -1333,9 +1339,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "stderr when it was last active",
         "claude-cost drains show cold-resume",
         "claude-cost drains show cold-resume --since 2026-10-01 --until 2026-10-31",
-        "claude-cost drains show cold-resume --by project --json")
+        "claude-cost drains show cold-resume --by project --json",
+        "claude-cost drains show unused-listing --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_drains_show, "a finding id, as `drains list` prints it (a Drain or an Opportunity)",
                   helps=drains_helps, since_default=keep)
+    add_session(p_drains_show)
+    add_project(p_drains_show)
+    add_started_since(p_drains_show)
     p_drains_show.add_argument("--by", choices=nouns.DrainsReport.by, metavar="DIM",
                                help="split the finding's attributed spend: one row per value of a dimension, with "
                                     "cost, requests and share: " + ", ".join(nouns.DrainsReport.by))
@@ -1593,8 +1603,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     return code
 
 
-def _run_drains(args, config, now_fn, err, out, selected, clock) -> int:
-    common = dict(open_service=lambda progress: _service(config, selected),
+def _run_drains(args, config, now_fn, env, err, out, selected, clock) -> int:
+    common = dict(open_service=_opener(config, selected), filters=_filter_values(args, env),
                   now=now_fn, preset=getattr(args, "period", None),
                   as_json=args.json, selected=selected, out=out, err=err, reporting=lambda: _reporting(err, clock))
     if args.drains_action == "show":
@@ -1624,7 +1634,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             return cmd_compact(config, out, err, selected, args.json)
         if args.command == "drains":
             if args.drains_action:
-                return _run_drains(args, config, now_fn, err, out, selected, clock)
+                return _run_drains(args, config, now_fn, env, err, out, selected, clock)
             print("claude-cost: `claude-cost drains` without a subcommand is deprecated; "
                   "use `claude-cost drains list` or `claude-cost drains show <id>`. "
                   "It will be removed in the next major release.", file=err)

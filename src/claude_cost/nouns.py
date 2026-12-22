@@ -100,6 +100,7 @@ class Scope:
     filters: SessionFilters = SessionFilters()
     accepts: tuple[str, ...] = ()   # the Session filters the command takes (`SessionFilters` fields)
     lifetime: tuple = ()            # with filters on, `activity()` as it is without them
+    selection: Any = None           # for `judges_by_history`: a service narrowed by the filters
 
     @property
     def sort(self) -> str | None:
@@ -141,6 +142,7 @@ class Report:
     kinds: tuple[str, ...] = ()     # () when the noun has none
     session_filters: tuple[str, ...] = ()  # the Session filters `list` and `show` take
     show_takes_filters = True       # False: `show` takes none of `session_filters`
+    judges_by_history = False       # True: the service is not narrowed; `Scope.selection` is (drains)
     by: tuple[str, ...] = ()        # the Breakdowns `show --by` accepts
     default_top: int | None = None  # rows `list` cuts to without `--top` or `--all`
     all_time = False                # no Period options at all (Spotlight totals, prices)
@@ -179,6 +181,10 @@ class Report:
 
     def empty_note(self, svc, scope: Scope, r) -> str | None:
         """For an item that is known but has nothing to show: why, for stderr."""
+        return None
+
+    def omitted_note(self, scope: Scope) -> str | None:
+        """What `show` leaves out of the item under this Scope, for stderr, or None."""
         return None
 
     def emptied(self, r):
@@ -312,6 +318,8 @@ def finding_detail(f) -> list[str]:
 class DrainsReport(Report):
     noun = "drains"
     all_time_default = True         # no `--period`, `--since` or `--until`: every request
+    session_filters = ("sessions", "projects", "started_since")
+    judges_by_history = True        # learned figures and Unused startup item verdicts stay unfiltered
     by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
     default_sort = DETECTOR_ORDER   # Drains before Opportunities, as `rows` returns them
     columns = (
@@ -327,11 +335,31 @@ class DrainsReport(Report):
     )
 
     def rows(self, svc, scope: Scope, progress) -> list[DrainLine]:
+        """Every finding; with Session filters, those covering a selected Request (`known`: all)."""
         since, until = scope.bounds
-        found = svc.findings(since, until, progress=progress)
-        return [DrainLine(f.id, f.kind, f.title, f.attributed, f.avoidable, f.avoidable_high, f.estimated,
+        found = svc.findings(since, until, progress=progress, within=scope.selection)
+        rows = [DrainLine(f.id, f.kind, f.title, f.attributed, f.avoidable, f.avoidable_high, f.estimated,
                           len(f.requests), len(f.sessions), f)
                 for kind in (DRAIN, OPPORTUNITY) for f in found if f.kind == kind]
+        if scope.selection is None:
+            return rows
+        listed = Listed(r for r in rows if r.requests)
+        listed.known = rows
+        return listed
+
+    def find(self, svc, item: str, rows: list):
+        return super().find(svc, item, getattr(rows, "known", rows))
+
+    def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
+        if all_rows:
+            return []
+        return ["claude-cost: no Drains or Opportunities cover a Request under the Session filters"]
+
+    def omitted_note(self, scope: Scope) -> str | None:
+        if not scope.filters.narrows:
+            return None
+        return ("claude-cost: the detail line and table cover every Request, so they are left out "
+                "with Session filters")
 
     @staticmethod
     def ident(r) -> tuple[str, str]:
@@ -557,7 +585,7 @@ class ProjectLine:
 
 class Listed(list):
     """The rows of a `list`: items with Requests in the Period. `known` also has those without."""
-    known: dict
+    known: Any
 
 
 def _when(t: datetime) -> str:
@@ -912,18 +940,19 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
         period, preset = resolve_period_options(preset, since, until, now(), svc.tz)
         if report.all_time_default and period == ALL_TIME:
             period = None  # as when no Period is chosen
-    filters, idle, lifetime = SessionFilters(), [], ()
+    filters, idle, lifetime, selection = SessionFilters(), [], (), None
     if values != FilterValues():  # looked up, and lifetime facts read, before anything is narrowed
         given = {}
         if values.started_since is not None:
             given["started_since"] = parse_start("--started-since", values.started_since, now(), svc.tz)
-        lifetime = tuple(svc.activity(period))
+        lifetime = tuple(svc.activity(period or (Period.of(date.min, end) if end else None)))
+        when = _counted_when(period, end)
         if values.sessions:
             found = find_sessions(svc, values.sessions, lifetime)
             if isinstance(found, Miss):
                 raise UnknownValue(found)
             given["sessions"] = found
-            idle += idle_notes(svc, "Session", {s: s for s in found}, period, lifetime, given.get("started_since"))
+            idle += idle_notes(svc, "Session", {s: s for s in found}, when, lifetime, given.get("started_since"))
         if values.projects:
             keys = [find_project(svc, text, values.home, activity=lifetime) for text in values.projects]
             if miss := next((k for k in keys if isinstance(k, Miss)), None):
@@ -931,13 +960,16 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
             names = svc.project_names()
             given["projects"] = tuple(sorted((Project(k, names.get(k, k)) for k in set(keys)),
                                              key=lambda p: p.name))
-            idle += idle_notes(svc, "Project", dict(given["projects"]), period, lifetime, given.get("started_since"))
+            idle += idle_notes(svc, "Project", dict(given["projects"]), when, lifetime, given.get("started_since"))
         filters = SessionFilters(**given)
-        svc.close()
-        svc = open_service(progress, filters)
+        if report.judges_by_history:
+            selection = open_service(progress, filters)
+        else:
+            svc.close()
+            svc = open_service(progress, filters)
     scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sorts,
                   tuple(r.name for r in selected) if report.roots else (), until=end,
-                  filters=filters, lifetime=lifetime,
+                  filters=filters, lifetime=lifetime, selection=selection,
                   accepts=report.session_filters if verb == "list" or report.show_takes_filters else (),
                   **({"model": model, "today": svc.today(now()), "dated": False} if report.has_model else {}))
     for line in (*scope.header_lines(), last_ingest_line(svc), *idle):
@@ -1043,11 +1075,11 @@ def find_session(svc, text: str) -> str | Miss:
     return found if isinstance(found, Miss) else found[0]
 
 
-def idle_notes(svc, noun: str, named: dict[str, str], period: Period, activity: Sequence,
+def idle_notes(svc, noun: str, named: dict[str, str], when: str, activity: Sequence,
                started_since: date | None = None) -> list[str]:
     """One note per selected Session or Project (`noun`; `named` maps each id or key to what to
     call it) that nothing is counted of, with when it was last active: its Sessions all began before
-    `started_since`, or it has no Request in the Period."""
+    `started_since`, or it has no Request in the Period, which `when` words."""
     field_name = {"Session": "session_id", "Project": "project"}[noun]
     lo = None if started_since is None else Period.of(started_since, date.max).bounds(svc.tz)[0]
     starts: dict[str, float] = {}  # a Session's first Request, over all its Projects
@@ -1064,7 +1096,7 @@ def idle_notes(svc, noun: str, named: dict[str, str], period: Period, activity: 
                          f"last active {_when(svc.local_time(max(a.last for a in acts)))}")
         elif not any(a.requests for a in kept):
             since = " from Sessions that --started-since keeps" if noun == "Project" and lo is not None else ""
-            notes.append(f"claude-cost: no Requests of {noun} {name}{since} in {period}; "
+            notes.append(f"claude-cost: no Requests of {noun} {name}{since} {when}; "
                          f"last active {_when(svc.local_time(max(a.last for a in acts)))}")
     return notes
 
@@ -1118,10 +1150,14 @@ def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = N
             Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))
 
 
+def _counted_when(period: Period | None, until: date | None) -> str:
+    """The time a command counts, as its notes word it."""
+    return f"in {period}" if period else f"up to {until.isoformat()}" if until else "in all time"
+
+
 def nothing_note(svc, scope: Scope, shown: str, lacks: str, verb: str, epoch: float) -> str:
     """Why a known item is empty: what it lacks under which Period and filters, and when it last did not."""
-    when = (f"in {scope.period}" if scope.period
-            else f"up to {scope.until.isoformat()}" if scope.until else "in all time")
+    when = _counted_when(scope.period, scope.until)
     under = " under the Session filters" if scope.filters.narrows else ""
     return f"{shown} {lacks} {when}{under}; {verb} {_when(svc.local_time(epoch))}"
 
@@ -1172,6 +1208,8 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
         return row.exit_code
     if empty:
         print(f"claude-cost: {empty}", file=err)
+    elif not by and (omitted := report.omitted_note(scope)):
+        print(omitted, file=err)
     if by:
         shown = f"{found[0]}/{found[1]}" if found[0] else found[1]
         if by == "session" and len(split) > explore.ROW_CAP:

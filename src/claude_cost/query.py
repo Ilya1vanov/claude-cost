@@ -1481,22 +1481,34 @@ class QueryService:
 
 
     def findings(self, since: date | None = None, until: date | None = None,
-                 progress: Callable[[str, float | None], None] = quiet) -> list[findings_mod.Finding]:
+                 progress: Callable[[str, float | None], None] = quiet,
+                 within: QueryService | None = None) -> list[findings_mod.Finding]:
         """Every Drain, then every Opportunity, over requests from `since` up to `until` (all history
         when None). Each is a local day, counted whole, or a `datetime`, an exact moment that is
-        left out at the end. Findings overlap: never sum their avoidable figures."""
+        left out at the end. Findings overlap: never sum their avoidable figures.
+
+        `within` is a service on the same Data roots narrowed by Session filters. The detectors still
+        read everything here, so nothing learned or judged by history is filtered (ADR-0021); each
+        finding then covers only the Requests `within` counts, and has no detail or table."""
         lo, hi = self._finding_bounds(since, until)
-        return self._computed("findings", [lo, hi],
-                              lambda: self._detect(findings_mod.all_findings(), lo, hi, progress))
+        args = [lo, hi] if within is None else [lo, hi, dataclasses.asdict(within._filters)]
+        return self._computed("findings", args, lambda: self._detect(
+            findings_mod.all_findings(), lo, hi, progress, None if within is None else within.request_ids()))
 
     def _finding_bounds(self, since: date | None, until: date | None) -> tuple[float | None, float | None]:
         """`findings`' epoch range; None on a side that is all history."""
         lo, hi = self._bounds(Period.of(since or date.min, until or date.max))
         return (lo if since else None), (hi if until else None)
 
+    def request_ids(self) -> frozenset[str]:
+        """The ids of the Requests this service counts."""
+        return frozenset(r[0] for r in self._conn.execute("SELECT message_id FROM requests"))
+
     def _detect(self, defs, lo: float | None, hi: float | None,
-                progress: Callable[[str, float | None], None] = quiet) -> list[findings_mod.Finding]:
-        """The findings of `defs` alone: no other detector runs."""
+                progress: Callable[[str, float | None], None] = quiet,
+                only: frozenset[str] | None = None) -> list[findings_mod.Finding]:
+        """The findings of `defs` alone: no other detector runs. `only` keeps the covered Requests
+        among these ids."""
         progress("Finding Drains and Opportunities", 0.0)
         rows = findings_mod.load_rows(self._conn, self._tz, lo, hi)
         by_id = {r.message_id: r for r in rows}
@@ -1509,7 +1521,11 @@ class QueryService:
         found = []
         for i, d in enumerate(defs):  # one step per detector
             progress("Finding Drains and Opportunities", i / len(defs))
-            found.append(findings_mod.build_finding(d, d.detect(ctx), by_id))
+            det = d.detect(ctx)
+            if only is not None:  # the detail and table were worked out over every covered Request
+                det = dataclasses.replace(det, covered=[c for c in det.covered if c.message_id in only],
+                                          detail="", table=None)
+            found.append(findings_mod.build_finding(d, det, by_id))
         progress("Finding Drains and Opportunities", 1.0)
         return found
 
