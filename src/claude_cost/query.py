@@ -612,6 +612,21 @@ class PriceRow:
     source: str  # "default" or "config"
 
 
+@dataclass
+class _TimelineData:
+    """A Session's requests, Advisor calls, compactions, Subagents and linked Sessions, loaded
+    once: its Timeline and each Subagent's are built from it without more queries."""
+    session_id: str
+    stems: list[str]
+    requests: dict[str | None, list]  # agent id (None: the Session's own) -> rows, in time order
+    advisors: dict[str | None, tuple[AdvisorCall, ...]]
+    compactions: list
+    starts: list[tuple[SubagentSummary, float]]  # each Subagent with its first request
+    children: list[tuple[SessionSummary, float]]  # Side sessions and Forks, with first requests
+    parent: SessionSummary | None
+    analysis: compact_mod.CompactAnalysis
+
+
 class QueryService:
     def __init__(self, conn: sqlite3.Connection, timezone: str | None = None,
                  price_table: dict | None = None, thresholds: dict[str, int] | None = None,
@@ -673,6 +688,16 @@ class QueryService:
             args.append(surface)
         return (" WHERE " + " AND ".join(where)) if where else "", args
 
+    def _narrowed(self, where: str, args: list, sessions: list[str] | None) -> tuple[str, list]:
+        """`where` narrowed to `sessions`: on their transcripts (so the index on the Session is
+        used) and on the logical Session (a transcript merged into another Session stays out)."""
+        if sessions is None:
+            return where, args
+        stems = sorted({t for s in sessions for t in self.graph.transcripts(s)})
+        cond = (f"r.session_id IN ({','.join('?' * len(stems))}) "
+                f"AND {SESSION_ID_SQL} IN ({','.join('?' * len(sessions))})")
+        return where + (" AND " if where else " WHERE ") + cond, [*args, *stems, *sessions]
+
     def daily_spend(self, start: date, end: date, surface: str | None = None) -> list[DaySpend]:
         """Cost per local day for start..end inclusive; days without requests are zero.
 
@@ -697,13 +722,15 @@ class QueryService:
             "SELECT value FROM meta WHERE key = 'last_ingest_epoch'").fetchone()
         return float(row["value"]) if row else None
 
-    def session_summaries(self, surface: str | None = None) -> list[SessionSummary]:
+    def session_summaries(self, surface: str | None = None,
+                          sessions: list[str] | None = None) -> list[SessionSummary]:
         """One row per Session (logical conversation), oldest first.
 
         Costs include the Session's Subagents. Side sessions and Forks carry their Parent
         session's id, from the Desktop store or copied history; everything else is top-level.
+        `sessions` restricts the rows to those Sessions.
         """
-        where, args = self._filter(surface)
+        where, args = self._narrowed(*self._filter(surface), sessions)
         rows = self._conn.execute(
             f"SELECT {SESSION_ID_SQL} AS sid, "
             f"SUM({COST_SQL}) AS cost, COUNT(*) AS n, MIN(r.ts_epoch) AS first, "
@@ -717,9 +744,11 @@ class QueryService:
                                r["sub_cost"], r["sub_n"] or 0,
                                *(graph.link(r["sid"]) or (None, None))) for r in rows]
 
-    def subagent_summaries(self, surface: str | None = None) -> list[SubagentSummary]:
-        """One row per Subagent that made requests, with its own cost, oldest first."""
-        where, args = self._filter(surface)
+    def subagent_summaries(self, surface: str | None = None,
+                           sessions: list[str] | None = None) -> list[SubagentSummary]:
+        """One row per Subagent that made requests, with its own cost, oldest first.
+        `sessions` restricts the rows to those Sessions' Subagents."""
+        where, args = self._narrowed(*self._filter(surface), sessions)
         rows = self._conn.execute(
             f"SELECT {SESSION_ID_SQL} AS sid, a.agent_id AS agent_id, "
             "s.agent_type, COALESCE(s.is_fork, 0) AS is_fork, s.tool_use_id, s.parent_agent_id, "
@@ -769,17 +798,70 @@ class QueryService:
                          with_rows: bool = False) -> SessionTimeline | None:
         """Timeline of a Session's own requests (its Subagents are separate, marked as launches),
         or of one Subagent with `agent_id`. None when the Session or Subagent is unknown.
-        `with_rows` also reads the transcripts for the Timeline rows (ADR 0005)."""
-        rows = self._conn.execute(
-            f"SELECT r.message_id, r.ts_epoch, r.model, {CONTEXT_SQL} AS ctx, "
-            f"{COST_SQL} AS cost, COALESCE(c.event, 'none') AS event, "
-            "COALESCE(d.effort, '') AS effort "
-            f"FROM requests r {SESSION_JOIN} "
-            "LEFT JOIN request_dims d ON d.message_id = r.message_id "
-            "LEFT JOIN request_surface a ON a.message_id = r.message_id "
-            "LEFT JOIN request_cache c ON c.message_id = r.message_id "
-            f"WHERE {NOT_ADVISOR_SQL} AND {SESSION_ID_SQL} = ? AND a.agent_id IS ? "
-            "ORDER BY r.ts_epoch, r.message_id", (session_id, agent_id)).fetchall()
+        `with_rows` also reads the transcripts for the Timeline rows (ADR 0005).
+        Everything the Timeline and its Subagents' parts need is loaded once, so the queries
+        do not depend on the number of Subagents."""
+        data = self._timeline_data(session_id, agent_id)
+        if data is None:
+            return None
+        timeline = self._timeline_of(data, agent_id)
+        if timeline is None or not with_rows:
+            return timeline
+        stems = data.stems
+        main_paths = [] if agent_id else self._main_paths(stems)
+        content, prompts = timeline_rows_mod.read_content(
+            self._copies(self._tree_message_ids(data, agent_id)), main_paths)
+        return dataclasses.replace(
+            timeline, rows=self._timeline_rows(timeline, data, main_paths, content, prompts))
+
+    def _timeline_data(self, session_id: str, agent_id: str | None) -> _TimelineData | None:
+        """What the Session's Timeline, and the Timelines of all its Subagents, are built from;
+        None, before anything else is read, when `agent_id` has no requests in the Session."""
+        stems = self.graph.transcripts(session_id)
+        marks = ",".join("?" * len(stems))
+        requests: dict[str | None, list] = {}
+        advisors: dict[str | None, list[AdvisorCall]] = {}
+        for r in self._conn.execute(
+                f"SELECT r.message_id, r.ts_epoch, r.model, r.is_advisor, a.agent_id AS agent_id, "
+                f"{CONTEXT_SQL} AS ctx, {COST_SQL} AS cost, COALESCE(c.event, 'none') AS event, "
+                "COALESCE(d.effort, '') AS effort "
+                f"FROM requests r {SESSION_JOIN} "
+                "LEFT JOIN request_dims d ON d.message_id = r.message_id "
+                "LEFT JOIN request_surface a ON a.message_id = r.message_id "
+                "LEFT JOIN request_cache c ON c.message_id = r.message_id "
+                f"WHERE r.session_id IN ({marks}) AND {SESSION_ID_SQL} = ? "
+                "ORDER BY r.ts_epoch, r.message_id", (*stems, session_id)):
+            if r["is_advisor"]:
+                advisors.setdefault(r["agent_id"], []).append(AdvisorCall(
+                    r["message_id"], r["message_id"].rsplit("#advisor-", 1)[0],
+                    r["ts_epoch"], r["model"], r["cost"]))
+            else:
+                requests.setdefault(r["agent_id"], []).append(r)
+        if not requests.get(agent_id):
+            return None
+        starts = [(a, requests[a.agent_id][0]["ts_epoch"])
+                  for a in self.subagent_summaries(sessions=[session_id])
+                  if a.agent_id in requests]
+        child_ids = self.graph.children(session_id)
+        children = set(child_ids)
+        summaries = self.session_summaries(sessions=[session_id, *child_ids])
+        firsts = self._first_timestamps(child_ids)
+        return _TimelineData(
+            session_id, stems, requests,
+            {k: tuple(sorted(v, key=lambda c: (c.ts, c.parent_message_id,
+                                               int(c.message_id.rsplit("-", 1)[1]))))
+             for k, v in advisors.items()},
+            self._conn.execute(f"SELECT * FROM compactions WHERE stem IN ({marks}) "
+                               "ORDER BY ts_epoch, uuid", stems).fetchall(),
+            starts, [(s, firsts[s.session_id]) for s in summaries
+                     if s.session_id in children and s.session_id in firsts],
+            next((s for s in summaries if s.session_id == session_id), None),
+            self.compact_thresholds())
+
+    def _timeline_of(self, data: _TimelineData, agent_id: str | None) -> SessionTimeline | None:
+        """The Timeline of the Session (`agent_id` None) or of one of its Subagents, from `data`."""
+        session_id = data.session_id
+        rows = data.requests.get(agent_id)
         if not rows:
             return None
         idle_gap = self._threshold("timeline_idle_gap_seconds")
@@ -794,8 +876,8 @@ class QueryService:
                 gap is not None and gap > idle_gap, r["event"],
                 cold_resume_mod.is_cold_resume(r["event"], gap, r["ctx"], cold_idle, cold_ctx),
                 effort=r["effort"]))
-        advisors = self._advisor_calls(session_id, agent_id)
-        analysis = self.compact_thresholds()
+        advisors = data.advisors.get(agent_id, ())
+        analysis = data.analysis
 
         def threshold(model: str) -> int | None:
             t = analysis.for_model(model)
@@ -806,21 +888,17 @@ class QueryService:
         def index(ts: float) -> int:
             return sum(1 for t in times if t < ts)
 
-        stems = self.graph.transcripts(session_id)
-        marks = ",".join("?" * len(stems))
         compactions = tuple(self._mark(c, index(c["ts_epoch"]), points)
-                            for c in self._conn.execute(
-                                f"SELECT * FROM compactions WHERE stem IN ({marks}) "
-                                "ORDER BY ts_epoch, uuid", stems)) if agent_id is None else ()
+                            for c in data.compactions) if agent_id is None else ()
         launches = tuple(
             SubagentLaunch(a.agent_id, a.agent_type, a.description, a.is_fork, first, index(first),
                            a.cost, a.requests)
-            for a, first in self._subagent_starts(session_id) if a.parent_agent_id == agent_id)
+            for a, first in data.starts if a.parent_agent_id == agent_id)
         sides = tuple(SideSessionMark(s.session_id, first, index(first), s.cost, s.requests,
                                       s.link_kind)
-                      for s, first in self._child_sessions(session_id)) if agent_id is None else ()
-        parent = next((s for s in self.session_summaries() if s.session_id == session_id), None)
-        timeline = SessionTimeline(
+                      for s, first in data.children) if agent_id is None else ()
+        parent = data.parent
+        return SessionTimeline(
             session_id, agent_id, sum(p.cost for p in points) + sum(a.cost for a in advisors),
             tuple(points), compactions, launches,
             sides, parent.parent_session_id if parent and agent_id is None else None,
@@ -828,26 +906,19 @@ class QueryService:
             *((parent.cost, parent.requests, parent.subagent_cost)
               if parent and agent_id is None else ()),
             setting_changes=self._setting_changes(points), advisor_calls=advisors)
-        if not with_rows:
-            return timeline
-        main_paths = [] if agent_id else self._main_paths(stems)
-        content, prompts = timeline_rows_mod.read_content(
-            self._copies(self._tree_message_ids(timeline)), main_paths)
-        return dataclasses.replace(
-            timeline, rows=self._timeline_rows(timeline, stems, main_paths, content, prompts))
 
-    def _advisor_calls(self, session_id: str, agent_id: str | None) -> tuple[AdvisorCall, ...]:
-        """The Advisor calls owned by the Session (or Subagent), each after its parent request."""
-        calls = [AdvisorCall(r["message_id"], r["message_id"].rsplit("#advisor-", 1)[0],
-                             r["ts_epoch"], r["model"], r["cost"])
-                 for r in self._conn.execute(
-                     f"SELECT r.message_id, r.ts_epoch, r.model, {COST_SQL} AS cost "
-                     f"FROM requests r {SESSION_JOIN} "
-                     "LEFT JOIN request_surface a ON a.message_id = r.message_id "
-                     "WHERE r.is_advisor = 1 AND " f"{SESSION_ID_SQL} = ? AND a.agent_id IS ?",
-                     (session_id, agent_id))]
-        return tuple(sorted(calls, key=lambda c: (
-            c.ts, c.parent_message_id, int(c.message_id.rsplit("-", 1)[1]))))
+    def _first_timestamps(self, session_ids: list[str]) -> dict[str, float]:
+        """Each Session's first request of its own (not a Subagent's), by Session id."""
+        if not session_ids:
+            return {}
+        stems = sorted({t for s in session_ids for t in self.graph.transcripts(s)})
+        return {r["sid"]: r["first"] for r in self._conn.execute(
+            f"SELECT {SESSION_ID_SQL} AS sid, MIN(r.ts_epoch) AS first FROM requests r {SESSION_JOIN} "
+            "LEFT JOIN request_surface a ON a.message_id = r.message_id "
+            f"WHERE {NOT_ADVISOR_SQL} AND a.agent_id IS NULL "
+            f"AND r.session_id IN ({','.join('?' * len(stems))}) "
+            f"AND {SESSION_ID_SQL} IN ({','.join('?' * len(session_ids))}) GROUP BY sid",
+            (*stems, *session_ids))}
 
     def _main_paths(self, stems: list[str]) -> list[str]:
         """The Session's own transcripts (not its Subagents')."""
@@ -867,22 +938,20 @@ class QueryService:
                 copies.setdefault(c["message_id"], []).append(c["path"])
         return copies
 
-    def _tree_message_ids(self, t: SessionTimeline) -> list[str]:
-        """The message ids of `t`'s requests and of every Subagent under it, so one Timeline
-        request reads each transcript once (ADR 0005)."""
-        parent = {a.agent_id: a.parent_agent_id for a, _ in self._subagent_starts(t.session_id)}
+    @staticmethod
+    def _tree_message_ids(data: _TimelineData, agent_id: str | None) -> list[str]:
+        """The message ids of the Timeline's requests and of every Subagent under it, so one
+        Timeline request reads each transcript once (ADR 0005)."""
+        parent = {a.agent_id: a.parent_agent_id for a, _ in data.starts}
 
         def under(agent: str | None) -> bool:
-            while agent is not None and agent != t.agent_id:
+            while agent is not None and agent != agent_id:
                 agent = parent.get(agent)
-            return t.agent_id is None or agent == t.agent_id
-        return [r["message_id"] for r in self._conn.execute(
-            f"SELECT r.message_id, a.agent_id FROM requests r {SESSION_JOIN} "
-            "LEFT JOIN request_surface a ON a.message_id = r.message_id "
-            f"WHERE {NOT_ADVISOR_SQL} AND {SESSION_ID_SQL} = ?", (t.session_id,))
-            if under(r["agent_id"])]
+            return agent_id is None or agent == agent_id
+        return [r["message_id"] for agent, rows in data.requests.items() if under(agent)
+                for r in rows]
 
-    def _timeline_rows(self, t: SessionTimeline, stems: list[str], main_paths: list[str],
+    def _timeline_rows(self, t: SessionTimeline, data: _TimelineData, main_paths: list[str],
                        content: dict[str, timeline_rows_mod.Content],
                        prompts: list[timeline_rows_mod.PromptRow]) -> tuple:
         """Prompt and request rows: each request with its content, each prompt before the
@@ -899,8 +968,8 @@ class QueryService:
             for p in t.points]
         requests += [timeline_rows_mod.AdvisorCallRow(a.ts, a.parent_message_id, a.model, a.cost)
                      for a in t.advisor_calls]
-        events = self._event_rows(t, stems, main_paths)
-        subagents = self._subagent_rows(t, stems, content)
+        events = self._event_rows(t, data.stems, main_paths)
+        subagents = self._subagent_rows(t, data, content)
         return tuple(sorted([*prompts, *requests, *events, *subagents],
                             key=timeline_rows_mod.row_order))
 
@@ -939,21 +1008,21 @@ class QueryService:
             "AND c.path NOT IN (SELECT path FROM subagent_files)", stems).fetchone()[0]
         return first_own if last is None else last
 
-    def _subagent_rows(self, t: SessionTimeline, stems: list[str],
+    def _subagent_rows(self, t: SessionTimeline, data: _TimelineData,
                        content: dict[str, timeline_rows_mod.Content]
                        ) -> list[timeline_rows_mod.SubagentRow]:
         """One block per direct child launch, holding the child's own rows (so nested Subagents
         resolve through the parent agent link, recursively), from the content already read."""
         blocks = []
         for a in t.subagents:
-            child = self.session_timeline(t.session_id, a.agent_id)
+            child = self._timeline_of(data, a.agent_id)
             if child is None or not child.points:
                 continue
             first = child.points[0]
             blocks.append(timeline_rows_mod.SubagentRow(
                 a.ts, a.agent_id, a.agent_type, a.description, a.is_fork, first.model, first.effort,
                 a.requests, max(p.context_tokens for p in child.points), a.cost,
-                self._timeline_rows(child, stems, [], content, [])))
+                self._timeline_rows(child, data, [], content, [])))
         return blocks
 
     @staticmethod
@@ -970,23 +1039,6 @@ class QueryService:
         t = prev.threshold if prev else None
         return CompactionMark(c["ts_epoch"], c["trigger"], c["pre_tokens"], c["post_tokens"],
                               before, t, t is not None and prev.context_tokens > t)
-
-    def _first_ts(self, session_id: str, agent_id: str | None = None) -> float:
-        return self._conn.execute(
-            f"SELECT MIN(r.ts_epoch) FROM requests r {SESSION_JOIN} "
-            "LEFT JOIN request_surface a ON a.message_id = r.message_id "
-            f"WHERE {NOT_ADVISOR_SQL} AND {SESSION_ID_SQL} = ? AND a.agent_id IS ?",
-            (session_id, agent_id)).fetchone()[0]
-
-    def _subagent_starts(self, session_id: str) -> list[tuple[SubagentSummary, float]]:
-        return [(a, self._first_ts(session_id, a.agent_id))
-                for a in self.subagent_summaries() if a.session_id == session_id]
-
-    def _child_sessions(self, session_id: str) -> list[tuple[SessionSummary, float]]:
-        """Sessions whose Parent session is `session_id` (Side sessions and Forks), with first timestamps."""
-        children = set(self.graph.children(session_id))
-        return [(s, self._first_ts(s.session_id)) for s in self.session_summaries()
-                if s.session_id in children]
 
     def period_comparison(self, mode: str, now: datetime, include_today: bool = True,
                           top_n: int = 10, custom: Period | None = None) -> PeriodComparison:
