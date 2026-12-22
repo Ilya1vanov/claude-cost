@@ -729,14 +729,14 @@ def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surchar
                      "FROM _charge_segments g WHERE g.mine > 0", {"lo": lo, "hi": hi})
         conn.execute("CREATE INDEX temp._charge_rated_stream ON _charge_rated (stem, agent_id)")
         plus_per_char: dict[int, float] = {}  # segment id -> surcharge per wanted character
-        for mid, stem, agent, ts, mf, mr, mn, rf, rr, rn, cpt, name_cpt, scale in conn.execute(
-                _COVERAGE_SQL, {"lo": lo, "hi": hi}):
-            cost = rf * mf + rr * mr + rn * mn
+        for (message_id, stem, agent, ts, front_chars, rest_chars, names_chars, front_rate, rest_rate, names_rate,
+             cpt, name_cpt, scale) in conn.execute(_COVERAGE_SQL, {"lo": lo, "hi": hi}):
+            cost = front_rate * front_chars + rest_rate * rest_chars + names_rate * names_chars
             weight = cpt / name_cpt  # tokens of a name character, in characters of other text
-            chars = mf + mr + mn * weight
+            chars = front_chars + rest_chars + names_chars * weight
             tokens = chars / cpt * scale
-            plus = surcharge(mid, tokens, cost) if surcharge else 0.0
-            by_request[mid] = RequestCharge(tokens, cost, plus)
+            plus = surcharge(message_id, tokens, cost) if surcharge else 0.0
+            by_request[message_id] = RequestCharge(tokens, cost, plus)
             if plus:
                 for segment, zone in conn.execute("SELECT id, zone FROM _charge_rated WHERE stem = ? AND agent_id = ? "
                                                   "AND loaded_from <= ? AND ? < loaded_until", (stem, agent, ts, ts)):

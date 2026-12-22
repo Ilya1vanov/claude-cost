@@ -9,7 +9,9 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Item:
-    kind: str      # system | tool | mcp | skill | agent | instructions | reminders (prompt: only for Unaccounted tokens)
+    # system | tool | mcp | skill | agent | instructions | reminders, or no item: prompt (the first prompt, for
+    # Unaccounted tokens), snapshot (a tools snapshot was read) and boundary (a compaction, stored by ingest)
+    kind: str
     name: str
     # what the characters are: text | definition | deferred (a tool's name) | deferred-line (the rest
     # of its line) | instructions | removed | <reminder type>; an MCP server's tool parts are
