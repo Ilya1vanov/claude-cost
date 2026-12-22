@@ -11,7 +11,7 @@ from claude_cost.explore import ExploreSpec
 from claude_cost.query import Period, QueryService
 from conftest import NOW
 from helpers import (assistant_lines, compact_line, deferred_tools_line, mcp_listing_line, prompt_snapshot_line,
-                     reminder_line, req)
+                     reminder_line, req, tool_use_line)
 
 T = "2026-10-29T10:{:02}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -402,3 +402,50 @@ def test_only_a_streams_first_auto_mode_record_counts(root, tmp_path, first, lat
     assert _figures(conn)[1] == alone
     ingest.ingest(conn, [root.path], rebuild=True)
     assert _figures(conn)[1] == alone
+
+
+# --- a transcript that grew between the old build's last ingest and the update's first one ---
+
+def _call(minute, tool):
+    return tool_use_line(T.format(minute), f"call-{tool}", f"mcp__Gone__{tool}")
+
+
+CALLED = tuple(f"mcp__Gone__{t}" for t in ("first", "second", "third"))
+
+
+def _growing():
+    """Calls of two tools and auto mode reminders, on both sides of a compaction."""
+    return [_rules(0), reminder_line(T.format(0), "session_context", "s" * 280), _instructed(0),
+            _listed(0, *CALLED), *_request(1, write_5m=30_000), _call(1, "first"), *_request(2, cache_read=30_000),
+            _call(3, "second"), _compacted(4), _rules(4), _instructed(4, "again"), _listed(4, *CALLED, uuid="again"),
+            *_request(5, write_5m=30_000), _call(6, "third"), _call(1, "first"), *_request(7, cache_read=30_000)]
+
+
+def _updated_figures(conn):
+    """The figures, the reminders' parts, each tool's figures and uses, and the stored calls."""
+    rows = QueryService(conn, "UTC").startup(WEEK).rows
+    tools = {t.name: (t.tokens, round(t.cost, 12), t.uses, t.last_used) for r in rows for t in r.tools}
+    calls = sorted(tuple(r) for r in conn.execute("SELECT * FROM tool_uses"))
+    requests = sorted(tuple(r) for r in conn.execute("SELECT message_id, cost_input FROM requests"))
+    return _figures(conn), _parts(conn), tools, calls, requests
+
+
+@pytest.mark.parametrize("cut", range(1, len(_growing())))
+def test_an_update_of_a_grown_transcript_names_calls_and_splits_rules_once(root, tmp_path, monkeypatch, cut):
+    lines = _growing()
+    path = _path(root, lines)
+    whole = _updated_figures(_read(tmp_path / "whole.sqlite", root))
+    _path(root, lines[:cut])
+    conn = _whole_rules(tmp_path / "old.sqlite", root, monkeypatch)
+    with conn:  # and no tool names: the schema that build had
+        conn.execute("ALTER TABLE tool_uses DROP COLUMN tool")
+        conn.execute("PRAGMA user_version = 17")
+    conn.close()
+    with path.open("a") as fh:
+        fh.write("".join(f"{line}\n" for line in lines[cut:]))
+    conn = _read(tmp_path / "old.sqlite", root)
+    assert _updated_figures(conn) == whole
+    assert {"first", "second", "third"} <= set(whole[2]) and "deny_rules" in whole[1]
+    ingest.ingest(conn, [root.path])
+    ingest.ingest(conn, [root.path], rebuild=True)
+    assert _updated_figures(conn) == whole
