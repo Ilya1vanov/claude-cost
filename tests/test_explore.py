@@ -158,7 +158,7 @@ def test_csv_of_a_breakdown(svc):
 def test_dimension_registry_lets_other_tickets_plug_in(svc):
     class Big(explore.Dimension):
         key, label = "big", "Big"
-        def load(self, conn):
+        def load(self, conn, ids=None):
             return {r["message_id"]: ["yes"] for r in conn.execute(
                 "SELECT message_id FROM requests WHERE output_tokens >= 1000000")}
     explore.register(Big())

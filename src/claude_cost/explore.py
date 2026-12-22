@@ -2,8 +2,8 @@
 
 A **dimension** (`Dimension`, registered in `DIMENSIONS`) says which value(s) each Request has
 on some axis. To add one (Drain/Opportunity, ...): subclass `Dimension` with a `key`, `label`
-and either an `sql` ("SELECT message_id, value FROM ...") or a `load(conn)` returning
-`{message_id: [values]}`, then call `register(MyDimension())`. It is then a filter and a
+and either an `sql` ("SELECT message_id, value FROM ...") or a `load(conn, ids)` returning
+`{message_id: [values]}` for those message ids (all of them when `ids` is None), then call `register(MyDimension())`. It is then a filter and a
 group-by with no further wiring (web form, URL and CSV are generated from the registry).
 
 Semantics:
@@ -18,12 +18,14 @@ from __future__ import annotations
 import csv
 import functools
 import io
+import json
 import sqlite3
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
-from typing import Callable
+from datetime import date, datetime, timedelta, tzinfo
+from typing import Callable, Iterable
 
 from .findings import all_findings
+from .localtime import Period, local_day
 from .progress import quiet
 from . import startup
 from .spotlights import match_score
@@ -102,18 +104,23 @@ class Dimension:
     groupable = True  # offered as a Breakdown group-by
     narrows = False  # a Breakdown grouped by it lists only the values its own filter selects
 
-    def load(self, conn: sqlite3.Connection) -> dict[str, list[str]]:
+    def load(self, conn: sqlite3.Connection, ids: list[str] | None = None) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}
         if self.sql:
-            for mid, value in conn.execute(self.sql):
+            sql, args = self.sql, ()
+            if ids is not None:
+                sql = (f"WITH d(message_id, value) AS ({sql}) SELECT message_id, value FROM d "
+                       "WHERE message_id IN (SELECT value FROM json_each(?))")
+                args = (json.dumps(ids),)
+            for mid, value in conn.execute(sql, args):
                 out.setdefault(mid, []).append(value)
         return out
 
     def load_with(self, conn: sqlite3.Connection, findings: Callable[[], list] | None,
-                  labels: dict[str, str] | None) -> dict[str, list[str]]:
+                  labels: dict[str, str] | None, ids: list[str] | None = None) -> dict[str, list[str]]:
         """`load`, for dimensions that also need the findings (`findings()` -> list[Finding])
         or the Session labels (logical Session id -> label)."""
-        return self.load(conn)
+        return self.load(conn, ids)
 
     def bulk(self, conn: sqlite3.Connection, items: list[Item]) -> dict[str, list] | None:
         """The groups of a dimension that prices the whole slice at once, as value -> [cost,
@@ -242,7 +249,7 @@ class FindingDimension(Dimension):
     def titles(self) -> list[str]:
         return [d.title for d in all_findings() if d.kind == self.kind]
 
-    def load_with(self, conn, findings, labels):
+    def load_with(self, conn, findings, labels, ids=None):
         out: dict[str, list[str]] = {}
         for f in findings() if findings else []:
             if f.kind == self.kind:
@@ -257,10 +264,10 @@ class SessionNameDimension(Dimension):
     key, label, groupable = "session_name", "Session name", False
     sql = f"SELECT r.message_id, {SESSION_ID_SQL} FROM requests r {SESSION_JOIN}"
 
-    def load_with(self, conn, findings, labels):
+    def load_with(self, conn, findings, labels, ids=None):
         labels = labels or {}
         return {mid: [f"{labels.get(sid, sid)}\n{sid}" for sid in sids]
-                for mid, sids in self.load(conn).items()}
+                for mid, sids in self.load(conn, ids).items()}
 
     def matches(self, value, selected):
         name, _, sid = value.rpartition("\n")
@@ -449,6 +456,8 @@ class ExploreSpec:
             return None
         try:
             bounds = [(lo, hi or lo) for lo, _, hi in (v.partition("..") for v in self.filters["date"])]
+            if any(date.fromisoformat(d).isoformat() != d for pair in bounds for d in pair):
+                return None  # only YYYY-MM-DD compares as the filter's text match does
             return (date.fromisoformat(min(lo for lo, _ in bounds)),
                     date.fromisoformat(max(hi for _, hi in bounds)))
         except ValueError:  # malformed: unbounded, as the other groupings treat it
@@ -547,12 +556,29 @@ class SessionsResult:
         return self.rows[:ROW_CAP]
 
 
-def _items(conn: sqlite3.Connection, local_day: Callable[[float], date]) -> list[Item]:
+def span(tz: tzinfo | None, spec: ExploreSpec, period: Period | None = None) -> tuple[float, float] | None:
+    """The epochs [lo, hi) outside which nothing is kept: the Date filter's first to last day, within
+    `period`; None when neither bounds them."""
+    days = spec.date_range()
+    found = [p.bounds(tz) for p in (period, Period(*days) if days else None) if p]
+    return (max(lo for lo, _ in found), min(hi for _, hi in found)) if found else None
+
+
+def _items(conn: sqlite3.Connection, tz: tzinfo | None, bounds: tuple[float, float] | None = None,
+           ids: Iterable[str] | None = None) -> list[Item]:
+    """The Requests in `bounds` and among `ids`; None does not narrow."""
+    where, args = [], []
+    if bounds is not None:
+        where.append("ts_epoch >= ? AND ts_epoch < ?")
+        args += bounds
+    if ids is not None:
+        where.append("message_id IN (SELECT value FROM json_each(?))")
+        args.append(json.dumps(list(ids)))
     cols = ", ".join(_KEYS)
-    return [Item(r["message_id"], r["ts_epoch"], local_day(r["ts_epoch"]),
-                 {k: r[k] for k in _KEYS})
-            for r in conn.execute(f"SELECT message_id, ts_epoch, {cols} FROM requests "
-                                  "ORDER BY ts_epoch, message_id")]
+    sql = (f"SELECT message_id, ts_epoch, {cols} FROM requests "
+           + (f"WHERE {' AND '.join(where)} " if where else "") + "ORDER BY ts_epoch, message_id")
+    return [Item(r["message_id"], r["ts_epoch"], local_day(r["ts_epoch"], tz), {k: r[k] for k in _KEYS})
+            for r in conn.execute(sql, args)]
 
 
 def _restrict(item: Item, spec: ExploreSpec, data) -> Item | None:
@@ -565,26 +591,37 @@ def _restrict(item: Item, spec: ExploreSpec, data) -> Item | None:
     return item
 
 
-def _slice(conn, local_day, spec: ExploreSpec, extra: tuple[str, ...] = (), findings=None,
-           labels=None, all_items: list[Item] | None = None):
-    """Items left by the filters, and the loaded data of every dimension used."""
+def _slice(conn, tz, spec: ExploreSpec, extra: tuple[str, ...] = (), findings=None,
+           labels=None, period: Period | None = None, only: list[str] | None = None,
+           lookup: Iterable[str] = ()):
+    """Items left by the filters, the loaded data of every dimension used, and the Requests read,
+    by message id. Only the Requests of `period` and the Date filter (and of `only`, when given) are
+    read; `lookup` adds Requests to look up wherever they are, which are never among the items."""
     used = {spec.group, *spec.filters, *extra}
     if findings is not None:  # several finding dimensions share one pipeline run
         findings = functools.cache(findings)
-    data = {k: DIMENSIONS[k].select(DIMENSIONS[k].load_with(conn, findings, labels), spec) for k in used}
-    items = [kept for item in (all_items if all_items is not None else _items(conn, local_day))
-             if (kept := _restrict(item, spec, data)) is not None]
-    return items, data
+    bounds = span(tz, spec, period)
+    selected = _items(conn, tz, bounds, only)
+    by_id = {i.message_id: i for i in selected}
+    ids = None
+    if bounds is not None or only is not None:
+        outside = set(lookup) - by_id.keys()
+        if outside:
+            by_id.update((i.message_id, i) for i in _items(conn, tz, ids=outside))
+        ids = list(by_id)
+    data = {k: DIMENSIONS[k].select(DIMENSIONS[k].load_with(conn, findings, labels, ids), spec) for k in used}
+    items = [kept for item in selected if (kept := _restrict(item, spec, data)) is not None]
+    return items, data, by_id
 
 
-def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
-        invocations=None) -> ExploreResult:
+def run(conn, tz, spec: ExploreSpec, findings=None, labels=None,
+        invocations=None, period: Period | None = None, only: list[str] | None = None) -> ExploreResult:
     dim = DIMENSIONS[spec.group]
     key, sort = _resolve_sort(spec.sort, BREAKDOWN_SORTS, "-value" if dim.chronological else "-cost")
     split = spec.group == "project"
-    all_items = _items(conn, local_day)
-    items, data = _slice(conn, local_day, spec, extra=("data_root",) if split else (),
-                         findings=findings, labels=labels, all_items=all_items)
+    items, data, by_id = _slice(conn, tz, spec, extra=("data_root",) if split else (),
+                                findings=findings, labels=labels, period=period, only=only,
+                                lookup=[i.message_id for i in invocations or () if i.message_id])
     groups: dict[str, list] = {}
     roots: dict[str, dict[str, list]] = {}
     bulk = dim.bulk(conn, items)
@@ -613,13 +650,12 @@ def run(conn, local_day, spec: ExploreSpec, findings=None, labels=None,
         # Skill filter matches the invoked skill, not the Request that made the call.
         wanted = spec.filters.get(spec.group)
         stand_spec = spec.without_dim(spec.group) if wanted else spec
-        by_id = {i.message_id: i for i in all_items}
         runs = {}
         for inv in invocations:
             if wanted and inv.skill not in wanted:
                 continue
-            base = by_id.get(inv.message_id) or Item("", inv.ts_epoch, local_day(inv.ts_epoch), {})
-            stand_in = Item(base.message_id, inv.ts_epoch, local_day(inv.ts_epoch), base.components)
+            base = by_id.get(inv.message_id) or Item("", inv.ts_epoch, local_day(inv.ts_epoch, tz), {})
+            stand_in = Item(base.message_id, inv.ts_epoch, local_day(inv.ts_epoch, tz), base.components)
             if _restrict(stand_in, stand_spec, data) is not None:
                 runs[inv.skill] = runs.get(inv.skill, 0) + 1
         for skill in runs:  # invoked in the slice without cost attributed to it
@@ -640,23 +676,24 @@ ITEM_BREAKDOWNS = {"root": "data_root", "project": "project", "date": "date", "m
                    "component": "component", "session": "session"}
 
 
-def _split(conn, local_day, filters: dict, by: str, labels: dict[str, str], findings=None
-           ) -> tuple[ExploreRow, ...]:
+def _split(conn, tz, filters: dict, by: str, labels: dict[str, str], findings=None,
+           period: Period | None = None, only: list[str] | None = None) -> tuple[ExploreRow, ...]:
     """The rows of a `show --by` split over the requests `filters` keep. `session` takes its rows
     from the Sessions listing (value: the Session id), costliest first."""
     if by != "session":
-        return run(conn, local_day, ExploreSpec(ITEM_BREAKDOWNS[by], filters), findings).rows
-    listed = sessions(conn, local_day, datetime.fromtimestamp, labels, ExploreSpec(filters=filters, sort="-cost"),
-                      findings)
+        return run(conn, tz, ExploreSpec(ITEM_BREAKDOWNS[by], filters), findings,
+                   period=period, only=only).rows
+    listed = sessions(conn, tz, datetime.fromtimestamp, labels, ExploreSpec(filters=filters, sort="-cost"),
+                      findings, period, only)
     return tuple(ExploreRow(r.session_id, r.cost, r.requests, r.share) for r in listed.rows)
 
 
-def item_breakdown(conn, local_day, period, roots, item: tuple[str, str], by: str,
+def item_breakdown(conn, tz, period, roots, item: tuple[str, str], by: str,
                    progress: Callable[[str, float | None], None] = quiet, noun: str = "extensions",
                    labels: dict[str, str] | None = None
                    ) -> tuple[ExploreRow, ...]:
     """One item's cost and requests per value of `by` (a key of `ITEM_BREAKDOWNS`) over the Period's
-    local days, the rows the Explore page shows for the same filters. `item` is `(kind, name)`;
+    bounds, the rows the Explore page shows for the same filters. `item` is `(kind, name)`;
     `roots` are the Data root paths to count, None for every root the connection holds. `noun` says
     which `item` is: an `extensions` item or a `startup` one (a skill, agent or MCP server is both)."""
     progress("Splitting by " + by, None)
@@ -666,14 +703,14 @@ def item_breakdown(conn, local_day, period, roots, item: tuple[str, str], by: st
     if roots is not None:
         days["data_root"] = tuple(str(r) for r in roots)
     if noun == "startup":
-        return _startup_item_breakdown(conn, local_day, dim, days, f"{kind}:{name}", progress)
+        return _startup_item_breakdown(conn, tz, period, dim, days, f"{kind}:{name}", progress)
     if kind not in EXTENSION_KINDS:
         raise ValueError(f"cannot break down a {kind!r} item")
     filters = {"extension": (f"{kind}:{name}",), **days}
-    return _split(conn, local_day, filters, by, labels or {})
+    return _split(conn, tz, filters, by, labels or {}, period=period)
 
 
-def finding_breakdown(conn, local_day, finding, roots, by: str,
+def finding_breakdown(conn, tz, finding, roots, by: str,
                       progress: Callable[[str, float | None], None] = quiet, labels: dict[str, str] | None = None
                       ) -> tuple[ExploreRow, ...]:
     """The spend a Drain or Opportunity covers, per value of `by`: Explore's Drain (or Opportunity)
@@ -682,18 +719,19 @@ def finding_breakdown(conn, local_day, finding, roots, by: str,
     filters = {finding.kind: (finding.title,)}
     if roots is not None:
         filters["data_root"] = tuple(str(r) for r in roots)
-    return _split(conn, local_day, filters, by, labels or {}, lambda: [finding])
+    return _split(conn, tz, filters, by, labels or {}, lambda: [finding],
+                  only=[r.message_id for r in finding.requests])
 
 
-def _startup_item_breakdown(conn, local_day, dim, filters, value, progress) -> tuple[ExploreRow, ...]:
+def _startup_item_breakdown(conn, tz, period, dim, filters, value, progress) -> tuple[ExploreRow, ...]:
     """A Startup item cannot be filtered on, only split by, so each slice of `dim` is priced on its
     own and the item's row kept; a slice that charged the item nothing has no row."""
-    slices = run(conn, local_day, ExploreSpec(dim, filters)).rows
+    slices = run(conn, tz, ExploreSpec(dim, filters), period=period).rows
     found = []
     for n, slice_ in enumerate(slices):
         progress("Splitting by " + dim, n / len(slices))
         narrowed = {**filters, dim: (slice_.value,)}
-        row = next((r for r in run(conn, local_day, ExploreSpec("startup_item", narrowed)).rows
+        row = next((r for r in run(conn, tz, ExploreSpec("startup_item", narrowed), period=period).rows
                     if r.value == value), None)
         if row is not None:
             found.append((slice_.value, row))
@@ -704,9 +742,10 @@ def _startup_item_breakdown(conn, local_day, dim, filters, value, progress) -> t
     return tuple(rows)
 
 
-def requests(conn, local_day, spec: ExploreSpec, findings=None, labels=None) -> list[ExploreRequest]:
-    items, data = _slice(conn, local_day, spec, extra=("session", "project", "model"),
-                         findings=findings, labels=labels)
+def requests(conn, tz, spec: ExploreSpec, findings=None, labels=None, period: Period | None = None,
+             only: list[str] | None = None) -> list[ExploreRequest]:
+    items, data, _ = _slice(conn, tz, spec, extra=("session", "project", "model"),
+                            findings=findings, labels=labels, period=period, only=only)
     one = lambda key, item: (data[key].get(item.message_id) or [NONE])[0]  # noqa: E731
     return [ExploreRequest(i.message_id, i.ts_epoch, i.day, one("session", i), one("project", i),
                            one("model", i), i.cost) for i in items]
@@ -722,14 +761,14 @@ class FilterOption:
     meta: str = ""  # Session name suggestions: that Session's cost
 
 
-def _session_name_options(conn, local_day, spec, q, session_labels, findings, limit):
+def _session_name_options(conn, tz, spec, q, session_labels, findings, limit):
     """Suggestions for the Session name filter: Sessions (among the requests the other filters
     keep) whose label or id contains `q` (the Spotlight session search's match), costliest
     first. The value is the label, to be filled in."""
     narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != "session_name"},
                            kinds=spec.kinds)
-    items, data = _slice(conn, local_day, narrowed, extra=("session",), findings=findings,
-                         labels=session_labels)
+    items, data, _ = _slice(conn, tz, narrowed, extra=("session",), findings=findings,
+                            labels=session_labels)
     cost: dict[str, float] = {}
     for item in items:
         sid = (data["session"].get(item.message_id) or [NONE])[0]
@@ -742,7 +781,7 @@ def _session_name_options(conn, local_day, spec, q, session_labels, findings, li
     return [FilterOption(name, name, 1, sid, f"${fmt_cost(c)}") for sid, name, c in found[:limit]]
 
 
-def filter_options(conn, local_day, spec: ExploreSpec, key: str, q: str = "",
+def filter_options(conn, tz, spec: ExploreSpec, key: str, q: str = "",
                    value_names: Callable[[str], dict[str, str]] = lambda key: {}, findings=None,
                    limit: int = 100) -> list[FilterOption]:
     """The values of dimension `key` for the filter popover: the top `limit` by Session count
@@ -752,12 +791,12 @@ def filter_options(conn, local_day, spec: ExploreSpec, key: str, q: str = "",
     values to readable names (`"session"` gives the Session labels)."""
     session_labels = value_names("session")
     if key == "session_name":
-        return _session_name_options(conn, local_day, spec, q, session_labels, findings, limit)
+        return _session_name_options(conn, tz, spec, q, session_labels, findings, limit)
     labels = value_names(key)
     selected = spec.filters.get(key, ())
     narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != key}, kinds=spec.kinds)
-    items, data = _slice(conn, local_day, narrowed, extra=(key, "session"), findings=findings,
-                         labels=session_labels)
+    items, data, _ = _slice(conn, tz, narrowed, extra=(key, "session"), findings=findings,
+                            labels=session_labels)
     sessions: dict[str, set[str]] = {}
     for item in items:
         sid = (data["session"].get(item.message_id) or [NONE])[0]
@@ -833,11 +872,12 @@ class _SessionTotals:
     requests: int = 0
 
 
-def sessions(conn, local_day, local_time: Callable[[float], datetime], labels: dict[str, str],
-             spec: ExploreSpec, findings=None) -> SessionsResult:
+def sessions(conn, tz, local_time: Callable[[float], datetime], labels: dict[str, str],
+             spec: ExploreSpec, findings=None, period: Period | None = None,
+             only: list[str] | None = None) -> SessionsResult:
     """One row per logical Session over the requests the filters keep, newest activity first by default."""
     key, sort = _resolve_sort(spec.sort, SESSION_SORTS, "-last_activity")
-    reqs = requests(conn, local_day, spec, findings, labels)
+    reqs = requests(conn, tz, spec, findings, labels, period, only)
     acc: dict[str, _SessionTotals] = {}
     for r in reqs:
         t = acc.setdefault(r.session_id, _SessionTotals(r.project, r.ts_epoch))

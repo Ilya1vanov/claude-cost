@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time as _time
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 
 
@@ -25,6 +26,33 @@ def day_start(day: date, tz: tzinfo | None) -> float:
 def day_end(day: date, tz: tzinfo | None) -> float:
     """Epoch of local midnight ending `day` (exclusive upper bound)."""
     return day_start(day + timedelta(1), tz)
+
+
+@dataclass(frozen=True)
+class Period:
+    """A span of whole local days, or, with `since` and `until`, between two exact moments (aware
+    datetimes); `start` and `end` are then the days those fall on."""
+    start: date  # first local day, inclusive
+    end: date    # last local day, inclusive
+    since: datetime | None = None  # the first moment counted; None: the start of `start`
+    until: datetime | None = None  # the first moment left out; None: the end of `end`
+
+    @property
+    def days(self) -> int:
+        return (self.end - self.start).days + 1
+
+    def bounds(self, tz: tzinfo | None) -> tuple[float, float]:
+        """Epoch range [lo, hi) of the Period: the one place a Period becomes bounds. The first and
+        last date there are leave their side open."""
+        if self.since:
+            lo = self.since.timestamp()
+        else:
+            lo = float("-inf") if self.start == date.min else day_start(self.start, tz)
+        if self.until:
+            hi = self.until.timestamp()
+        else:
+            hi = float("inf") if self.end == date.max else day_end(self.end, tz)
+        return lo, hi
 
 
 def price_day(epoch: float) -> date:

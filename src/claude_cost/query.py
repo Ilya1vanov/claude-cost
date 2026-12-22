@@ -21,7 +21,7 @@ from . import findings as findings_mod
 from . import pricing, session_graph, spotlights, store
 from . import timeline_rows as timeline_rows_mod
 from .findings import cold_resume as cold_resume_mod
-from .localtime import day_end, day_start, local_day, today, zone_in_effect
+from .localtime import Period, day_end, day_start, local_day, today, zone_in_effect
 from .progress import quiet
 from .projects import project_display_names
 from .sql import (COMPONENTS, CONTEXT_SQL, COST_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL,
@@ -369,16 +369,6 @@ CONCURRENCY_SLOT_SECONDS = 5 * 60  # the clock-aligned slot Concurrency is count
 PERIOD_MODES = ("last7", "week", "month")
 DEFAULT_PERIOD_MODE = PERIOD_MODES[0]
 CUSTOM_MODE = "custom"
-
-
-@dataclass(frozen=True)
-class Period:
-    start: date  # first local day, inclusive
-    end: date    # last local day, inclusive
-
-    @property
-    def days(self) -> int:
-        return (self.end - self.start).days + 1
 
 
 @dataclass(frozen=True)
@@ -1093,8 +1083,8 @@ class QueryService:
         return project_display_names(self._conn)
 
     def _bounds(self, p: Period) -> tuple[float, float]:
-        """Epoch range [start, end) covering the Period's local days."""
-        return day_start(p.start, self._tz), day_end(p.end, self._tz)
+        """Epoch range [start, end) of the Period, in the service's time zone."""
+        return p.bounds(self._tz)
 
     def _sums(self, p: Period) -> dict[str, float]:
         lo, hi = self._bounds(p)
@@ -1260,13 +1250,17 @@ class QueryService:
 
     def _agent_run_events(self, lo: float, hi: float) -> list[explore.SkillInvocation]:
         """One `agent:<type>` invocation per Subagent run whose first request is in [lo, hi), carrying
-        that first request (Explore's `kind:name` value)."""
+        that first request (Explore's `kind:name` value). Only runs with a request in [lo, hi) are
+        read, each whole, to find its first."""
         first: dict[tuple[str, str], tuple[str, float, str]] = {}
         for r in self._conn.execute(
                 "SELECT t.stem, t.agent_id, t.agent_type, r.ts_epoch, r.message_id "
                 "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
                 f"JOIN ({explore.AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
-                "ORDER BY r.ts_epoch, r.message_id"):
+                "WHERE (r.session_id, a.agent_id) IN (SELECT q.session_id, s.agent_id FROM requests q "
+                "JOIN request_surface s ON s.message_id = q.message_id "
+                "WHERE q.ts_epoch >= ? AND q.ts_epoch < ?) "
+                "ORDER BY r.ts_epoch, r.message_id", (lo, hi)):
             first.setdefault((r["stem"], r["agent_id"]), (r["agent_type"], r["ts_epoch"], r["message_id"]))
         return [explore.SkillInvocation(f"agent:{agent}", mid, ts)
                 for agent, ts, mid in first.values() if lo <= ts < hi]
@@ -2267,9 +2261,7 @@ class QueryService:
     def _explore(self, spec: explore.ExploreSpec) -> explore.ExploreResult:
         events = None
         if spec.group == "extension":  # values are `kind:name`; MCP tool calls join in with the MCP kind
-            days = spec.date_range()
-            lo, hi = ((day_start(days[0], self._tz), day_end(days[1], self._tz)) if days
-                      else (0.0, float("inf")))
+            lo, hi = explore.span(self._tz, spec) or (0.0, float("inf"))
             events = []
             if "skill" in spec.kinds:
                 events += [explore.SkillInvocation(f"skill:{e.skill}", e.message_id, e.ts_epoch)
@@ -2279,25 +2271,25 @@ class QueryService:
             if "mcp" in spec.kinds:
                 events += [explore.SkillInvocation(f"mcp:{e.skill}", e.message_id, e.ts_epoch)
                            for e in self._with_requests(lo, hi, "mcp")]
-        return explore.run(self._conn, self._local_day, spec, self.findings, self.session_labels(),
-                           invocations=events)
+        labels = self.session_labels() if "session_name" in spec.filters else None
+        return explore.run(self._conn, self._tz, spec, self.findings, labels, invocations=events)
 
     def item_breakdown(self, p: Period, item: tuple[str, str], by: str,
                        progress: Callable[[str, float | None], None] = quiet,
                        noun: str = "extensions") -> tuple[explore.ExploreRow, ...]:
         """One item split by a dimension (see `explore.item_breakdown`), over the selected Data roots."""
-        return explore.item_breakdown(self._conn, self._local_day, p, self._roots, item, by, progress,
+        return explore.item_breakdown(self._conn, self._tz, p, self._roots, item, by, progress,
                                       noun, self.session_labels())
 
     def finding_breakdown(self, finding: findings_mod.Finding, by: str,
                           progress: Callable[[str, float | None], None] = quiet) -> tuple[explore.ExploreRow, ...]:
         """A found Drain or Opportunity's spend split by a dimension (see `explore.finding_breakdown`)."""
-        return explore.finding_breakdown(self._conn, self._local_day, finding, self._roots, by, progress,
+        return explore.finding_breakdown(self._conn, self._tz, finding, self._roots, by, progress,
                                          self.session_labels())
 
     def sessions(self, spec: explore.ExploreSpec) -> explore.SessionsResult:
         """One row per logical Session over the requests the filters keep (the group-by is ignored)."""
-        return explore.sessions(self._conn, self._local_day, self.local_time,
+        return explore.sessions(self._conn, self._tz, self.local_time,
                                 self.session_labels(), spec, self.findings)
 
     def value_names(self, key: str) -> dict[str, str]:
@@ -2311,5 +2303,5 @@ class QueryService:
     def filter_options(self, spec: explore.ExploreSpec, key: str, q: str = "",
                        limit: int = 100) -> list[explore.FilterOption]:
         """Values of dimension `key` for the filter popover (see `explore.filter_options`)."""
-        return explore.filter_options(self._conn, self._local_day, spec, key, q,
+        return explore.filter_options(self._conn, self._tz, spec, key, q,
                                       self.value_names, self.findings, limit)

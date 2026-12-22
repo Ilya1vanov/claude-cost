@@ -1,9 +1,9 @@
 """Seam: Explore's figures at the edges of a Period, through the query service (#254)."""
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from claude_cost import ingest, store
+from claude_cost import explore, ingest, store
 from claude_cost.explore import ExploreSpec
 from claude_cost.query import Period, QueryService
 
@@ -115,3 +115,69 @@ def test_a_date_filter_of_several_days_leaves_the_days_between_out(svc, selected
 def test_an_extreme_or_malformed_date_filter_still_answers(svc, selected, dates):
     res = svc.explore(ExploreSpec("model", {"date": (dates,)}))
     assert res.total_requests == (9 if selected else 11) or dates.startswith("not")
+
+
+def _at(text):
+    return datetime.fromisoformat(text)
+
+
+def test_a_period_of_dates_is_whole_days_and_exact_moments_replace_its_ends():
+    berlin = timezone(timedelta(hours=1))
+    assert DAYS.bounds(berlin) == (_at("2026-10-26T23:00:00Z").timestamp(), _at("2026-10-28T23:00:00Z").timestamp())
+    exact = Period(DAYS.start, DAYS.end, _at("2026-10-27T08:00:00.5+01:00"), _at("2026-10-28T09:00:00Z"))
+    assert exact.bounds(berlin) == (_at("2026-10-27T07:00:00.5Z").timestamp(), _at("2026-10-28T09:00:00Z").timestamp())
+
+
+@pytest.mark.parametrize("by", ["project", "session", "date"])
+def test_reports_on_a_period_of_exact_moments_leave_out_its_end(svc, by):
+    # from `y2` (11:00Z) up to, not at, `last`
+    exact = Period(DAYS.start, DAYS.end, _at("2026-10-27T11:00:00Z"), _at("2026-10-28T22:59:59.999Z"))
+    assert sum(r.requests for r in svc.item_breakdown(exact, ("skill", "typed"), by)) == 1
+    assert svc.item_breakdown(exact, ("skill", "early"), by) == ()
+    assert svc.session_spend("s1", exact) == (0.0, 0)
+
+
+def test_explore_reads_only_the_period_and_the_requests_behind_its_invocations(svc, monkeypatch):
+    read, loaded = [], []
+    items, load = explore._items, explore.Dimension.load
+
+    def spy_items(*args, **kw):
+        found = items(*args, **kw)
+        read.append(sorted(i.message_id for i in found if i.message_id != "o1"))
+        return found
+
+    def spy_load(self, conn, ids=None):
+        out = load(self, conn, ids)
+        loaded.append(set(out))
+        return out
+
+    monkeypatch.setattr(explore, "_items", spy_items)
+    monkeypatch.setattr(explore.Dimension, "load", spy_load)
+    in_period = ["e1", "first", "last", "t1", "y2"]
+    _figures(svc, "model")
+    assert read == [in_period]
+    read.clear()
+    _rows(svc, "extension")
+    assert read == [in_period, ["t0", "y1"]]
+    assert set().union(*loaded) <= {*in_period, "t0", "y1", "o1"}
+
+
+def test_a_drain_splits_over_the_requests_it_covers_alone(root, service_for, monkeypatch):
+    root.write_transcript("p", "s1", [
+        req("first", "2026-10-30T10:01:00Z", write_1h=20_000),
+        req("resume", "2026-10-30T13:00:00Z", write_1h=150_000),
+        req("plain", "2026-10-30T13:01:00Z", cache_read=1_000)])
+    svc = service_for(root)
+    finding = next(f for f in svc.findings() if f.requests)
+    read, items = [], explore._items
+
+    def spy(*args, **kw):
+        found = items(*args, **kw)
+        read.append({i.message_id for i in found})
+        return found
+
+    monkeypatch.setattr(explore, "_items", spy)
+    rows = svc.finding_breakdown(finding, "model")
+    assert read == [{r.message_id for r in finding.requests}]
+    assert rows[0].requests == len(finding.requests)
+    assert rows[0].cost == pytest.approx(finding.attributed)
