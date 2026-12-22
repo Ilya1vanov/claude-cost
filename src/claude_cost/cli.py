@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from importlib import metadata
 from pathlib import Path
@@ -20,7 +20,6 @@ from typing import Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from . import ingest as ingest_mod
-from . import localtime
 from . import pricing
 from . import store
 from . import compact as compact_mod

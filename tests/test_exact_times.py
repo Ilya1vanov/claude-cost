@@ -8,7 +8,7 @@ import pytest
 
 from claude_cost import localtime
 from conftest import NOW
-from helpers import ingested_main, req
+from helpers import ingested_main, prompt_snapshot_line, req
 
 M = 1_000_000  # one M output tokens of claude-opus-5-5 is $20
 
@@ -95,6 +95,7 @@ def test_days_back_is_for_since_alone(env):
 def test_a_future_start_or_an_end_not_after_the_start_exits_2(env, args, message):
     code, out, err = run(["extensions", "list", *args], env)
     assert code == 2 and out == "" and message in err
+    assert ("--until" if "--until" in args else "--since") in err
 
 
 def test_until_may_be_midnight_ending_today(env):
@@ -169,7 +170,8 @@ def test_drains_until_alone_takes_a_time(env):
     assert code == 0 and "Period: up to 2026-10-20T18:00:00+00:00 (custom)" in err.splitlines()
 
 
-def test_findings_over_an_exact_period_are_not_mixed_up_with_those_over_whole_days(env, configure, root):
+@pytest.mark.parametrize("exact_first", [False, True])
+def test_findings_over_an_exact_period_are_not_mixed_up_with_those_over_whole_days(env, root, exact_first):
     # cold writes after long breaks: the Cold resume Drain covers each of them
     root.write_transcript("proj", "resumed", [
         req(f"c{hour}", f"2026-10-22T{hour}:00:00Z", write_1h=M, input=10) for hour in ("06", "09", "12")])
@@ -181,8 +183,40 @@ def test_findings_over_an_exact_period_are_not_mixed_up_with_those_over_whole_da
 
     days = ["--since", "2026-10-22", "--until", "2026-10-22"]
     exact = ["--since", "2026-10-22", "--until", "2026-10-22T11:00"]
-    whole = requests(*days)
-    part = requests(*exact)
-    assert whole != part
-    assert requests(*days) == whole and requests(*exact) == part
+    order = (exact, days) if exact_first else (days, exact)
+    first = [requests(*args) for args in order]
+    assert first[0] != first[1]
+    assert [requests(*args) for args in order] == first
     assert requests("--period", "all") == requests()
+
+
+@pytest.fixture
+def started(env, root):
+    """A Session with a system prompt, read again on each of two later Requests."""
+    root.write_transcript("p", "s1", [
+        req("m1", "2026-10-20T10:00:00Z", write_5m=12_000),
+        req("m2", "2026-10-20T10:01:00Z", cache_read=12_000),
+        req("m3", "2026-10-20T18:00:00Z", cache_read=12_000)],
+        extra_lines=[prompt_snapshot_line("2026-10-20T09:59:00Z", system=("x" * 28_000,))])
+    return env
+
+
+def _json(env, *args):
+    code, out, err = run([*args, "--json"], env)
+    assert code == 0, err
+    return json.loads(out)
+
+
+def test_startup_cost_counts_an_exact_period(started):
+    def total(*period):
+        return _json(started, "startup", "list", *period)["totals"]["est_cost"]
+
+    day = ["--since", "2026-10-20", "--until", "2026-10-20"]
+    part = ["--since", "2026-10-20T10:00:30", "--until", "2026-10-20T18:00"]
+    assert 0 < total(*part) < total(*day)
+    assert total("--period", "all") == total("--since", "2026-01-01") == total(*day)
+    split = _json(started, "startup", "show", "system prompt", *part, "--by", "date")
+    assert [r["date"] for r in split] == ["2026-10-20"]
+    assert split[0]["cost"] == pytest.approx(total(*part), abs=1e-4)
+    everything = _json(started, "startup", "show", "system prompt", "--period", "all", "--by", "date")
+    assert everything[0]["cost"] == pytest.approx(total(*day), abs=1e-4)

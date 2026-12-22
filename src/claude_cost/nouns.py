@@ -683,14 +683,16 @@ def resolve_period_options(preset: str | None, since: str | None, until: str | N
     end = parse_time_option("--until", until, today, tz) if until is not None else today
     period = Period.of(start, end)
     if _ends_after(today, period, tz):
-        raise PeriodError(f"custom period ends ({period.last}) after today ({today})")
+        raise PeriodError(f"--until {period.last} is after today ({today}); use a date up to today")
     if period.since is None and period.until is None:
         if period.end < period.start:
-            raise PeriodError(f"custom period ends ({period.end}) before it starts ({period.start})")
+            raise PeriodError(f"custom period ends ({period.end}) before it starts ({period.start}); "
+                              "--until must not be before --since")
     else:
         lo, hi = period.bounds(tz)
         if hi <= lo:
-            raise PeriodError(f"custom period does not end after it starts: {period}")
+            raise PeriodError(f"custom period does not end after it starts: --until {period.last} "
+                              f"must be after --since {period.first}")
     return period, CUSTOM_MODE
 
 

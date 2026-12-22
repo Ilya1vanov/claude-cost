@@ -3,6 +3,8 @@
 - `claude-cost session list` and `claude-cost project list` show your Sessions and Projects with their cost, costliest first (last 7 days, 30 rows; `--top`, `--all`, `--sort`, `--json`). `session show <session>` takes the full id of a Session or of any of its transcripts, and `project show <project>` the printed name, the folder's path or the folder name Claude Code encodes it as. `show --by` splits one of them as on the other nouns.
 
 ### Changed
+- `startup list --json` gives `period.start` and `period.end` as a time with its offset when you give one, and as null with `--period all`.
+- The deprecated `claude-cost drains --since` with a date in the future exits 2 instead of printing empty results.
 - The Explore page over a short date range and `show --by` over a short Period no longer load every Request in the store, so they stay quick as your history grows. Their figures are unchanged.
 - Project names are unique everywhere they are shown: two worktrees with the same repo and worktree name are told apart by the parent folder (`work/repo (fix)`), and a folder inside a worktree is shown as `repo (fix)/folder`.
 - A text table keeps one line per row: any run of whitespace in a cell, line breaks included, prints as one space.
