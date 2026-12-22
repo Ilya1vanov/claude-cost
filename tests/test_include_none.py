@@ -6,7 +6,7 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import ingested_main, prompt_snapshot_line, req
+from helpers import ingested_main, mcp_result_line, prompt_snapshot_line, req, tool_use_line
 
 M = 1_000_000
 FABLE = "claude-fable-5-5"  # its Requests are what the fable-usage Drain covers
@@ -91,3 +91,11 @@ def test_help_says_what_include_none_does_to_shares(env, noun, capsys):
         cli.main([noun, "show", "--help"], env=env)
     text = " ".join(capsys.readouterr().out.split())
     assert "--include-none" in text and "less than 100%" in text
+
+
+def test_an_mcp_cost_left_out_is_marked_estimated(root, configure):
+    root.write_transcript("p", "s1", [req("m1", T.format(1), input=100_000), req("m2", T.format(3), input=100_000)],
+                          extra_lines=[tool_use_line(T.format(2), "tu1", "mcp__gh__a"),
+                                       mcp_result_line(T.format(2), "tu1", "x" * 25_000)])
+    code, _, err = run(["extensions", "show", "mcp/gh", "--by", "branch"], configure(root))
+    assert code == 0 and "Not shown: (none) ~$" in err

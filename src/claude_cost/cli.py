@@ -1140,12 +1140,14 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
         p.add_argument("--root", action="append", default=argparse.SUPPRESS, help=root_help)
 
-    def add_include_none(p):
-        """For a command with `--by`; `nouns.NONE_BREAKDOWNS` says which values it applies to."""
+    def add_include_none(p, by=nouns.NONE_BREAKDOWNS, unit="requests"):
+        """For a command with `--by`: `by` are its values that can have a `(none)` row, `unit` what
+        the stderr line counts."""
         p.add_argument("--include-none", action="store_true",
-                       help=f"with --by {'/'.join(nouns.NONE_BREAKDOWNS)}: print the (none) row too. It is left out "
-                            "by default and stderr gives its cost and requests; shares stay shares of the "
-                            "full total, so without it they can add up to less than 100%%")
+                       help=f"with --by {'/'.join(by)}: print the (none) row too. It is left out by default "
+                            f"and stderr gives its cost and {unit}; shares stay shares of the full total, "
+                            "so without it they can add up to less than 100%%")
+        p.set_defaults(none_by=by)
 
     def add_session(p):
         p.add_argument("--session", action="append", metavar="ID",
@@ -1573,8 +1575,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     cfg_set.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                          help=json_help)
     args = parser.parse_args(_mark_project_keys(list(sys.argv[1:] if argv is None else argv)))
-    if getattr(args, "include_none", False) and args.by not in nouns.NONE_BREAKDOWNS:
-        wanted = " or ".join(f"--by {d}" for d in nouns.NONE_BREAKDOWNS)
+    if getattr(args, "include_none", False) and args.by not in args.none_by:
+        wanted = " or ".join(f"--by {d}" for d in args.none_by)
         print(f"claude-cost: --include-none needs a split that can have a (none) row: add {wanted}, "
               "or drop --include-none", file=err)
         return 2
