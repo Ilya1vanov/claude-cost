@@ -1385,11 +1385,6 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                       "claude-cost serve", "claude-cost serve --browser none")
     p_serve.add_argument("--browser", choices=["default", "none"],
                          help="none: don't open a browser (also BROWSER=none)")
-    spot_short = {"restore-key": "show a Dismissed key's Auto-spotlight again",
-                  "rename": "rename a Spotlight", "lock": "lock an Auto-spotlight",
-                  "unlock": "unlock an Auto-spotlight", "search": "find sessions by key or text",
-                  "add": "pick sessions, accepting suggestions", "remove": "unpick sessions",
-                  "restore": "restore an Auto-spotlight's Dismissed sessions"}
     _, spot_sub = add_group(sub, "spotlight", "list, show, create and edit Spotlights", "spotlight_action",
                               "claude-cost spotlight list", "claude-cost spotlight show Checkout",
                               "claude-cost spotlight create Checkout")
@@ -1400,9 +1395,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp.add_argument("--dismissed", action="store_true", help="list Dismissed keys instead")
     add_sort(sp, nouns.SpotlightsReport, "default total")
     add_root(sp)
-    for action, helptext in (("dismiss-key", "hide a key's Auto-spotlight"),
-                             ("restore-key", "show a Dismissed key's Auto-spotlight again (does nothing if not dismissed)")):
-        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1", short=spot_short.get(action))
+    for action, helptext, short in (
+            ("dismiss-key", "hide a key's Auto-spotlight", None),
+            ("restore-key", "show a Dismissed key's Auto-spotlight again (does nothing if not dismissed)",
+             "show a Dismissed key's Auto-spotlight again")):
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1", short=short)
         sp.add_argument("key", help="the key of an Auto-spotlight")
         add_changed_json(sp)
     sp = add_cmd(spot_sub, "show", "one Spotlight: included Spotlights and sessions",
@@ -1411,14 +1408,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_root(sp)
     sp.add_argument("--json", action="store_true", help=json_help)
     sp = add_cmd(spot_sub, "rename", "rename a Spotlight (any Spotlight, to a non-empty name)",
-                 "claude-cost spotlight rename Checkout Payments", short=spot_short["rename"])
+                 "claude-cost spotlight rename Checkout Payments", short="rename a Spotlight")
     sp.add_argument("name", metavar="spotlight", help="id, key or unique name")
     sp.add_argument("new_name", help="the new name")
     add_changed_json(sp)
-    for action, helptext in (("lock", "lock an Auto-spotlight: its Key matches become Picked sessions and "
-                                      "sessions carrying its key are only suggested"),
-                             ("unlock", "unlock an Auto-spotlight: Key matches join automatically again")):
-        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1", short=spot_short[action])
+    for action, helptext, short in (
+            ("lock", "lock an Auto-spotlight: its Key matches become Picked sessions and "
+                     "sessions carrying its key are only suggested", "lock an Auto-spotlight"),
+            ("unlock", "unlock an Auto-spotlight: Key matches join automatically again",
+             "unlock an Auto-spotlight")):
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} PROJ-1", short=short)
         sp.add_argument("name", metavar="spotlight", help="id or key of an Auto-spotlight")
         add_changed_json(sp)
     sp = add_cmd(spot_sub, "suggestions", "every pending Suggested session, grouped by key",
@@ -1429,7 +1428,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                  "claude-cost spotlight search checkout", "claude-cost spotlight search PROJ-1 --json",
                  more="\n\nPick every match for a Spotlight (search --json prints a list of objects with an id):\n"
                       "  claude-cost spotlight search PROJ-1 --json | jq -r '.[].id' \\\n"
-                      "    | xargs -r claude-cost spotlight add Checkout", short=spot_short["search"])
+                      "    | xargs -r claude-cost spotlight add Checkout", short="find sessions by key or text")
     sp.add_argument("text", help="a key or words to look for")
     add_root(sp)
     sp.add_argument("--json", action="store_true", help=json_help)
@@ -1454,12 +1453,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "remove": "\n\nTo delete a whole Spotlight, use `spotlight delete`.",
         "restore": "",
     }
-    for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
-                             ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
-                             ("restore", "restore an Auto-spotlight's Dismissed sessions (does nothing if none)")):
+    for action, helptext, short in (
+            ("add", "pick sessions, accepting suggestions (clears a dismissal)", "pick sessions, accepting suggestions"),
+            ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)",
+             "unpick sessions"),
+            ("restore", "restore an Auto-spotlight's Dismissed sessions (does nothing if none)",
+             "restore an Auto-spotlight's Dismissed sessions")):
         sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} {'PROJ-1' if action == 'restore' else 'Checkout'} "
                      f"3b9d6a40-1c2e-4f57-8b0a-6d4e2c9f1a83 7e5a1f92-8c44-4d1b-a3f6-0b2d9e7c5a18",
-                     more=pipe_more[action], short=spot_short[action])
+                     more=pipe_more[action], short=short)
         sp.add_argument("name", metavar="spotlight", help="id, key or unique name of the Spotlight")
         sp.add_argument("session", nargs="+", help="session id (one or more)")
         add_changed_json(sp)
