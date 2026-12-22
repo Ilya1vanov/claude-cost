@@ -676,6 +676,7 @@ def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, s
             item = (p["kind"], p["name"])
             if item not in ids:
                 ids[item] = conn.execute("INSERT INTO startup_item_ids (kind, name) VALUES (?,?)", item).lastrowid
+            # the table's comment in store.V14 predates the second use: a reminder's sub is its type
             sub = (tool_of(p["part"]) if p["kind"] == "mcp" else p["part"] if p["kind"] == "reminders" else None)
             items.append((seg, ids[item], sub, p["chars"]))
         conn.executemany("INSERT INTO startup_segment_items VALUES (?,?,?,?)", items)
