@@ -45,7 +45,8 @@ def test_drains_show_a_bar_that_advances_once_per_detector(seeded):
     shown = [p for p in err.split("\r\x1b[K") if "Finding Drains and Opportunities [" in p]
     assert code == 0 and "Finding Drains" not in out
     assert len({p.split("]")[1] for p in shown}) >= min(n, 5)  # the percentage moves detector by detector
-    assert shown[-1].endswith("100%") and err.endswith("\r\x1b[K")
+    assert shown[-1].endswith("100%")
+    assert err.removesuffix(findings.NOT_ADDITIVE_NOTE + "\n").endswith("\r\x1b[K")  # the bar is cleared
 
 
 def test_drains_without_a_terminal_print_one_plain_line(seeded):

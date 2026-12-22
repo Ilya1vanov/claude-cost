@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from claude_cost import web
+from claude_cost import findings, web
 
 from conftest import NOW
 from helpers import DataRoot, req, skill_listing_line, tool_use_line
@@ -185,3 +185,17 @@ def test_the_dashboard_cards_look_back_from_their_period(root, service_for, ts, 
     load(root)
     use(root, ts)
     assert (UNUSED in [f.id for f in service_for(root).top_findings("last7", NOW)]) is expected
+
+
+@pytest.mark.parametrize("argv", [["list"], ["list", "--json"], ["show", UNUSED], ["show", UNUSED, "--json"],
+                                  ["show", UNUSED, "--by", "model"], ["list", "--period", "week"]])
+def test_list_and_show_say_avoidable_figures_are_not_additive(one, argv):
+    code, out, err = run(["drains", *argv], one())
+    assert code == 0, err
+    assert err.splitlines()[-1] == findings.NOT_ADDITIVE_NOTE
+    assert "not additive" not in out
+
+
+def test_a_refused_drains_command_has_no_note(one):
+    code, _, err = run(["drains", "show", "nope"], one())
+    assert code == 1 and "not additive" not in err

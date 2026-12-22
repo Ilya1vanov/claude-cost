@@ -30,7 +30,7 @@ from . import root_ops
 from .progress import Progress, quiet
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
-from .findings import RENAMED_IDS, all_thresholds
+from .findings import NOT_ADDITIVE_NOTE, RENAMED_IDS, all_thresholds
 from .startup import KINDS as STARTUP_KINDS
 from .startup import DEFAULT_TOP as STARTUP_TOP
 from .query import DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PeriodComparison, QueryService
@@ -1599,10 +1599,14 @@ def _run_drains(args, config, now_fn, env, err, out, selected, clock) -> int:
                   now=now_fn, preset=args.period,
                   as_json=args.json, selected=selected, out=out, err=err, reporting=lambda: _reporting(err, clock))
     if args.drains_action == "show":
-        return nouns.run_show(nouns.DrainsReport(), args.item, since=args.since, until=args.until, by=args.by,
+        code = nouns.run_show(nouns.DrainsReport(), args.item, since=args.since, until=args.until, by=args.by,
                               include_none=args.include_none, **common)
-    return nouns.run_list(nouns.DrainsReport(), kinds=None, sort=args.sort, top=args.top,
-                          since=args.since, until=args.until, **common)
+    else:
+        code = nouns.run_list(nouns.DrainsReport(), kinds=None, sort=args.sort, top=args.top,
+                              since=args.since, until=args.until, **common)
+    if code == 0:
+        print(NOT_ADDITIVE_NOTE, file=err)
+    return code
 
 
 def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, focus_tab,
