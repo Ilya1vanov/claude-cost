@@ -386,12 +386,18 @@ def _kinds_parser(allowed: tuple[str, ...], example: str = ""):
     return parse
 
 
-def _plugin_dim(text: str) -> str:
-    """`startup list --by`: a Plugin is the only group of items a list makes (ADR-0017)."""
-    if text != "plugin":
+def _list_by(noun: str, report: type[nouns.Report], item: str = "<item>", only: str | None = None):
+    """The argparse type of `<noun> list --by`. A list makes no groups but `only`, a Plugin on
+    `startup list` (ADR-0017); any other value exits 2 and names a `show --by` command that runs."""
+    def parse(value: str) -> str:
+        if value == only:
+            return value
+        dim = value if value in report.by else "model"
         raise argparse.ArgumentTypeError(
-            f"a list splits by plugin only; for one item's Breakdown use `claude-cost startup show <item> --by {text}`")
-    return text
+            (f"a list splits by {only} only" if only else "a list has no --by")
+            + f"; for one {noun}'s Breakdown use `claude-cost {noun} show {item} --by {dim}`"
+            + ("" if value in report.by else f" (DIM: {', '.join(report.by)})"))
+    return parse
 
 
 _startup_kinds = _kinds_parser(STARTUP_KINDS, "claude-cost startup --kind tool,system")
@@ -1148,6 +1154,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
         p.add_argument("--root", action="append", default=argparse.SUPPRESS, help=root_help)
 
+    def add_no_by(p, noun, report, item="<item>"):
+        """A `list` with no Breakdown: `--by` is taken only to say where one is, and is in no help."""
+        p.add_argument("--by", type=_list_by(noun, report, item), help=argparse.SUPPRESS)
+
     def add_include_none(p, by=nouns.NONE_BREAKDOWNS, unit="requests"):
         """For a command with `--by`: `by` are its values that can have a `(none)` row, `unit` what
         the stderr line counts."""
@@ -1254,6 +1264,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_project(p_ext_list)
     add_started_since(p_ext_list)
     add_sort(p_ext_list, nouns.ExtensionsReport, "default cost", "; sorting happens before --top")
+    add_no_by(p_ext_list, "extensions", nouns.ExtensionsReport)
     p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations. A known one with nothing "
         "under the Period and filters exits 0, prints no text (--json: zero figures) and says on stderr "
         "when it was last used; an unknown name exits 1",
@@ -1316,7 +1327,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_sort(p_startup_list, nouns.StartupReport, "default cost",
              "; sorting happens before --top. With --by plugin: "
              + ", ".join(nouns.sort_keys(nouns.StartupPluginsReport)))
-    p_startup_list.add_argument("--by", type=_plugin_dim, metavar="plugin",
+    p_startup_list.add_argument("--by", type=_list_by("startup", nouns.StartupReport, only="plugin"), metavar="plugin",
                                 help="one row per Plugin instead of one per item, with everything it loads: its "
                                      "skills, agents and MCP servers. tokens is the median per start of their sum, "
                                      "loaded and used count Sessions, and items of no Plugin are the (none) row. "
@@ -1368,6 +1379,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains_list.add_argument("--root", action="append", default=keep, help=root_help)
     add_sort(p_drains_list, nouns.DrainsReport, "default: Drains then Opportunities, in detector order; "
                                                 "avoidable ranks by its lower bound", "; sorting happens before --top")
+    add_no_by(p_drains_list, "drains", nouns.DrainsReport)
     p_drains_show = add_cmd(
         p_drains_sub, "show", "one Drain or Opportunity: its figures, formula, detail and rows. One that covers "
         "nothing in the Period but did in all time exits 0, prints no text (--json: zero figures) and says on "
@@ -1424,6 +1436,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         add_started_since(p_list)
         add_root(p_list)
         add_sort(p_list, report, "default cost", "; sorting happens before --top")
+        add_no_by(p_list, noun, report, f"<{noun}>")
         p_show = add_cmd(group_sub, "show", f"one {noun.title()}: the fields of its `{noun} list` row. A known one "
                          "with nothing in the Period exits 0, prints no text (--json: zero figures) and says on "
                          "stderr when it was last active", *show_examples)

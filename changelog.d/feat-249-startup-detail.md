@@ -6,4 +6,5 @@
 
 ### Changed
 - `show --by branch` on `startup`, `extensions`, `drains`, `session` and `project` leaves out the `(none)` row (Requests with no branch recorded) by default, in `--json` too. stderr gives its cost and Requests, `--include-none` prints it again, and shares stay shares of the full total.
+- `--by` on `extensions list`, `session list`, `project list` and `drains list` still exits 2, and the error now names the `show <item> --by` command to use instead.
 - `startup show <item> --by DIM` is much faster on a large store; its cost, Requests and share are unchanged.
