@@ -561,11 +561,11 @@ def parse_sort(report: Report, specs: Sequence[str], order: str | None) -> list[
 
 
 def sort_rows(rows: list, col: Column, order: str) -> list:
-    """Sort by a column; a missing value (None) goes last in either order. Stable, so ties keep the order
+    """Sort by a column; a missing value (None or "") goes last in either order. Stable, so ties keep the order
     given: sorting by the last key first makes the first key rank first."""
     value = lambda r: getattr(r, col.sort_field or col.key)
-    present = [r for r in rows if value(r) is not None]
-    missing = [r for r in rows if value(r) is None]
+    present = [r for r in rows if value(r) not in (None, "")]
+    missing = [r for r in rows if value(r) in (None, "")]
     return sorted(present, key=value, reverse=order == "desc") + missing
 
 

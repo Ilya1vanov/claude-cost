@@ -214,3 +214,12 @@ def test_last_loaded_sorts_by_the_day_shown_so_the_next_key_orders_one_day(root,
     argv = ["--kind", "instructions", "--sort", "last_loaded", "--sort", "cost:desc"]
     assert items(argv, env) == expected
     assert names(["startup", "list", *argv], env) == expected
+
+
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+def test_a_blank_price_note_is_missing_and_goes_last(agents, direction):
+    notes = [r["tier_note"] for r in json.loads(run(
+        ["prices", "list", "--json", "--sort", f"note:{direction}"], agents)[1])["prices"]]
+    filled = [n for n in notes if n]
+    assert filled and len(filled) < len(notes)
+    assert notes == sorted(filled, reverse=direction == "desc") + [""] * (len(notes) - len(filled))

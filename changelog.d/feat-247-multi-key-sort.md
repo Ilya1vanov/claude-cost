@@ -10,3 +10,4 @@
 
 ### Fixed
 - `startup list --sort last_loaded` sorts by the day it shows, so rows with the same date are ordered by the next key instead of by the hidden time of day.
+- `prices list --sort note` puts rows with a blank note last, in either direction, instead of first.
