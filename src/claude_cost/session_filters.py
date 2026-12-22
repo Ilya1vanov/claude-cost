@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, fields
+from datetime import date
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Sequence
 
@@ -40,7 +41,9 @@ def _names(projects: Sequence[Project]) -> list[str]:
 
 
 _FORMATS = {"sessions": _Format("Session"),
-            "projects": _Format("Project", text=lambda v: ", ".join(_names(v)), json=_names)}
+            "projects": _Format("Project", text=lambda v: ", ".join(_names(v)), json=_names),
+            "started_since": _Format("Started since", "any", lambda v: v.isoformat(),
+                                     lambda v: v.isoformat())}
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,8 @@ class SessionFilters:
     named after its `--json` key."""
     sessions: tuple[str, ...] | None = None  # logical Session ids
     projects: tuple[Project, ...] | None = None
+    # Sessions whose first Request is not earlier: a date (from local midnight) or an aware datetime
+    started_since: date | None = None
 
     @property
     def narrows(self) -> bool:

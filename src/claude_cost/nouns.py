@@ -80,6 +80,7 @@ class FilterValues:
     sessions: Sequence[str] | None = None
     projects: Sequence[str] | None = None
     home: Path | None = field(default=None, compare=False)  # what `~` in a Project's path means
+    started_since: str | None = None
 
 
 @dataclass(frozen=True)
@@ -244,7 +245,7 @@ class SpotlightsReport(Report):
 class ExtensionsReport(Report):
     noun = "extensions"
     kinds = EXTENSION_KINDS
-    session_filters = ("sessions", "projects")
+    session_filters = ("sessions", "projects", "started_since")
     default_sort = "cost"
     by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
     columns = (
@@ -455,7 +456,7 @@ def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[
 class StartupReport(Report):
     noun = "startup"
     kinds = STARTUP_KINDS
-    session_filters = ("sessions", "projects")
+    session_filters = ("sessions", "projects", "started_since")
     default_sort = "cost"
     default_top = STARTUP_TOP
     table_when_empty = False        # an empty Period prints the note on stderr, not a bare header
@@ -566,7 +567,7 @@ def _when(t: datetime) -> str:
 class ActivityReport(Report):
     """What `session` and `project` share: rows built from `QueryService.activity`, found by lookup."""
     plural: str
-    session_filters = ("projects",)
+    session_filters = ("projects", "started_since")
     show_takes_filters = False
     default_sort = "cost"
     default_top = 30
@@ -605,7 +606,8 @@ class ActivityReport(Report):
 
     def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
         if not all_rows:
-            return [f"claude-cost: no {self.plural} with Requests in {scope.period}"]
+            under = " under the Session filters" if scope.filters.narrows else ""
+            return [f"claude-cost: no {self.plural} with Requests in {scope.period}{under}"]
         if len(shown) < len(all_rows):
             return [f"claude-cost: showing {len(shown)} of {len(all_rows)} {self.plural}; "
                     "use --top N for more or --all for every one"]
@@ -912,14 +914,16 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
             period = None  # as when no Period is chosen
     filters, idle, lifetime = SessionFilters(), [], ()
     if values != FilterValues():  # looked up, and lifetime facts read, before anything is narrowed
-        lifetime = tuple(svc.activity(period))
         given = {}
+        if values.started_since is not None:
+            given["started_since"] = parse_start("--started-since", values.started_since, now(), svc.tz)
+        lifetime = tuple(svc.activity(period))
         if values.sessions:
             found = find_sessions(svc, values.sessions, lifetime)
             if isinstance(found, Miss):
                 raise UnknownValue(found)
             given["sessions"] = found
-            idle += idle_notes(svc, "Session", {s: s for s in found}, period, lifetime)
+            idle += idle_notes(svc, "Session", {s: s for s in found}, period, lifetime, given.get("started_since"))
         if values.projects:
             keys = [find_project(svc, text, values.home, activity=lifetime) for text in values.projects]
             if miss := next((k for k in keys if isinstance(k, Miss)), None):
@@ -927,7 +931,7 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
             names = svc.project_names()
             given["projects"] = tuple(sorted((Project(k, names.get(k, k)) for k in set(keys)),
                                              key=lambda p: p.name))
-            idle += idle_notes(svc, "Project", dict(given["projects"]), period, lifetime)
+            idle += idle_notes(svc, "Project", dict(given["projects"]), period, lifetime, given.get("started_since"))
         filters = SessionFilters(**given)
         svc.close()
         svc = open_service(progress, filters)
@@ -1039,15 +1043,28 @@ def find_session(svc, text: str) -> str | Miss:
     return found if isinstance(found, Miss) else found[0]
 
 
-def idle_notes(svc, noun: str, named: dict[str, str], period: Period, activity: Sequence) -> list[str]:
+def idle_notes(svc, noun: str, named: dict[str, str], period: Period, activity: Sequence,
+               started_since: date | None = None) -> list[str]:
     """One note per selected Session or Project (`noun`; `named` maps each id or key to what to
-    call it) without a Request in the Period: when it was last active."""
+    call it) that nothing is counted of, with when it was last active: its Sessions all began before
+    `started_since`, or it has no Request in the Period."""
     field_name = {"Session": "session_id", "Project": "project"}[noun]
+    lo = None if started_since is None else Period.of(started_since, date.max).bounds(svc.tz)[0]
+    starts: dict[str, float] = {}  # a Session's first Request, over all its Projects
+    for a in activity:
+        starts[a.session_id] = min(a.first, starts.get(a.session_id, a.first))
     notes = []
     for ident, name in named.items():
         acts = [a for a in activity if getattr(a, field_name) == ident]
-        if not any(a.requests for a in acts):
-            notes.append(f"claude-cost: no Requests of {noun} {name} in {period}; "
+        kept = [a for a in acts if lo is None or starts[a.session_id] >= lo]
+        if not kept:
+            began = (f"Session {name} started {_when(svc.local_time(starts[ident]))}, before --started-since"
+                     if noun == "Session" else f"every Session of Project {name} started before --started-since")
+            notes.append(f"claude-cost: {began}; "
+                         f"last active {_when(svc.local_time(max(a.last for a in acts)))}")
+        elif not any(a.requests for a in kept):
+            since = " from Sessions that --started-since keeps" if noun == "Project" and lo is not None else ""
+            notes.append(f"claude-cost: no Requests of {noun} {name}{since} in {period}; "
                          f"last active {_when(svc.local_time(max(a.last for a in acts)))}")
     return notes
 

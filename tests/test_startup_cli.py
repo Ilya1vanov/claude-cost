@@ -146,9 +146,8 @@ def test_list_echoes_its_filters_on_stderr(started):
     _, out, err = run(["startup", "list", "--kind", "tool", "--sort", "uses"], started)
     lines = err.splitlines()
     lines = lines[lines.index("Period: 2026-10-24 to 2026-10-30 (last7)"):]
-    assert lines[:6] == ["Period: 2026-10-24 to 2026-10-30 (last7)", "Session: all", "Project: all", "Kinds: tool",
-                         "Sort: uses desc",
-                         "Data roots: claude"]
+    assert lines[:7] == ["Period: 2026-10-24 to 2026-10-30 (last7)", "Session: all", "Project: all",
+                         "Started since: any", "Kinds: tool", "Sort: uses desc", "Data roots: claude"]
     assert "Period:" not in out
 
 

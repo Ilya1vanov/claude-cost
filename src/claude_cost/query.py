@@ -653,9 +653,13 @@ class QueryService:
         self._roots = None if roots is None else tuple(sorted(str(r) for r in roots))
         self._filters = filters
         self._graph: session_graph.SessionGraph | None = None
-        stems = None
-        if filters.sessions is not None:  # a transcript merged into another Session stays out
-            stems = sorted({t for s in filters.sessions for t in self.graph.transcripts(s)
+        self._tz: tzinfo | None = ZoneInfo(timezone) if timezone else None
+        stems, sessions = None, None if filters.sessions is None else set(filters.sessions)
+        if filters.started_since is not None:  # read before anything is narrowed to the Sessions
+            started = self._started_since(filters.started_since)
+            sessions = started if sessions is None else sessions & started
+        if sessions is not None:  # a transcript merged into another Session stays out
+            stems = sorted({t for s in sessions for t in self.graph.transcripts(s)
                             if self.graph.session_of(t) == s})
         projects = None if filters.projects is None else [p.key for p in filters.projects]
         session_filters.create_views(conn, roots, stems, projects)
@@ -663,10 +667,19 @@ class QueryService:
         self._thresholds = thresholds or {}
         self._key_pattern = key_pattern
         self._table = pricing.PRICE_TABLE if price_table is None else price_table
-        self._tz: tzinfo | None = ZoneInfo(timezone) if timezone else None
         self._infos: dict[str, spotlights.SessionInfo] | None = None
         self._hits: dict[str, dict[str, list[spotlights.KeyHit]]] | None = None
         self._carriers: dict[str, list[tuple[str, spotlights.KeyHit]]] | None = None
+
+    def _started_since(self, start: date) -> set[str]:
+        """The logical ids of the Sessions whose first Request in the selected Data roots, over all
+        their transcripts and Subagents, is not before `start`. Read before the views exist."""
+        roots = self._roots
+        where = "" if roots is None else f"WHERE r.data_root IN ({','.join('?' * len(roots))}) "
+        lo = Period.of(start, date.max).bounds(self._tz)[0]
+        return {r["sid"] for r in self._conn.execute(
+            f"SELECT {SESSION_ID_SQL} AS sid FROM requests r {SESSION_JOIN} {where}"
+            "GROUP BY sid HAVING MIN(r.ts_epoch) >= ?", (*(roots or ()), lo))}
 
     @property
     def graph(self) -> session_graph.SessionGraph:

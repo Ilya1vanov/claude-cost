@@ -210,7 +210,7 @@ def _opener(config: Config, selected: Sequence[DataRootInfo]):
 def _filter_values(args, env: Mapping[str, str]) -> nouns.FilterValues:
     """The Session filter flags as given; a command without one of them leaves it None."""
     return nouns.FilterValues(sessions=getattr(args, "session", None), projects=getattr(args, "project", None),
-                              home=config_mod.home(env))
+                              started_since=getattr(args, "started_since", None), home=config_mod.home(env))
 
 
 def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: list[Path] | None = None,
@@ -1148,6 +1148,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                             "path (absolute, ~ or ./), or the folder name Claude Code encodes it as "
                             "(repeat for several; default: all)")
 
+    def add_started_since(p):
+        p.add_argument("--started-since", metavar="TIME|Nd",
+                       help="only Sessions whose first Request ever is not before this date, time or N days ago "
+                            "(the forms of --since); their Subagents come with them (default: any)")
+
     def add_top(p, help, **kw):
         p.add_argument("--top", type=_positive_int, metavar="N", help=help, **kw)
 
@@ -1198,7 +1203,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_list = add_cmd(p_ext_sub, "list", ext_text,
                          "claude-cost extensions list", "claude-cost extensions list --sort invocations:asc --sort cost:desc --top 5",
                          "claude-cost extensions list --since 2026-10-01 --until 2026-10-31",
-                         "claude-cost extensions list --since 2026-10-01T21:00 --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
+                         "claude-cost extensions list --started-since 2026-10-01T21:00 --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     p_skills = add_cmd(sub, "skills", "deprecated: use `extensions list --kind skill`", "claude-cost skills --top 5")
     period_help = "the Period, as on the dashboard, or all for all time (default " + DEFAULT_PERIOD_MODE + ")"
     since_help = ("a custom Period from this date (2026-10-01), this time (2026-10-01T09:00[:SS], with an optional "
@@ -1226,18 +1231,20 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_list.add_argument("--kind", action="append", type=_kinds, dest="list_kind", metavar="KIND", help=kind_help)
     add_session(p_ext_list)
     add_project(p_ext_list)
+    add_started_since(p_ext_list)
     add_sort(p_ext_list, nouns.ExtensionsReport, "default cost", "; sorting happens before --top")
     p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations. A known one with nothing "
         "under the Period and filters exits 0, prints no text (--json: zero figures) and says on stderr "
         "when it was last used; an unknown name exits 1",
                          "claude-cost extensions show grilling",
                          "claude-cost extensions show grilling --by model --json",
-                         "claude-cost extensions show grilling --by session --project ~/code/app",
+                         "claude-cost extensions show grilling --by session --project ~/code/app --started-since 7d",
                          "claude-cost extensions show grilling --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_ext_show, "an Extension: its name, or kind/name (skill, agent, mcp) when the name alone "
                               "matches more than one kind")
     add_session(p_ext_show)
     add_project(p_ext_show)
+    add_started_since(p_ext_show)
     p_ext_show.add_argument("--by", choices=nouns.ExtensionsReport.by, metavar="DIM",
                             help="one row per value of a dimension, with cost, requests and share: "
                                  + ", ".join(nouns.ExtensionsReport.by))
@@ -1258,7 +1265,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
         "claude-cost startup list", "claude-cost startup list --sort tokens --top 10",
         "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json",
-        "claude-cost startup list --since 2026-10-01T21:00 --project . "
+        "claude-cost startup list --started-since 2026-10-01T21:00 --project . "
         "--session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     p_startup.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=DEFAULT_PERIOD_MODE,
                            help=period_help)
@@ -1283,6 +1290,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup_list.add_argument("--root", action="append", default=keep, help=root_help)
     add_session(p_startup_list)
     add_project(p_startup_list)
+    add_started_since(p_startup_list)
     add_sort(p_startup_list, nouns.StartupReport, "default cost", "; sorting happens before --top")
     p_startup_show = add_cmd(
         p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools. "
@@ -1290,12 +1298,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "and says on stderr when it was last loaded; an unknown name exits 1",
         "claude-cost startup show 'system prompt'",
         "claude-cost startup show instructions//abs/path/CLAUDE.md --period month",
-        "claude-cost startup show mcp/gh --by project --project app --project lib --json",
+        "claude-cost startup show mcp/gh --by project --project app --project lib --started-since 7d --json",
         "claude-cost startup show mcp/gh --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
                                   "instructions, reminders) when the name alone matches more than one kind")
     add_session(p_startup_show)
     add_project(p_startup_show)
+    add_started_since(p_startup_show)
     p_startup_show.add_argument("--by", choices=nouns.StartupReport.by, metavar="DIM",
                                 help="one row per value of a dimension, with its Startup context cost, requests "
                                      "and share of the item's cost (a slow Breakdown shows progress): "
@@ -1334,9 +1343,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             ("session", nouns.SessionsReport,
              "Sessions with their cost, Requests and share of the Period's spend. A Session's figures include "
              "its Subagents, not its Side sessions or Forks, which are Sessions of their own",
-             ("claude-cost session list", "claude-cost session list --since 30d --sort last_activity --top 5 --json",
-              "claude-cost session list --sort project --sort cost:asc",
-              "claude-cost session list --project ~/code/app"),
+             ("claude-cost session list", "claude-cost session list --since 30d --sort last_activity --sort cost:asc --top 5 --json",
+              "claude-cost session list --project ~/code/app",
+              "claude-cost session list --started-since 2026-10-01T21:00"),
              ("claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
               "claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05 --by model --json"),
              "the full id of a Session or of any of its transcripts, as `session list` prints it (no prefixes, "
@@ -1344,9 +1353,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             ("project", nouns.ProjectsReport,
              "Projects with their cost, Requests, Sessions and share of the Period's spend; a worktree is a "
              "Project of its own",
-             ("claude-cost project list", "claude-cost project list --period month --sort sessions --json",
-              "claude-cost project list --sort sessions --sort cost:asc",
-              "claude-cost project list --project app --project lib"),
+             ("claude-cost project list", "claude-cost project list --period month --sort sessions --sort cost:asc --json",
+              "claude-cost project list --project app --project lib",
+              "claude-cost project list --started-since 7d"),
              ("claude-cost project show .", "claude-cost project show ~/code/app --by session",
               "claude-cost project show app --since 30d --json"),
              "a Project: the name `project list` prints, its folder's path (absolute, ~ or ./), or the folder "
@@ -1364,6 +1373,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         rows_cut.add_argument("--all", action="store_true", help="every row, however many")
         p_list.add_argument("--json", action="store_true", help=json_help)
         add_project(p_list)
+        add_started_since(p_list)
         add_root(p_list)
         add_sort(p_list, report, "default cost", "; sorting happens before --top")
         p_show = add_cmd(group_sub, "show", f"one {noun.title()}: the fields of its `{noun} list` row. A known one "
