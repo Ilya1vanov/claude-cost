@@ -120,7 +120,7 @@ USAGE_ERRORS = [
     (["--sort", "name:asc", "--order", "asc"], "write the direction on the key: --sort name:asc"),
     (["--sort", "kind", "--sort", "name", "--order", "asc"], "--order works only with a single --sort"),
 ]
-LISTS = ["extensions", "startup", "drains", "prices", "spotlight"]
+LISTS = ["extensions", "startup", "drains", "prices", "spotlight", "session", "project"]
 BOTH_HAVE_KIND_AND_NAME = ["extensions", "startup", "spotlight"]
 
 
@@ -162,6 +162,24 @@ def test_prices_list_sorts_by_two_keys(agents):
     rows = [(r["output"], r["model"]) for r in listed("prices", ["--sort", "output", "--sort", "model:desc"], agents)]
     assert len({output for output, _ in rows}) < len({model for _, model in rows})  # models tie on output
     assert rows == sorted(rows, reverse=True)
+
+
+@pytest.fixture
+def activity(root, configure):
+    """Four Sessions, each in a Project of its own, with ties for each key to decide.
+    requests, cost: s1 1 $20; s2 1 $40; s3 1 $40; s4 2 $40."""
+    for n, (outputs, key) in enumerate([([M], "pa"), ([2 * M], "pb"), ([2 * M], "pc"), ([M, M], "pd")], 1):
+        root.write_transcript(key, f"s{n}", [req(f"m{n}-{i}", T.format(n), output=o) for i, o in enumerate(outputs)])
+    return configure(root)
+
+
+@pytest.mark.parametrize("noun,column,field,expected", [
+    ("session", "id", "id", ["s1", "s3", "s2", "s4"]),
+    ("project", "name", "key", ["pa", "pc", "pb", "pd"]),
+])
+def test_session_and_project_lists_sort_by_three_keys(activity, noun, column, field, expected):
+    argv = ["--sort", "requests:asc", "--sort", "cost:asc", "--sort", f"{column}:desc"]
+    assert [r[field] for r in listed(noun, argv, activity)] == expected
 
 
 @pytest.fixture
