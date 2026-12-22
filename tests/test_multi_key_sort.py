@@ -231,6 +231,9 @@ def test_a_blank_price_note_is_missing_and_goes_last(agents, direction):
     (["--sort", "cost, desc ,name,asc"], "--sort cost:desc --sort name:asc"),
     (["--sort", "kind", "--sort", "cost,name"], "--sort kind --sort cost --sort name"),
     (["--sort", "cost,name", "--sort", "cost"], "--sort cost --sort name"),
+    (["--sort", "cost:asc,desc"], "--sort cost:asc"),  # a direction with no key to take it is dropped
+    (["--sort", "asc,cost"], "--sort cost"),
+    (["--sort", "cost,name", "--sort", "asc"], "--sort cost --sort name"),
 ])
 def test_the_comma_error_gives_a_call_that_works(agents, argv, hint):
     refused("extensions", argv, agents, f"repeat the flag: {hint}\n")

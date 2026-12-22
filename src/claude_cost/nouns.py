@@ -531,15 +531,15 @@ def sort_flags(specs: Sequence[str]) -> str:
 
 def one_key_each(report: Report, specs: Sequence[str]) -> list[str]:
     """`specs` rewritten for an error to suggest: commas split, a bare asc or desc given to the key before
-    it, each column once."""
+    it (dropped when there is none), each column once."""
     found: dict[str, str] = {}  # column key, or the unknown text, to its spec
     for spec in specs:
         parts: list[str] = []
         for part in filter(None, (p.strip() for p in spec.split(","))):
-            if part in DIRECTIONS and parts and ":" not in parts[-1]:
-                parts[-1] += f":{part}"
-            else:
+            if part not in DIRECTIONS:
                 parts.append(part)
+            elif parts and ":" not in parts[-1]:
+                parts[-1] += f":{part}"
         for part in parts:
             col = find_column(report, part.partition(":")[0])
             found.setdefault(col.key if col else part, part)
