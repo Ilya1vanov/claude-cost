@@ -1022,6 +1022,15 @@ def _subcommand_at(group: argparse.ArgumentParser, argv: Sequence[str]) -> int |
     return next((i for i in range(1, len(argv)) if argv[i] in subs and argv[i - 1] not in takes_value), None)
 
 
+def _with_new_id(parser: argparse.ArgumentParser, argv: list[str]) -> list[str]:
+    """`drains show` `argv` with its item, an old finding id, replaced by the new one. A flag's value
+    that reads the same stays."""
+    flags = _subparsers(_subparsers(parser)["drains"])["show"]._option_string_actions
+    at = next(i for i in range(2, len(argv))
+              if argv[i] in RENAMED_IDS and (argv[i - 1] not in flags or flags[argv[i - 1]].nargs == 0))
+    return [*argv[:at], RENAMED_IDS[argv[at]], *argv[at + 1:]]
+
+
 def _early_flags_line(parser: argparse.ArgumentParser, noun: str, sub: str, early: list[str],
                       after: list[str]) -> str:
     """The line for flags written before the subcommand. It shows a command only when it parses;
@@ -1045,7 +1054,7 @@ def _early_flags_line(parser: argparse.ArgumentParser, noun: str, sub: str, earl
     if args is None or _needless_include_none(args):
         return f"claude-cost: put flags after the subcommand; see `claude-cost {noun} {sub} --help`"
     if getattr(args, "drains_action", None) == "show" and args.item in RENAMED_IDS:
-        moved = [RENAMED_IDS.get(w, w) for w in moved]
+        moved = _with_new_id(parser, moved)
     return f"claude-cost: put flags after the subcommand: `{shlex.join(['claude-cost', *moved])}`"
 
 
@@ -1545,7 +1554,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return 2
     args = parser.parse_args(_mark_project_keys(argv))
     if getattr(args, "drains_action", None) == "show" and (new := RENAMED_IDS.get(args.item)):
-        print(f"claude-cost: the finding id {args.item} is now {new}; run: claude-cost drains show {new}", file=err)
+        # the user's own command, unless it would be refused next
+        command = ["drains", "show", new] if _needless_include_none(args) else _with_new_id(parser, argv)
+        print(f"claude-cost: the finding id {args.item} is now {new}; run: {shlex.join(['claude-cost', *command])}",
+              file=err)
         return 2
     if _needless_include_none(args):
         wanted = " or ".join(f"--by {d}" for d in args.none_by)

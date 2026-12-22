@@ -223,3 +223,21 @@ def test_list_help_has_no_order(env, capsys, noun):
     with pytest.raises(SystemExit) as stop:
         cli.main([noun, "list", "--order", "asc", "--help"], env=env)
     assert stop.value.code == 0 and "--order" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv, command", [
+    (["drains", "show", "unused-listing"], "claude-cost drains show unused-startup-item"),
+    (["drains", "show", "unused-listing", "--period", "all", "--json"],
+     "claude-cost drains show unused-startup-item --period all --json"),
+    (["drains", "show", "--root", "my work", "--by", "model", "unused-listing"],
+     "claude-cost drains show --root 'my work' --by model unused-startup-item"),
+    (["drains", "show", "--project", "unused-listing", "unused-listing", "--project", "-home-me-app"],
+     "claude-cost drains show --project unused-listing unused-startup-item --project -home-me-app"),
+    (["drains", "--project", "unused-listing", "show", "unused-listing"],
+     "claude-cost drains show --project unused-listing unused-startup-item"),
+    # the user's own command would be refused for its --include-none, so it is not suggested
+    (["drains", "show", "unused-listing", "--include-none"], "claude-cost drains show unused-startup-item"),
+])
+def test_the_old_finding_id_suggests_the_users_command_with_the_new_id(env, tmp_path, argv, command):
+    err = refused(argv, env, tmp_path)
+    assert err.rstrip("\n").endswith(f"`{command}`") or err.rstrip("\n").endswith(f"run: {command}"), err

@@ -369,15 +369,17 @@ OLD_ID = "unused-listing"
 NEW_ID = "unused-startup-item"
 
 
-@pytest.mark.parametrize("flags", [[], ["--json", "--session", "x"], ["--since", "soon", "--by", "model"],
-                                   ["--root", "nowhere"], ["--include-none"]])
-def test_drains_show_of_the_old_id_names_the_new_one_before_the_store_is_opened(root, configure, flags):
+@pytest.mark.parametrize("flags, kept", [
+    ([], ""), (["--json", "--session", "x"], " --json --session x"),
+    (["--since", "soon", "--by", "model"], " --since soon --by model"),
+    (["--root", "nowhere"], " --root nowhere"), (["--include-none"], "")])
+def test_drains_show_of_the_old_id_names_the_new_one_before_the_store_is_opened(root, configure, flags, kept):
     env = configure(root)
     out, err = io.StringIO(), io.StringIO()
     assert cli.main(["drains", "show", OLD_ID, *flags], env=env, now=NOW, out=out, err=err) == 2
     assert out.getvalue() == ""
     assert err.getvalue() == (f"claude-cost: the finding id {OLD_ID} is now {NEW_ID}; "
-                              f"run: claude-cost drains show {NEW_ID}\n")
+                              f"run: claude-cost drains show {NEW_ID}{kept}\n")
     assert not cli.load_config(env).store_path.exists()
 
 
