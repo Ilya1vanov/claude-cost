@@ -137,3 +137,8 @@ def test_the_startup_item_grouping_is_stored_per_window(old_use, client):
     for judged, requests in ((LAST7, 1), ("all", 0), (LAST7, 1)):
         page = get(c, "/explore", group="startup_item", date="2026-10-24", drain=TITLE, judged=judged)
         assert total(page)[1] == requests, judged
+
+
+def test_a_date_chosen_in_the_popover_drops_the_window(old_use, client):
+    """No JavaScript runs here, so this reads the popover's Apply: it must not keep a stale window."""
+    assert 'if (st.dim.key === "date") params.delete("judged");' in get(client(), "/static/filters.js")
