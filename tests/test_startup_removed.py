@@ -1,5 +1,7 @@
 """Seam: the query service and `claude-cost startup`: a removed MCP server's text stays in the
 prompt, and is charged, until the Stream's next compaction (#263, ADR-0015)."""
+import io
+import json
 import sqlite3
 from datetime import date
 
@@ -8,7 +10,8 @@ import pytest
 from claude_cost import ingest, startup, store
 from claude_cost.explore import ExploreSpec
 from claude_cost.query import Period, QueryService
-from helpers import compact_line, deferred_tools_line, mcp_listing_line, req
+from conftest import NOW
+from helpers import compact_line, deferred_tools_line, ingested_main, mcp_listing_line, req
 
 T = "2026-10-29T10:0{}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -42,6 +45,16 @@ def _gone(root, service_for):
 def _cost(reads):
     """One write of the server's 1_000 tokens, then `reads` reads of them."""
     return pytest.approx(1_000 * WRITE + reads * 1_000 * READ)
+
+
+def test_startup_list_counts_a_removed_server_until_the_next_compaction(root, configure):
+    root.write_transcript("p", "s1", _reqs(1, 3, 5, 7),
+                          extra_lines=[_added(0), _removed(4), _compacted(6)])
+    out, err = io.StringIO(), io.StringIO()
+    code = ingested_main(["startup", "list", "--json"], env=configure(root), now=NOW, out=out, err=err)
+    (item,) = json.loads(out.getvalue())["items"]
+    assert code == 0
+    assert (item["name"], item["est_tokens"], item["est_cost"]) == ("gone", 1_000, _cost(reads=2))
 
 
 def test_a_removed_server_counts_to_the_end_of_a_stream_without_a_compaction(root, service_for):

@@ -15,5 +15,5 @@ A removed MCP server is not out of the prompt: its text stays until a compaction
 
 - Startup context cost and Extension spend answer different questions about the same skill, agent or MCP server, and are never summed.
 - A definition loaded through tool search is a cost of use and is left out; an MCP server that connects late counts from the request that first carries it.
-- A compaction alone ends nothing: only a recorded removal does, so a Stream whose transcript is gone keeps its figures.
+- A compaction without a recorded removal ends nothing, so a Stream with no stored removal keeps its figures. One with a stored removal follows the rule even when its transcript is gone.
 - The Drain was called Unused listing. Its id stays `unused-listing` in JSON and URLs until the next major release, because it is public API.
