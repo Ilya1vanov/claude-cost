@@ -1128,7 +1128,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                        + f" ({default}). Repeat for up to {nouns.MAX_SORT_KEYS} keys, the first ranking first. "
                        "Without a direction, numbers sort high to low and text A to Z" + tail)
         p.add_argument("--order", choices=nouns.DIRECTIONS,
-                       help="older form of the direction, only with a single --sort that has none")
+                       help="deprecated: use --sort KEY:asc|desc; works only with a single --sort that has no direction")
 
     def add_group(subs, name, text, dest, *examples):
         group = subs.add_parser(name, help=text, description=text, formatter_class=argparse.RawDescriptionHelpFormatter,

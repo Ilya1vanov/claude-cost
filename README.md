@@ -48,7 +48,7 @@ By hand: `uv tool uninstall claude-cost`. Your data is the claude-cost data fold
 
 The dashboard's **Explore** page (`/explore`, CSV at `/explore.csv`) filters spend and splits it into a Breakdown by any dimension.
 
-Every `list` sorts by up to three keys: repeat `--sort`, the first key ranking first, each with an optional `:asc` or `:desc` (`claude-cost startup list --sort uses:asc --sort cost:desc`). Without a direction, numbers sort high to low and text A to Z; a missing value goes last in either direction. stderr echoes every key (`Sort: uses asc, cost desc`), and `--json` objects with `sort` and `order` describe the first one. A comma (`--sort uses,cost`), an unknown key or direction, a fourth key or a key given twice exits 2. `--order asc|desc` is the older form and works only with a single `--sort` that has no direction.
+Every `list` sorts by up to three keys: repeat `--sort`, the first key ranking first, each with an optional `:asc` or `:desc` (`claude-cost startup list --sort uses:asc --sort cost:desc`). Without a direction, numbers sort high to low and text A to Z; a missing value goes last in either direction. stderr echoes every key (`Sort: uses asc, cost desc`), and `--json` objects with `sort` and `order` describe the first one. A comma (`--sort uses,cost`), an unknown key or direction, a fourth key or a key given twice exits 2. `--order asc|desc` is deprecated in favour of `--sort KEY:asc|desc` and works only with a single `--sort` that has no direction.
 
 ```
 claude-cost ingest [--rebuild]   # read new transcripts into the store; reports and `spotlight` show it as of the last ingest

@@ -254,3 +254,16 @@ def test_a_comma_with_no_key_suggests_the_form(agents):
 ])
 def test_an_order_against_the_keys_direction_names_the_conflict_and_offers_both(agents, argv, offers):
     refused("extensions", argv, agents, f"says asc and --order says desc; use one: {offers}\n")
+
+
+@pytest.mark.parametrize("noun,key", [*((noun, "") for noun in LISTS), ("drains", "detector order")])
+def test_a_key_that_names_no_column_is_refused(agents, noun, key):
+    refused(noun, ["--sort", key], agents, f"unknown sort key {key!r}")
+
+
+@pytest.mark.parametrize("noun", LISTS)
+def test_order_help_says_deprecated_and_names_the_replacement(env, capsys, noun):
+    with pytest.raises(SystemExit):
+        ingested_main([noun, "list", "--help"], env=env, now=NOW)
+    text = " ".join(capsys.readouterr().out.split())
+    assert "--order {asc,desc} deprecated: use --sort KEY:asc|desc" in text

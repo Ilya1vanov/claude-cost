@@ -4,6 +4,7 @@
 ### Changed
 - **BREAKING** `--order` now works only with a single `--sort` that has no direction, and exits 2 otherwise, including `--order` without `--sort`. Write the direction on the key instead: `--sort cost:asc`. `drains list` has no default sort column: a bare `--order asc` changed nothing, so drop it; a bare `--order desc` reversed the detector order, which no key reproduces, so drop it or choose a key (`--sort avoidable:desc` ranks by avoidable spend).
 - **BREAKING** `--sort` given more than once now sorts by every key; before, the last one won.
+- **BREAKING** `--sort ""`, and `drains list --sort 'detector order'`, now exit 2; both used to give the default order. Leave `--sort` out instead.
 
 ### Deprecated
 - `--order` on every `list` is deprecated; use `--sort KEY:asc` or `--sort KEY:desc`.
