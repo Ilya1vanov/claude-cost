@@ -979,15 +979,19 @@ def _subparsers(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentP
     return next((a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {})
 
 
-def _shortened_flag(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
-    """The line for a flag written short, naming each flag it could be. argparse only says the
-    top-level parser does not recognise it, so this follows `argv` down to the subcommand's flags."""
+def _flags_typed(parser: argparse.ArgumentParser, argv: Sequence[str]):
+    """(name, the flags it is looked up in) for each word of `argv` before `--`, following `argv` down to
+    the subcommand's flags: argparse only says the top-level parser does not recognise one."""
     for word in argv:
         if word == "--":
-            break
+            return
         parser = _subparsers(parser).get(word, parser)
-        name = word.split("=", 1)[0]
-        flags = parser._option_string_actions
+        yield word.split("=", 1)[0], parser._option_string_actions
+
+
+def _shortened_flag(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
+    """The line for a flag written short, naming each flag it could be."""
+    for name, flags in _flags_typed(parser, argv):
         if not name.startswith("--") or name in flags:
             continue
         full = sorted(f for f, a in flags.items() if f.startswith(name) and a.help != argparse.SUPPRESS)
@@ -999,12 +1003,8 @@ def _shortened_flag(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str
 def _removed_order_line(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
     """The line for `--order`, in full or shortened, on a command that has `--sort` (every `list`). Read
     from `argv`, as argparse would not get far enough to name the replacement."""
-    for word in argv:
-        if word == "--":
-            break
-        parser = _subparsers(parser).get(word, parser)
-        name = word.split("=", 1)[0]
-        if len(name) > 2 and "--order".startswith(name) and "--sort" in parser._option_string_actions:
+    for name, flags in _flags_typed(parser, argv):
+        if len(name) > 2 and "--order".startswith(name) and "--sort" in flags:
             return _ORDER_REMOVED
     return None
 
