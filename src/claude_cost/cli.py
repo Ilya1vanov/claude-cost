@@ -1343,9 +1343,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             ("session", nouns.SessionsReport,
              "Sessions with their cost, Requests and share of the Period's spend. A Session's figures include "
              "its Subagents, not its Side sessions or Forks, which are Sessions of their own",
-             ("claude-cost session list", "claude-cost session list --since 30d --sort last_activity --sort cost:asc --top 5 --json",
+             ("claude-cost session list", "claude-cost session list --since 30d --sort last_activity --top 5 --json",
               "claude-cost session list --project ~/code/app",
-              "claude-cost session list --started-since 2026-10-01T21:00"),
+              "claude-cost session list --started-since 2026-10-01T21:00 --sort project --sort cost"),
              ("claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
               "claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05 --by model --json"),
              "the full id of a Session or of any of its transcripts, as `session list` prints it (no prefixes, "
