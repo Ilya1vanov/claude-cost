@@ -195,3 +195,21 @@ def test_the_reminders_types_are_rounded_together_as_in_the_report(tmp_path, roo
         only = QueryService(store.connect(tmp_path / "store.sqlite"), "UTC", filters=SessionFilters(sessions=(f"s{n}",)))
         assert by_session[f"s{n}"] == only.startup(WEEK).rows[0].tokens, n
     assert row.kind == "reminders"
+
+
+def test_a_tool_loaded_in_full_and_by_name_has_the_tokens_of_the_startup_report(root, service_for):
+    """A removed definition stays in the prompt, so a name that returns is a second copy: an MCP
+    tool and a built-in one take the larger of the two forms, not their sum."""
+    mcp, builtin = "mcp__gh__" + "a" * 900, "B" * 900
+    root.write_transcript("p", "s1", [req("m1", _at(29, 1), write_5m=30_000), req("m2", _at(29, 5), cache_read=30_000)],
+                          extra_lines=[
+        prompt_snapshot_line(_at(29, 0), tools=[{"name": mcp, "description": "d" * 2_000, "server": "gh"},
+                                                {"name": builtin, "description": "d" * 2_000}]),
+        deferred_tools_line(_at(29, 2), (), removed=(mcp, builtin), uuid="off"),
+        deferred_tools_line(_at(29, 3), (mcp, builtin), uuid="back")])
+    svc = service_for(root)
+    rows = svc.startup(WEEK).rows
+    assert {r.kind for r in rows} == {"mcp", "tool"}
+    for row in rows:
+        (got,) = svc.item_breakdown(WEEK, (row.kind, row.name), "session", noun="startup")
+        assert got.est_tokens == row.tokens, row.kind
