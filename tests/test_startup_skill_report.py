@@ -122,6 +122,7 @@ def test_what_the_model_reads_is_compact(skill, listed):
     assert "skill/skill-34" in listed
     assert "create_issue 1" in listed and "list_* (2 tools" in listed
     assert "deny rules" in listed
+    assert re.search(r"Unaccounted tokens, in no item: ~\d+ per start", listed)
     assert "est_cost" not in listed
 
 

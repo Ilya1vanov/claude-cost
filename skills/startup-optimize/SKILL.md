@@ -152,7 +152,8 @@ for item in items["items"]:
     for part in item.get("parts", []):
         if part["name"] == "deny_rules":
             print(f"\nauto mode's deny rules: ~{part['est_tokens']} tokens, ~${part['est_cost']:.2f} in the Period")
-print(f"\n{len(items['items'])} items, {len(plugins['plugins'])} Plugins; review file: {folder / 'review.md'}")
+print(f"\nUnaccounted tokens, in no item: ~{items['est_unaccounted_tokens']} per start")
+print(f"{len(items['items'])} items, {len(plugins['plugins'])} Plugins; review file: {folder / 'review.md'}")
 ```
 
 Run it with the folder, the Period and then the filters. It runs one listing per day to date the last uses, which can take several minutes: give it your longest timeout, or run it in the background.
@@ -304,7 +305,7 @@ Each returned line is that item's `used_for`; append `(newest transcripts gone)`
 
 ## 5. Fill in the review and pass the coverage check
 
-Write `<folder>/cells.json` yourself, in one file, with every row of the review keyed by its item exactly as printed. A row with uses above 0, Plugins aside, also needs `used_for`, from step 4. For the description, use what you know of the item from your own context, and write `unclear` when you know nothing.
+Write `<folder>/cells.json` yourself, in one file, with every row of the review keyed by its item exactly as printed. A row with uses above 0, Plugins aside, also needs `used_for`, from step 4. For the description, use what you know of the item from your own context, else the `description` in its file (`skills/<name>/SKILL.md` or `agents/<name>.md` in the Data root or the project's `.claude/`). Write `unclear` when neither helps.
 ```json
 {"skill/<name>": {"used_for": "from step 4", "description": "one line", "recommendation": "keep"}}
 ```
@@ -401,7 +402,7 @@ Done when the check prints `N of N items reviewed`. Present nothing before that.
 
 ## 6. Present every row; the user decides
 
-Put the whole review in your reply: one table per kind with every row, however long, so the user never has to ask for the rest. With it, give the check's `N of N items reviewed` line, the path of `review.md`, and the limits of the figures: `~` marks an estimate, text a Plugin's hooks add at the start is not counted, "used for" comes from at most 3 recent Sessions, and, when you used `--started-since`, its caveat from step 1.
+Put the whole review in your reply: one table per kind with every row, however long, so the user never has to ask for the rest. With it, give the check's `N of N items reviewed` line, the path of `review.md`, and the limits of the figures: `~` marks an estimate, text a Plugin's hooks add at the start is not counted, the Unaccounted tokens `rows.py` printed belong to no item, "used for" comes from at most 3 recent Sessions, and, when you used `--started-since`, its caveat from step 1.
 
 Ask which recommendations to apply, by row number. Done when the user has answered.
 
@@ -418,9 +419,9 @@ claude-cost root list --json
 ```
 Add the filters to the first. For a Plugin, ask about one of its items.
 
-- **One project,** when the item is used elsewhere or loads only there: its `.claude/settings.local.json`, which affects only this user.
-- **The whole team,** only when the user says so: the project's `.claude/settings.json`.
-- **Every project,** also for an item used nowhere: `settings.json` in the folder of each Data root being changed.
+- **One project,** when the item is still needed in another one: its `.claude/settings.local.json`, which affects only this user.
+- **The whole team,** only when the user says so: the project's `.claude/settings.json`. A project's `CLAUDE.md` and rules files may be shared too: say so in the diff.
+- **Every project,** for an item used nowhere, even when it loads in only one: `settings.json` in the folder of each Data root being changed.
 - **Managed settings** (`/Library/Application Support/ClaudeCode/` on macOS, `/etc/claude-code/` on Linux): leave them unwritten. When they enable the item, tell the user, who has to take it to whoever manages them.
 
 A `claude mcp` command changes config too: prefix it with `CLAUDE_CONFIG_DIR=<root path>` as in step 2, and run one with `--scope local` or `project` in the project's folder. `claude mcp add` needs the server's own settings, which may hold secrets: give the user the command with blanks to run. `/mcp disable` is also theirs to type.
@@ -433,7 +434,12 @@ uv run --no-project python -m json.tool <file> /dev/null
 ```
 Leave a file that fails as it is, and tell the user. A missing one is created with only the new keys. Instruction files get diffs too, with no JSON check.
 
-In one reply, show every diff and command, grouped by file and numbered by the item's row. A diff holds only the keys you add, change or remove; other keys' values stay out of your replies. Ask the user to switch to Manual mode (`Shift+Tab`; from auto, one press), so Claude Code asks before each edit, and to say which numbers to accept or reject.
+In one reply, show every diff and command, grouped by file and numbered by the item's row. Settings can hold tokens, so write these diffs by hand, never from a diff tool: only the lines of the keys you add, change or remove, under the name of the object they go in, with no neighbouring lines. Leave out a neighbour that only gains or loses a comma:
+```diff
+ "env": { ...
++  "CLAUDE_CODE_DISABLE_CRON": "1"
+```
+Before you send the reply, check that it holds no value of any other key. Ask the user to switch to Manual mode (`Shift+Tab`; from auto, one press), so Claude Code asks before each edit, and to say which numbers to accept or reject.
 
 A change for one project shows only in a Session started in that folder. Before applying, run step 2 in each folder and Data root an accepted change reaches that has no "before" Session yet.
 
@@ -481,7 +487,7 @@ for wanted in removed:
     verdict = "still there" if any(name in new for name in hits) else "gone"
     print(f"removed {wanted}: {verdict if hits else 'not in the before Session, so not confirmed'}")
 ```
-Run it once per pair, naming everything the accepted changes should remove there: items as in the review, a Plugin's items one by one, and denied MCP tools as `"mcp/<server> <group>"` such as `"mcp/<server> list_*"`.
+Run it once per pair, naming everything the accepted changes should remove there: items as in the review, a Plugin's items one by one, and denied MCP tools as `"mcp/<server> <group>"` such as `"mcp/<server> list_*"`. For a removed server, name its tools too: `"mcp/<server> *"`.
 ```
 uv run --no-project python <folder>/compare.py claude-cost <before uuid> <after uuid> "<kind/name>"
 ```
