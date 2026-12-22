@@ -6,7 +6,7 @@ The name of a deferred tool breaks into much shorter tokens: it takes 1.7 charac
 
 The newer rates were checked against billed input: 2.8 on Opus 5.5, Sonnet 5.5 and Haiku 5.5, and 2.5 on Opus 5.5 and Sonnet 5.5. The 3.6 rate for older models is carried over and was not checked, except that both tokenizers were checked for names.
 
-The name rates (#251) are billed input of lists of 0, 50 and 200 made-up names, on Haiku 5.5 (newer) and Haiku 4.5 (older), pooled over MCP and built-in name styles; Sonnet 5 matched Haiku 5.5 on the one style tried. Tolerance is about ±8% for MCP names. Short built-in names are undercounted, by about 10% (newer) and 20% (older).
+The name rates were measured (#251) by putting lists of 0, 50 and 200 made-up names in the prompt and taking the slope of billed input tokens (uncached, cache read and cache write) over characters, newlines excluded. The runs used Haiku 5.5 (newer) and Haiku 4.5 (older), and the rates are pooled over MCP and built-in name styles; Sonnet 5 matched Haiku 5.5 on the one style tried. Tolerance is about ±8% for MCP names. Short built-in names are undercounted, by about 10% (newer) and 20% (older).
 
 ## Considered Options
 
