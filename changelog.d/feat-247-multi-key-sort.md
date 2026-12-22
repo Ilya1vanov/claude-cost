@@ -7,3 +7,6 @@
 
 ### Deprecated
 - `--order` on every `list` is deprecated; use `--sort KEY:asc` or `--sort KEY:desc`.
+
+### Fixed
+- `startup list --sort last_loaded` sorts by the day it shows, so rows with the same date are ordered by the next key instead of by the hidden time of day.

@@ -36,6 +36,7 @@ class Column:
     text: Callable[[Any], str]      # the cell in the text table
     width: int = 0                  # minimum cell width
     left: bool = False              # left-align a column whose natural order is NUMBER
+    sort_field: str = ""            # the row field sorted on, when that is not `key`
 
     @property
     def sort_key(self) -> str:
@@ -407,7 +408,8 @@ class StartupReport(Report):
         Column("loaded", "loaded", NUMBER, lambda r: str(r.loaded), 6),
         Column("used", "used", NUMBER, lambda r: fmt_count(r.used), 4),
         Column("uses", "uses", NUMBER, lambda r: fmt_count(r.uses), 5),
-        Column("last loaded", "last_loaded", NUMBER, lambda r: r.day, left=True),
+        Column("last loaded", "last_loaded", NUMBER, lambda r: r.day, left=True,
+               sort_field="day"),   # not the epoch: rows showing one day tie
     )
 
     def rows(self, svc, scope: Scope, progress) -> StartupRows:
@@ -561,9 +563,10 @@ def parse_sort(report: Report, specs: Sequence[str], order: str | None) -> list[
 def sort_rows(rows: list, col: Column, order: str) -> list:
     """Sort by a column; a missing value (None) goes last in either order. Stable, so ties keep the order
     given: sorting by the last key first makes the first key rank first."""
-    present = [r for r in rows if getattr(r, col.key) is not None]
-    missing = [r for r in rows if getattr(r, col.key) is None]
-    return sorted(present, key=lambda r: getattr(r, col.key), reverse=order == "desc") + missing
+    value = lambda r: getattr(r, col.sort_field or col.key)
+    present = [r for r in rows if value(r) is not None]
+    missing = [r for r in rows if value(r) is None]
+    return sorted(present, key=value, reverse=order == "desc") + missing
 
 
 def format_table(columns: Sequence[Column], rows: Sequence) -> str:

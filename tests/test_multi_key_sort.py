@@ -195,3 +195,22 @@ def test_drains_bare_order_offers_no_equivalent_command(agents, order):
 ])
 def test_the_order_error_gives_the_call_to_write_instead(agents, argv, hint):
     refused("extensions", argv, agents, f"write the direction on the key: {hint}\n")
+
+
+@pytest.mark.parametrize("timezone,expected", [
+    ("UTC", ["/repo/big", "/repo/small"]),          # one day: cost decides
+    ("Etc/GMT-14", ["/repo/small", "/repo/big"]),   # midnight falls between the two loads
+])
+def test_last_loaded_sorts_by_the_day_shown_so_the_next_key_orders_one_day(root, configure, timezone, expected):
+    for session, at, name, size in [("s1", "09:00", "big", 28_000), ("s2", "10:00", "small", 280)]:
+        stamp = f"2026-10-29T{at}:00Z"
+        root.write_transcript("p", session, [req(f"m-{name}", stamp, write_5m=12_000)],
+                              extra_lines=[instructions_line(stamp, {f"/repo/{name}": "x" * size})])
+    env = configure(root)
+    with open(os.path.join(env["CLAUDE_COST_CONFIG_DIR"], "config.toml")) as f:
+        config = f.read()
+    with open(os.path.join(env["CLAUDE_COST_CONFIG_DIR"], "config.toml"), "w") as f:
+        f.write(config.replace('"UTC"', f'"{timezone}"'))
+    argv = ["--kind", "instructions", "--sort", "last_loaded", "--sort", "cost:desc"]
+    assert items(argv, env) == expected
+    assert names(["startup", "list", *argv], env) == expected
