@@ -525,12 +525,35 @@ class SortError(ValueError):
     """A bad `--sort`/`--order` combination or value; the command exits 2."""
 
 
+def sort_flags(specs: Sequence[str]) -> str:
+    return " ".join(f"--sort {shlex.quote(spec)}" for spec in specs)
+
+
+def one_key_each(report: Report, specs: Sequence[str]) -> list[str]:
+    """`specs` rewritten for an error to suggest: commas split, a bare asc or desc given to the key before
+    it, each column once."""
+    found: dict[str, str] = {}  # column key, or the unknown text, to its spec
+    for spec in specs:
+        parts: list[str] = []
+        for part in filter(None, (p.strip() for p in spec.split(","))):
+            if part in DIRECTIONS and parts and ":" not in parts[-1]:
+                parts[-1] += f":{part}"
+            else:
+                parts.append(part)
+        for part in parts:
+            col = find_column(report, part.partition(":")[0])
+            found.setdefault(col.key if col else part, part)
+    return list(found.values())
+
+
 def parse_sort(report: Report, specs: Sequence[str], order: str | None) -> list[tuple[Column, str]]:
     """(column, direction) per `--sort KEY[:asc|:desc]`, ranking first; [] when there is none. Needs no data."""
     for spec in specs:
         if "," in spec:
-            repeated = " ".join(f"--sort {shlex.quote(part)}" for part in spec.split(",") if part)
-            raise SortError(f"--sort takes one key, got {spec!r}; repeat the flag: {repeated or '--sort KEY'}")
+            keys_meant = one_key_each(report, specs)
+            limit = f", at most {MAX_SORT_KEYS} keys" if len(keys_meant) > MAX_SORT_KEYS else ""
+            raise SortError(f"--sort takes one key, got {spec!r}; repeat the flag{limit}: "
+                            f"{sort_flags(keys_meant[:MAX_SORT_KEYS]) or '--sort KEY'}")
     if len(specs) > MAX_SORT_KEYS:
         raise SortError(f"--sort takes at most {MAX_SORT_KEYS} keys, got {len(specs)}; drop the extra ones")
     keys: list[tuple[Column, str]] = []
@@ -552,10 +575,11 @@ def parse_sort(report: Report, specs: Sequence[str], order: str | None) -> list[
                 raise SortError(f"{refusal}drop --order to keep {report.default_sort}, or choose a key: "
                                 f"--sort KEY:{order} ({', '.join(sort_keys(report))})")
             instead = list(specs) or [default.sort_key]
-            if ":" not in instead[0]:
-                instead[0] += f":{order}"
-            raise SortError(refusal + "write the direction on the key: "
-                            + " ".join(f"--sort {shlex.quote(spec)}" for spec in instead))
+            name, colon, said = instead[0].partition(":")
+            if colon and said != order:
+                either = " or ".join(sort_flags([f"{name}:{d}", *instead[1:]]) for d in (said, order))
+                raise SortError(f"{refusal}{instead[0]!r} says {said} and --order says {order}; use one: {either}")
+            raise SortError(f"{refusal}write the direction on the key: {sort_flags([f'{name}:{order}', *instead[1:]])}")
         keys = [(keys[0][0], order)]
     return keys
 

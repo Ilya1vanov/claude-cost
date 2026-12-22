@@ -223,3 +223,34 @@ def test_a_blank_price_note_is_missing_and_goes_last(agents, direction):
     filled = [n for n in notes if n]
     assert filled and len(filled) < len(notes)
     assert notes == sorted(filled, reverse=direction == "desc") + [""] * (len(notes) - len(filled))
+
+
+@pytest.mark.parametrize("argv,hint", [
+    (["--sort", "cost,asc"], "--sort cost:asc"),
+    (["--sort", "cost, name"], "--sort cost --sort name"),
+    (["--sort", "cost, desc ,name,asc"], "--sort cost:desc --sort name:asc"),
+    (["--sort", "kind", "--sort", "cost,name"], "--sort kind --sort cost --sort name"),
+    (["--sort", "cost,name", "--sort", "cost"], "--sort cost --sort name"),
+])
+def test_the_comma_error_gives_a_call_that_works(agents, argv, hint):
+    refused("extensions", argv, agents, f"repeat the flag: {hint}\n")
+    assert run(["extensions", "list", *hint.split()], agents)[0] == 0
+
+
+@pytest.mark.parametrize("argv", [["--sort", "kind,name,cost,share"],
+                                  ["--sort", "kind,name", "--sort", "cost", "--sort", "share"]])
+def test_the_comma_error_suggests_at_most_three_keys(agents, argv):
+    refused("extensions", argv, agents, "repeat the flag, at most 3 keys: --sort kind --sort name --sort cost\n")
+
+
+def test_a_comma_with_no_key_suggests_the_form(agents):
+    refused("extensions", ["--sort", " , "], agents, "repeat the flag: --sort KEY\n")
+
+
+@pytest.mark.parametrize("argv,offers", [
+    (["--sort", "cost:asc", "--order", "desc"], "--sort cost:asc or --sort cost:desc"),
+    (["--sort", "kind:asc", "--sort", "name", "--order", "desc"],
+     "--sort kind:asc --sort name or --sort kind:desc --sort name"),
+])
+def test_an_order_against_the_keys_direction_names_the_conflict_and_offers_both(agents, argv, offers):
+    refused("extensions", argv, agents, f"says asc and --order says desc; use one: {offers}\n")
