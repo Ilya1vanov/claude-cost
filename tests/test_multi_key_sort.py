@@ -148,6 +148,7 @@ def test_one_column_under_two_names_is_given_twice(agents):
 def listed(noun, argv, env):
     code, out, err = run([noun, "list", "--json", *argv], env)
     assert code == 0, err
+    assert any(l.startswith("Sort: ") and ", " in l for l in err.splitlines())
     data = json.loads(out)
     return data["prices"] if noun == "prices" else data
 
