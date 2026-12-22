@@ -21,7 +21,7 @@ from . import findings as findings_mod
 from . import pricing, session_filters, session_graph, spotlights, store
 from . import timeline_rows as timeline_rows_mod
 from .findings import cold_resume as cold_resume_mod
-from .localtime import Period, local_day, today, zone_in_effect
+from .localtime import ALL_TIME, Period, local_day, today, zone_in_effect
 from .progress import quiet
 from .projects import project_display_names, project_paths
 from .session_filters import LearnedFigureError, SessionFilters
@@ -1334,6 +1334,27 @@ class QueryService:
         return tuple(ExtensionSpend(k, name, c, n, c / total if total else 0.0, runs,
                                     explore.avg_per_invocation(c, runs))
                      for k, name, c, n, runs in found[:limit])
+
+    def extension_last_used(self, kind: str, name: str) -> float:
+        """The epoch of the latest Request or invocation that `top_extensions` counts for one
+        Extension, over all time."""
+        if kind == "skill":
+            times = [inv.ts_epoch for inv in self._invocation_events(*self._bounds(ALL_TIME))
+                     if inv.skill == name]
+            sql = ("SELECT MAX(r.ts_epoch) FROM requests r JOIN request_attribution a "
+                   "ON a.message_id = r.message_id WHERE a.skill = ?")
+        elif kind == "agent":
+            times = []
+            sql = ("SELECT MAX(r.ts_epoch) FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+                   f"JOIN ({explore.AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
+                   "WHERE t.agent_type = ?")
+        else:
+            times = [self._conn.execute("SELECT MAX(ts_epoch) FROM tool_uses WHERE kind = 'mcp' AND name = ?",
+                                        (name,)).fetchone()[0]]
+            sql = ("SELECT MAX(r.ts_epoch) FROM request_mcp m JOIN requests r ON r.message_id = m.message_id "
+                   "WHERE m.server = ?")
+        times.append(self._conn.execute(sql, (name,)).fetchone()[0])
+        return max(t for t in times if t is not None)
 
     def _top_sessions(self, p: Period, n: int) -> tuple[RankedSpend, ...]:
         """Top sessions with label, Subagent count/cost and Side session/Fork counts.

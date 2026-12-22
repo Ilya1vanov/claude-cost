@@ -178,6 +178,16 @@ class Report:
         """For an item that is known but has nothing to show: why, for stderr."""
         return None
 
+    def emptied(self, r):
+        """The row of a known item the filtered rows lack, from its row in the whole store. None
+        for a noun that needs no look there."""
+        return None
+
+    def absence(self, svc, r) -> tuple[str, str, float]:
+        """For `emptied`'s note, from an item's row in the whole store: ("not ...", "last ...",
+        epoch)."""
+        raise NotImplementedError
+
     def split(self, svc, scope: Scope, r, by: str, progress):
         """The rows of `show --by` for one item."""
         return svc.item_breakdown(scope.period, self.ident(r), by, progress, self.noun)
@@ -255,6 +265,13 @@ class ExtensionsReport(Report):
     def ident(r) -> tuple[str, str]:
         return r.kind, r.name
 
+    @staticmethod
+    def emptied(r):
+        return dataclasses.replace(r, cost=0.0, requests=0, share=0.0, invocations=0, avg_per_invocation=None)
+
+    def absence(self, svc, r) -> tuple[str, str, float]:
+        return "not used", "last used", svc.extension_last_used(r.kind, r.name)
+
 
 @dataclass
 class DrainLine:
@@ -327,6 +344,16 @@ class DrainsReport(Report):
 
     def detail(self, svc, scope: Scope, r) -> list[str]:
         return finding_detail(r.finding)
+
+    def empty_note(self, svc, scope: Scope, r) -> str | None:
+        """Every finding is a row whatever it covers, so one with no Requests is empty only when it
+        has some in all time."""
+        if r.requests or (scope.period is None and scope.until is None and not scope.filters.narrows):
+            return None
+        ever = next(f for f in svc.findings() if f.id == r.id).requests
+        if not ever:
+            return None
+        return nothing_note(svc, scope, r.id, "has no Requests", "last active", max(c.ts for c in ever))
 
     @staticmethod
     def split(svc, scope: Scope, r, by: str, progress):
@@ -460,6 +487,17 @@ class StartupReport(Report):
     @staticmethod
     def item_json(svc, r) -> dict:
         return startup_item_json(r, lambda epoch: svc.local_time(epoch).date().isoformat())
+
+    @staticmethod
+    def emptied(r):
+        seen = lambda count: None if count is None else 0  # None: use cannot be seen
+        return dataclasses.replace(r, tokens=0, tokens_min=0, tokens_max=0, cost=0.0, main_cost=0.0,
+                                   subagent_cost=0.0, tools=(), instructions=None, loaded=0,
+                                   used=seen(r.used), uses=seen(r.uses))
+
+    @staticmethod
+    def absence(svc, r) -> tuple[str, str, float]:
+        return "not loaded", "last loaded", r.last_loaded
 
     def detail(self, svc, scope: Scope, r) -> list[str]:
         """An MCP server's parts: its instructions, then each tool."""
@@ -1049,6 +1087,26 @@ def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = N
             Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))
 
 
+def nothing_note(svc, scope: Scope, shown: str, lacks: str, verb: str, epoch: float) -> str:
+    """Why a known item is empty: what it lacks under which Period and filters, and when it last did not."""
+    when = scope.period or (f"up to {scope.until.isoformat()}" if scope.until else "all time")
+    under = " under the Session filters" if scope.filters.narrows else ""
+    return f"{shown} {lacks} in {when}{under}; {verb} {_when(svc.local_time(epoch))}"
+
+
+def _find_in_store(report: Report, item: str, svc, scope: Scope, open_service: Callable[[Any], Any],
+                   progress) -> tuple[Any, str | None]:
+    """For a name the filtered rows lack: (the emptied row, its note) when the whole store of the
+    selected Data roots has the item, else (the Miss the whole store gives, None)."""
+    whole = open_service(progress) if scope.filters.narrows else svc  # without the Session filters
+    everything = dataclasses.replace(scope, period=ALL_TIME, filters=SessionFilters())
+    known = report.find(whole, item, report.rows(whole, everything, progress))
+    if isinstance(known, Miss):
+        return known, None
+    row = report.emptied(known)
+    return row, nothing_note(whole, scope, "/".join(report.ident(row)), *report.absence(whole, known))
+
+
 def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], now: Callable[[], datetime],
              preset: str | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
@@ -1062,9 +1120,11 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
                                     since=since, until=until, kinds=None, sorts=(),
                                     selected=selected, err=err, model=item, verb="show", values=filters)
             rows = report.rows(svc, scope, progress)
-            row = report.find(svc, item, rows)
+            row, empty = report.find(svc, item, rows), None
+            if isinstance(row, Miss) and row.exit_code == 1 and type(report).emptied is not Report.emptied:
+                row, empty = _find_in_store(report, item, svc, scope, open_service, progress)
             if not isinstance(row, Miss):
-                found, empty = report.ident(row), report.empty_note(svc, scope, row)
+                found, empty = report.ident(row), empty or report.empty_note(svc, scope, row)
                 if by:
                     split = () if empty else report.split(svc, scope, row, by, progress)
                     names = svc.session_labels() if by == "session" else None

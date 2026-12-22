@@ -1218,7 +1218,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_list.add_argument("--kind", action="append", type=_kinds, dest="list_kind", metavar="KIND", help=kind_help)
     add_session(p_ext_list)
     add_sort(p_ext_list, nouns.ExtensionsReport, "default cost", "; sorting happens before --top")
-    p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations",
+    p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations. A known one with nothing "
+        "under the Period and filters exits 0, prints no text (--json: zero figures) and says on stderr "
+        "when it was last used; an unknown name exits 1",
                          "claude-cost extensions show grilling",
                          "claude-cost extensions show grilling --by model --json",
                          "claude-cost extensions show grilling --by session",
@@ -1271,7 +1273,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_session(p_startup_list)
     add_sort(p_startup_list, nouns.StartupReport, "default cost", "; sorting happens before --top")
     p_startup_show = add_cmd(
-        p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools",
+        p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools. "
+        "A known one with nothing under the Period and filters exits 0, prints no text (--json: zero figures) "
+        "and says on stderr when it was last loaded; an unknown name exits 1",
         "claude-cost startup show 'system prompt'",
         "claude-cost startup show instructions//abs/path/CLAUDE.md --period month",
         "claude-cost startup show mcp/gh --by project --json",
@@ -1302,7 +1306,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_sort(p_drains_list, nouns.DrainsReport, "default: Drains then Opportunities, in detector order; "
                                                 "avoidable ranks by its lower bound", "; sorting happens before --top")
     p_drains_show = add_cmd(
-        p_drains_sub, "show", "one Drain or Opportunity: its figures, formula, detail and rows",
+        p_drains_sub, "show", "one Drain or Opportunity: its figures, formula, detail and rows. One that covers "
+        "nothing in the Period but did in all time exits 0, prints no text (--json: zero figures) and says on "
+        "stderr when it was last active",
         "claude-cost drains show cold-resume",
         "claude-cost drains show cold-resume --since 2026-10-01 --until 2026-10-31",
         "claude-cost drains show cold-resume --by project --json")
