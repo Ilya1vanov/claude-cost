@@ -235,7 +235,7 @@ What the user's own history says about when to compact: the Compact threshold of
 _Avoid_: compact stats, threshold report
 
 **Unused startup item**:
-A skill, agent, MCP server or built-in tool that is a Startup item in a project's sessions but was never used in that project during the Period; the system prompt, reminders and instruction files are never one, because their use cannot be seen.
+A skill, agent, MCP server or built-in tool that is a Startup item in a project's sessions but was never used in that project during the Period, or during the 30 days up to its end when the Period is shorter; the system prompt, reminders and instruction files are never one, because their use cannot be seen.
 _Avoid_: unused listing, dead listing, idle skill
 
 **Bare subagent context**:

@@ -3,7 +3,7 @@
 `--session`, `--project` and `--started-since` select the Requests a report counts. Drains and Opportunities also judge those Requests against what the user's history shows, and that part ignores the three filters:
 
 - the Compact threshold, the Bare subagent context and the median first-request context are learned from every Request of the selected Data roots, whatever the Period;
-- whether a Startup item is an Unused startup item is judged on every Session of its Project in the Period.
+- whether a Startup item is an Unused startup item is judged on every Session of its Project in the Period, and over at least the 30 days up to the Period's end. Its cost is still counted in the Period alone. Many items are used every couple of weeks, so a 7-day Period would call them unused.
 
 So `drains list --session <id>` answers "what did this Session waste, judged by my usual habits". Learning from the filtered Requests alone would call almost every item unused in one short Session, and would learn a Compact threshold from too few Requests.
 
