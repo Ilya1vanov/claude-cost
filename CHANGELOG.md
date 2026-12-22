@@ -9,6 +9,70 @@ write a fragment in `changelog.d/` with each change; the release workflow merges
 Older entries use `## vX.Y.Z`; they stay as they are.
 -->
 
+## [1.0.0] - 2026-12-22
+
+### Added
+- `--since` and `--until` take a date or a date with a time (`2026-10-01T21:00`, read in your configured timezone unless it ends in `Z` or an offset), and `--period all` counts your whole history, on every command that has these flags. A date still counts the whole day; an `--until` time is left out.
+- `claude-cost session list` and `claude-cost project list` show your Sessions and Projects with their cost, costliest first (last 7 days, 30 rows; `--top`, `--all`, `--sort`, `--json`). A Session is shown under the Project of its first counted Request. `session show <session>` takes the full id of a Session or of any of its transcripts, and `project show <project>` the printed name, the folder's path or the folder name Claude Code encodes it as. `show --by` splits one of them as on the other nouns.
+- `--session <id>` on `list` and `show` of `startup` and `extensions` narrows the report to one or more Sessions, given by id or the id of any of their transcripts, with their Subagents but not their Side sessions or Forks. stderr echoes `Session:`, and `startup list --json` gains `sessions`.
+- `show` of `startup`, `extensions` and `drains` tells a known item with nothing in the Period or Session from a name it does not know: it exits 0 with an empty result (`--json`: zero figures) and says on stderr when the item was last loaded, used or active. A name used by several kinds anywhere in your history is refused without its `kind/`, also when the Period or filters show only one. On `list`, filters that select nothing together say so on stderr, with when each named Session and Project was last active.
+- `--project <project>` on `list` and `show` of `startup` and `extensions`, and on `session list` and `project list`, narrows the report to the Requests filed under one or more Projects, given as to `project show`; a worktree is a Project of its own. stderr echoes `Project:`, and `startup list --json` gains `projects`.
+- `--started-since <time>` on `list` and `show` of `startup` and `extensions`, and on `session list` and `project list`, leaves out the Sessions that began before it, such as those still running an old config. It takes the same forms as `--since`, and a Session's Subagents follow it. stderr echoes `Started since:`, and `startup list --json` gains `started_since`.
+- `--session`, `--project` and `--started-since` on `drains list` and `drains show` narrow each finding's figures to the Requests they select, while Drains and Opportunities are still judged as without them: the learned figures, such as the Compact threshold, come from your whole history, and which Startup items are unused is judged on every Session of the Project. A finding with nothing selected is left out of the list, and `show` leaves out the detail line and table. stderr echoes `Session:`, `Project:` and `Started since:`.
+- Every `list` sorts by up to three keys: repeat `--sort`, the first key ranking first, each with an optional `:asc` or `:desc` (`claude-cost startup list --sort uses:asc --sort cost:desc`). stderr shows every key and direction (`Sort: uses asc, cost desc`). A comma, an unknown key or direction, a fourth key or the same key twice exits 2.
+- A removed deferred tool, MCP or built-in, is now charged until the next compaction, like a removed server. It used to be charged to the end of the Session or Subagent.
+- After a compaction, an MCP server or deferred tool is charged only if it is in the rebuilt prompt: one that is missing stops there even without a recorded removal, and one that comes back is charged again, tool definitions included. Its tokens stay those of one copy. These costs can fall or rise, for past Periods too.
+- The first `claude-cost ingest` after the update reads every transcript still on disk again, once. History from transcripts that are gone keeps its figures, apart from two changes under Fixed that need no transcript: the name rate and a stored server removal.
+- `claude-cost startup list --by plugin` prints one row per Plugin with everything it loads (skills, agents and MCP servers), so you can weigh turning it off as one decision. A server whose name fits two Plugins alike (`a-b` and `a_b`) is shown under its whole name. Items of no Plugin are the `(none)` row, printed with `--include-none`. Text that a Plugin's hooks add at the start is not counted.
+- `claude-cost startup show mcp/<server>` lists each tool's uses in the Period and its last use in all history, so you can find the tools to deny. `startup show --json` and `startup list --json` give them as `uses` and `last_used` in an MCP server's `tools`. Where the transcript of an older call is gone, its tool is unknown, and a tool of that server with no use that can be told shows `—` (`null`) instead of 0. Run `claude-cost ingest` once after the update: it reads your transcripts again to name the stored calls.
+- `claude-cost startup show reminders` lists each type of reminder with its tokens and cost, and the deny rules of auto mode as a part of their own, `deny_rules` (`--json`: `parts`). The first `claude-cost ingest` after the update reads every transcript still on disk again, once; where a transcript is gone, its auto mode reminder stays one part.
+- `startup show <item> --by DIM` shows the item's tokens in each row (`est_tokens` in `--json`), so you can see where a skill's description is cut short.
+
+### Changed
+- `startup list --json` gives `period.start` and `period.end` as a time with its offset when you give one, and as null with `--period all`.
+- The Explore page over a short date range and `show --by` over a short Period no longer load every Request in the store, so they stay quick as your history grows. Their figures are unchanged.
+- Project names are unique everywhere they are shown: two worktrees with the same repo and worktree name are told apart by the parent folder (`work/repo (fix)`), and a folder inside a worktree is shown as `repo (fix)`, with `/folder` added only to tell it apart.
+- A text table keeps one line per row: any run of whitespace in a cell, line breaks included, prints as one space.
+- **BREAKING** `--sort` given more than once now sorts by every key; before, the last one won.
+- **BREAKING** `--sort ""`, and `drains list --sort 'detector order'`, now exit 2; both used to give the default order. Leave `--sort` out instead.
+- `show --by branch` on `startup`, `extensions`, `drains`, `session` and `project` leaves out the `(none)` row (Requests with no branch recorded) by default, in `--json` too. stderr gives its cost and Requests, `--include-none` prints it again, and shares stay shares of the full total.
+- `--by` on `extensions list`, `session list`, `project list` and `drains list` still exits 2, and the error now names the `show <item> --by` command to use instead.
+- `startup show <item> --by DIM` is much faster on a large store; its cost, Requests and share are unchanged.
+- **BREAKING** Flags go after the subcommand: write `claude-cost startup list --top 3`, not `claude-cost startup --top 3 list`. A flag before it exits 2 and says to put it after.
+- **BREAKING** Flags are no longer shortened: write `--since`, not `--sin`. A shortened flag exits 2 and names the full one, or each it could be.
+- The help of every noun lists its subcommands one per line.
+- **BREAKING** `startup list --json`, with or without `--by plugin`, lists every sort key in `sort`, the default one included, and no longer has `order`. Before: `"sort": "uses", "order": "asc"`. Now: `"sort": [{"key": "uses", "direction": "asc"}]`.
+- **BREAKING** `claude-cost drains list` and `drains show` cover the last 7 days by default, like every other command, instead of all time, so Drains you have fixed drop out. Use `--period all` for all time. Over any Period, `drains list` now leaves out a finding that covers no Request; `--period all` without `--session`, `--project` or `--started-since` still lists every finding.
+- **BREAKING** `drains list` and `drains show` with `--until` but no `--since` now exit 2, as on other commands. For everything up to a day, give `--since` an early date: `--since 2000-01-01 --until 2026-10-31`.
+- An Unused startup item is now one not used in its Project in the Period, nor in the 30 days up to the Period's end when the Period is shorter, on the command line and the dashboard. An item you use every couple of weeks is no longer called unused over 7 days. Its cost is still counted in the Period alone.
+- **BREAKING** The finding id `unused-listing` is now `unused-startup-item`, in `drains list`, `drains show`, `--json` and dashboard links. Update scripts and bookmarks: `claude-cost drains show unused-listing` exits 2, and the old `/findings/unused-listing` page is not found; both name the new id.
+- **BREAKING** `show --by project` (on `session`, `startup`, `extensions` and `drains`) prints each Project by the name `project list` prints, which `--project` takes, instead of the encoded folder name. In `--json`, `project` is now that name and the new `key` field holds the encoded folder name: scripts that read `project` for the encoded name should read `key`.
+- **BREAKING** `claude-cost skills --help` exits 2, like `claude-cost skills`, and names `claude-cost extensions list --kind skill`.
+
+### Removed
+- `claude-cost extensions` without `list`: use `claude-cost extensions list`.
+- `claude-cost startup` without `list`: use `claude-cost startup list`.
+- `claude-cost drains` without a subcommand: use `claude-cost drains list`, or `claude-cost drains show <id>` for a finding's formula, detail and rows.
+- `claude-cost prices` without a subcommand: use `claude-cost prices list`.
+- `claude-cost config` without a subcommand: use `claude-cost config list`.
+- `claude-cost skills`: use `claude-cost extensions list --kind skill`. Its table has a `kind` and a `name` column instead of `skill`, and `--json` gives `kind` and `name` instead of `skill`.
+- `--order` on every `list`: write the direction on the key, `--sort KEY:asc` or `--sort KEY:desc`. It exits 2 and says so. `drains list` has no default sort column: drop a bare `--order asc`, which changed nothing. A bare `--order desc` reversed the detector order, which no key reproduces, so drop it or choose a key (`--sort avoidable:desc` ranks by avoidable spend).
+
+### Fixed
+- The `--help` examples of `spotlight create`, `add`, `remove` and `restore` use full Session ids, so a copied one has the right shape, and the `restore` example names an Auto-spotlight, the only kind it works on.
+- A Project whose transcripts include one that started in another folder (a worktree's that began in the main repo) is named after its own folder.
+- A Project no longer takes another Project's folder as its own when one Session is filed under both, so each has its own name and path.
+- `startup list --sort last_loaded` sorts by the day it shows, so rows with the same date are ordered by the next key instead of by the hidden time of day.
+- `prices list --sort note` puts rows with a blank note last, in either direction, instead of first.
+- The estimate for the names of deferred tools is corrected. A name such as `mcp__<server>__<tool>` takes many more tokens than other text of its length, so it is now counted at 1.7 characters per token on Claude 4.7 and later and 2.55 on older models, instead of 2.8 and 3.6. MCP server and built-in tool Startup costs and tokens can rise, and Unaccounted tokens fall, for past Periods too. A description sent after a name is now counted as well, at the usual rate, for transcripts still on disk. Other items keep their token estimates; where names now fill more of the prompt their cost can move slightly. MCP result cost is unchanged.
+- An MCP server removed during a Session is now charged until the next compaction, or to the end of the Session or Subagent when there is none. It used to stop at the removal, though its text stays in the prompt and later requests still pay for it. MCP costs can rise, for past Periods too.
+- In Explore, the "sessions" link of a date row shows the same cost and requests as the row when a Drain or Opportunity filter is on. The link keeps the dates the row was judged over (`judged=` in its URL) until you choose other dates or remove the Date filter.
+- The Unused startup item Drain's "Used elsewhere" column counts uses over the days "unused" is judged by, at least 30 up to the end of the Period. Over a short Period an item another Project used last week showed 0, as if it could be removed everywhere.
+- `claude-cost drains list` and `drains show` say on stderr that avoidable figures are not additive, as `drains` alone did before it was removed. stdout and `--json` are unchanged.
+- `claude-cost drains show unused-listing` suggests your own command with only the id replaced, so your other flags are not lost.
+- With a Date filter, Explore and its Sessions page now find Drains and Opportunities over the filtered days, as `drains show` does for the same Period, instead of over all time. So an item not used in those days, nor in the 30 days up to the last one, is an Unused startup item there too. Dates with gaps between them are judged as one Period, from the first to the last. A Sessions page opened from a date row is judged over the dates of the row's view instead.
+- The Timeline of a Session with many Subagents loads in a fraction of the time. It used to look up every Subagent, Side session and Fork again for each Subagent, so the time grew with the square of their number; it now reads them once. The Timeline itself is unchanged.
+
 ## [0.12.0] - 2026-12-21
 
 ### Changed

@@ -1,4 +1,0 @@
-### Changed
-- **BREAKING** `claude-cost drains list` and `drains show` cover the last 7 days by default, like every other command, instead of all time, so Drains you have fixed drop out. Use `--period all` for all time. Over any Period, `drains list` now leaves out a finding that covers no Request; `--period all` without `--session`, `--project` or `--started-since` still lists every finding.
-- **BREAKING** `drains list` and `drains show` with `--until` but no `--since` now exit 2, as on other commands. For everything up to a day, give `--since` an early date: `--since 2000-01-01 --until 2026-10-31`.
-- An Unused startup item is now one not used in its Project in the Period, nor in the 30 days up to the Period's end when the Period is shorter, on the command line and the dashboard. An item you use every couple of weeks is no longer called unused over 7 days. Its cost is still counted in the Period alone.

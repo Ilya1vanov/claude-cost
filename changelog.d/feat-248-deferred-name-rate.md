@@ -1,8 +1,0 @@
-### Added
-- A removed deferred tool, MCP or built-in, is now charged until the next compaction, like a removed server. It used to be charged to the end of the Session or Subagent.
-- After a compaction, an MCP server or deferred tool is charged only if it is in the rebuilt prompt: one that is missing stops there even without a recorded removal, and one that comes back is charged again, tool definitions included. Its tokens stay those of one copy. These costs can fall or rise, for past Periods too.
-- The first `claude-cost ingest` after the update reads every transcript still on disk again, once. History from transcripts that are gone keeps its figures, apart from two changes under Fixed that need no transcript: the name rate and a stored server removal.
-
-### Fixed
-- The estimate for the names of deferred tools is corrected. A name such as `mcp__<server>__<tool>` takes many more tokens than other text of its length, so it is now counted at 1.7 characters per token on Claude 4.7 and later and 2.55 on older models, instead of 2.8 and 3.6. MCP server and built-in tool Startup costs and tokens can rise, and Unaccounted tokens fall, for past Periods too. A description sent after a name is now counted as well, at the usual rate, for transcripts still on disk. Other items keep their token estimates; where names now fill more of the prompt their cost can move slightly. MCP result cost is unchanged.
-- An MCP server removed during a Session is now charged until the next compaction, or to the end of the Session or Subagent when there is none. It used to stop at the removal, though its text stays in the prompt and later requests still pay for it. MCP costs can rise, for past Periods too.
