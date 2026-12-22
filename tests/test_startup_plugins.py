@@ -194,3 +194,9 @@ def test_a_server_that_two_plugins_names_fit_alike_keeps_its_whole_name(root, co
 def test_the_longest_plugin_name_that_fits_still_wins_beside_a_tie(root, configure):
     _session(root, "s1", skills=("a-b:x", "a_b:y", "a-b-c:z"), servers=("plugin:a-b-c:t",))
     assert _plugins(configure(root))["a-b-c"]["items"] == 2
+
+
+def test_a_call_that_fits_two_skills_of_a_row_counts_once(root, configure):
+    _session(root, "s1", skills=("review", "apps/web:review"), calls=[("Skill", {"skill": "review"})])
+    row = _plugins(configure(root), "--include-none", "--kind", "skill")["(none)"]
+    assert (row["items"], row["used"], row["uses"]) == (2, 1, 1)

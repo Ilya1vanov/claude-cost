@@ -47,14 +47,12 @@ class Usage:
         return self.of_all([(kind, name)])
 
     def of_all(self, items: list[tuple[str, str]]) -> tuple[int, int]:
-        """(Sessions that used any of the (kind, name) `items`, their uses added up)."""
-        sessions: set[str] = set()
-        uses = 0
-        for kind, name in items:
-            for n in {name, *_suffixes(name)} if kind == "skill" else {name}:
-                sessions |= self._sessions.get((kind, n), set())
-                uses += self._uses.get((kind, n), 0)
-        return len(sessions), uses
+        """(Sessions that used any of the (kind, name) `items`, their uses added up). A call that
+        fits two of the items (skills `review` and `apps/web:review`) counts once."""
+        names = {(kind, n) for kind, name in items
+                 for n in ((name, *_suffixes(name)) if kind == "skill" else (name,))}
+        sessions = set().union(*(self._sessions.get(k, ()) for k in names))
+        return len(sessions), sum(self._uses.get(k, 0) for k in names)
 
 
 def mcp_tools(conn: sqlite3.Connection, lo: float, hi: float) -> dict[str, dict[str | None, tuple[int, float]]]:
