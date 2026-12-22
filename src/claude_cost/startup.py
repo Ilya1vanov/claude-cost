@@ -9,7 +9,7 @@ The names of deferred tools take more tokens per character than other text (ADR-
 the rest of the prompt but are counted and summed as a zone of their own, `names`.
 
 Ingest prices that once, for the Streams it changed (`refresh`), and stores it by segment: the
-items of one Stream and zone loaded and removed at the same moments share a segment, and each
+items of one Stream and zone that start and stop counting at the same moments share a segment, and each
 Request keeps its characters per zone and a running sum of the Stream's cost per character. The
 reads (`report`, `charge_items`) take a segment's cost per character over a Period from those sums.
 `price_slice` (Explore) prices a slice of Requests whose costs a filter narrowed, so it cannot use
@@ -27,7 +27,7 @@ from . import tokens
 from . import usage as usage_ledger
 from .startup_records import base_part
 from .session_filters import split_stems_sql, unfiltered
-from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL
+from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL, compaction_times
 from .tokens import chars_per_token, estimate_tokens
 
 KINDS = ("system", "tool", "mcp", "skill", "agent", "instructions", "reminders")
@@ -153,10 +153,19 @@ def _split(req, front: float, rest: float, names: float) -> tuple[float, float, 
     return costs[0], costs[1] - named, named
 
 
-def _live_parts(rows) -> tuple[list[dict], int]:
+def _end(loaded: float, removals: list[float], compactions: list[float]) -> float:
+    """When a part loaded at `loaded` stops counting. A removal does not take its text out of the
+    prompt: the Stream's next compaction after the removal does (ADR-0015). Infinity when the part
+    is not removed or the Stream does not compact afterwards."""
+    removed = min((t for t in removals if t > loaded), default=float("inf"))
+    return min((t for t in compactions if t > removed), default=float("inf"))
+
+
+def _live_parts(rows, compactions) -> tuple[list[dict], int]:
     """A Stream's parts that carry text, each with the time it stops counting (`end`, infinity
     while it is loaded), and the length of its first prompt. A tool defined in full is never also
-    counted as a deferred name; the first prompt is no Startup item."""
+    counted as a deferred name; the first prompt is no Startup item. `compactions()` gives the
+    Stream's compaction times; only a Stream with a removal asks for them."""
     removed: dict[tuple[str, str], list[float]] = {}
     defined, loaded, prompt = set(), [], 0
     for kind, name, part, zone, ts, chars in rows:
@@ -171,13 +180,12 @@ def _live_parts(rows) -> tuple[list[dict], int]:
             loaded.append((kind, name, part, zone, ts, chars))
             if part.startswith("definition"):
                 defined.add((kind, name, _sub(part)))
+    times = compactions() if removed else []
     parts = []
     for kind, name, part, zone, ts, chars in loaded:
         if part.startswith("deferred") and (kind, name, _sub(part)) in defined:
             continue
-        end = float("inf")
-        if (kind, name) in removed:  # it stops counting at the first removal after it was loaded; a return is a part of its own
-            end = min((t for t in removed[kind, name] if t > ts), default=end)
+        end = _end(ts, removed.get((kind, name), []), times)  # a return is a part of its own
         parts.append({"kind": kind, "name": name, "part": part, "zone": zone, "ts_epoch": ts,
                       "chars": chars, "end": end})
     return parts, prompt
@@ -404,7 +412,7 @@ def refresh(conn: sqlite3.Connection, streams=None) -> None:
     """Work out the segment tables again for `streams` ((transcript stem, agent id) pairs), or for
     every Stream with Startup items when None. Their rows are replaced, so a Stream whose Requests or
     items are gone ends with none. Call it inside the transaction that changed them: ingest does,
-    for each Stream whose Requests, costs, models, context, agent id or items changed."""
+    for each Stream whose Requests, costs, models, context, agent id, items or compactions changed."""
     if streams is None:
         for table in (*_RATE_TABLES, "startup_segments", "startup_segment_items"):
             conn.execute(f"DELETE FROM {table}")
@@ -446,7 +454,7 @@ def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, s
     reqs = sorted(conn.execute(_STREAM_REQUESTS_SQL, key), key=lambda r: (r["ts_epoch"], r["message_id"]))
     if not rows or not reqs:
         return None
-    parts, prompt = _live_parts(rows)
+    parts, prompt = _live_parts(rows, lambda: compaction_times(conn, stem, agent))
     spans = _Spans(parts, reqs)
     times = [r["ts_epoch"] for r in reqs]
     prefix = {z: [0.0] for z in ZONES}  # prefix[z][i]: the zone's rates of the first i Requests, summed

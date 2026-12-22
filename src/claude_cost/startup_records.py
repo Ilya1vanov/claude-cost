@@ -93,7 +93,7 @@ def _mcp_instructions(att: dict) -> list[Item]:
     items = [Item("mcp", server_key(n), "instructions", "rest", len(b), False)
              for n, b in zip(att.get("addedNames") or [], att.get("addedBlocks") or [])
              if isinstance(n, str) and isinstance(b, str)]
-    # a removal is a part without characters: the server stops counting from its time
+    # a removal is a part without characters: the server stops counting at the next compaction
     return items + [Item("mcp", server_key(n), "removed", "rest", 0, False)
                     for n in att.get("removedNames") or [] if isinstance(n, str)]
 

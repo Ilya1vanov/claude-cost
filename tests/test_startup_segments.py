@@ -9,7 +9,7 @@ import pytest
 from claude_cost import ingest, pricing, startup, store
 from claude_cost.query import Period, QueryService
 
-from helpers import instructions_line, mcp_listing_line, req, skill_listing_line
+from helpers import compact_line, instructions_line, mcp_listing_line, req, skill_listing_line
 from test_unused_listing import HAIKU, _drain, _skill
 
 D29, D30 = datetime.date(2026, 10, 29), datetime.date(2026, 10, 30)
@@ -59,6 +59,7 @@ def test_a_late_connecting_server_a_removal_and_a_return_cost_what_the_report_sa
         req("r5", "2026-10-30T10:20:00Z", cache_read=50_000),
     ], extra_lines=[mcp_listing_line("2026-10-30T10:03:00Z", body),
                     mcp_listing_line("2026-10-30T10:07:00Z", {}, uuid="rm", removed=("srv",)),
+                    compact_line("c1", "2026-10-30T10:08:00Z", 50_000, 10_000),
                     mcp_listing_line("2026-10-30T10:12:00Z", body, uuid="back")])
     svc = service_for(root)
     f = _drain(svc)

@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 
 from claude_cost.query import Period
-from helpers import deferred_tools_line, mcp_listing_line, prompt_snapshot_line, req
+from helpers import compact_line, deferred_tools_line, mcp_listing_line, prompt_snapshot_line, req
 
 T = "2026-10-29T10:0{}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -13,6 +13,11 @@ WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
 # 10_000 tokens at the newer startup rate (2.8 per token).
 SYSTEM = ("x" * 28_000,)
 WRITE, READ = 5e-6, 2e-7
+
+
+def _compacted(uuid, minute):
+    """A compaction half a minute after `minute`."""
+    return compact_line(uuid, T.format(minute).replace(":00Z", ":30Z"), 20_000, 5_000)
 
 
 def _rows(svc, kinds=None, period=WEEK):
@@ -198,7 +203,7 @@ def test_a_store_in_the_previous_shape_migrates_and_reingests_startup_items(root
     raw.commit()
     raw.close()
     conn = store.connect(db)  # migrates
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 16
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 17
     ingest.ingest(conn, [root.path])  # rebuilds by itself, once
     assert _rows(QueryService(conn, "UTC"))[("system", "system prompt")].tokens == 10_000
 
@@ -334,13 +339,14 @@ def test_a_server_that_connects_late_counts_from_the_request_that_first_carries_
     assert row.cost == pytest.approx(tokens * WRITE + tokens * READ)  # written on m2, read on m3; m1 never carried it
 
 
-def test_a_removed_server_stops_counting_from_its_removal(root, service_for):
+def test_a_removed_server_stops_counting_at_the_compaction_after_its_removal(root, service_for):
     reqs = [req("m1", T.format(1), write_5m=12_000), req("m2", T.format(3), cache_read=12_000),
             req("m3", T.format(5), cache_read=12_000)]
     _start(root, reqs=reqs, extra=[mcp_listing_line(T.format(0), {"Gone": "i" * 2_792}),
-                                   mcp_listing_line(T.format(4), {}, removed=("Gone",), uuid="rm")])
+                                   mcp_listing_line(T.format(4), {}, removed=("Gone",), uuid="rm"),
+                                   _compacted("c1", 4)])
     row = _rows(service_for(root))[("mcp", "gone")]
-    assert row.cost == pytest.approx(row.tokens * WRITE + row.tokens * READ)  # m3 came after the removal
+    assert row.cost == pytest.approx(row.tokens * WRITE + row.tokens * READ)  # m3 came after the compaction
 
 
 def test_kind_mcp_narrows_to_servers(root, service_for):
@@ -403,7 +409,8 @@ def test_a_removed_server_that_is_added_again_counts_again_from_its_return(root,
             req("m5", T.format(8), cache_read=11_000)]
     _start(root, reqs=reqs, extra=[mcp_listing_line(T.format(0), {"Gone": "i" * 2_792}),
                                    mcp_listing_line(T.format(4), {}, removed=("Gone",), uuid="rm"),
-                                   mcp_listing_line(T.format(6), {"Gone": "i" * 2_792}, uuid="back")])
+                                   mcp_listing_line(T.format(6), {"Gone": "i" * 2_792}, uuid="back"),
+                                   _compacted("c1", 4)])
     row = _rows(service_for(root))[("mcp", "gone")]
     assert row.cost == pytest.approx(2 * (row.tokens * WRITE + row.tokens * READ))  # m3 fell in between
 
@@ -414,7 +421,8 @@ def test_a_server_removed_twice_stops_counting_both_times(root, service_for):
     _start(root, reqs=reqs, extra=[mcp_listing_line(T.format(0), {"Gone": "i" * 2_792}),
                                    mcp_listing_line(T.format(4), {}, removed=("Gone",), uuid="rm"),
                                    mcp_listing_line(T.format(6), {"Gone": "i" * 2_792}, uuid="back"),
-                                   mcp_listing_line(T.format(8), {}, removed=("Gone",), uuid="rm2")])
+                                   mcp_listing_line(T.format(8), {}, removed=("Gone",), uuid="rm2"),
+                                   _compacted("c1", 4), _compacted("c2", 8)])
     row = _rows(service_for(root))[("mcp", "gone")]
     assert row.cost == pytest.approx(row.tokens * WRITE + row.tokens * WRITE)  # m1 and m4 wrote it; m5 is after
 
@@ -429,7 +437,7 @@ def test_a_server_removed_and_added_in_one_record_keeps_counting(root, service_f
     reqs = [req("m1", T.format(1), write_5m=50_000), req("m2", T.format(3), cache_read=50_000)]
     _start(root, reqs=reqs, extra=[
         mcp_listing_line(T.format(0), {"x": "i" * 2_800}),
-        mcp_listing_line(T.format(2), {"x": "j" * 5_600}, uuid="again", removed=("x",))])
+        mcp_listing_line(T.format(2), {"x": "j" * 5_600}, uuid="again", removed=("x",)), _compacted("c1", 2)])
     row = _rows(service_for(root))[("mcp", "x")]
     chars = len("## x\n")
     assert row.cost == pytest.approx((2_800 + chars) / 2.8 * WRITE + (5_600 + chars) / 2.8 * READ)

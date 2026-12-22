@@ -2,6 +2,8 @@
 the findings, so each formula is written once. All assume `requests` aliased `r`."""
 from __future__ import annotations
 
+import sqlite3
+
 # Cost components: (display name, `requests` column). The one list everything derives from.
 COMPONENTS = (("input", "cost_input"), ("output", "cost_output"),
               ("cache write (5m)", "cost_cache_write_5m"),
@@ -34,6 +36,14 @@ AGENT_TYPES_SQL = (  # Subagents of an agent type: named, plugin or built in; no
 RUN_IN_BOUNDS_SQL = ("(r.session_id, a.agent_id) IN (SELECT q.session_id, s.agent_id FROM requests q "
                      "JOIN request_surface s ON s.message_id = q.message_id "
                      "WHERE q.ts_epoch >= ? AND q.ts_epoch < ?)")
+
+
+def compaction_times(conn: sqlite3.Connection, stem: str, agent: str) -> list[float]:
+    """When one Stream compacted, in time order; `agent` '' is the Session's own requests."""
+    return sorted(r[0] for r in conn.execute(
+        "SELECT ts_epoch FROM compactions WHERE stem = ?" if not agent else
+        "SELECT ts_epoch FROM subagent_compactions WHERE stem = ? AND agent_id = ?",
+        (stem,) if not agent else (stem, agent)))
 
 
 def context_tokens(input: int, cache_read: int, write_5m: int, write_1h: int) -> int:

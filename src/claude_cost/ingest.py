@@ -25,7 +25,7 @@ from . import cache, compact, computed_results, ownership, pricing, sources, spo
 from .startup_records import server_key
 from .localtime import price_day
 from .spotlights import PROMPT_LIMIT
-from .sql import COMPONENTS, CONTEXT_SQL, NOT_ADVISOR_SQL
+from .sql import COMPONENTS, CONTEXT_SQL, NOT_ADVISOR_SQL, compaction_times
 from .tokens import estimate_tokens
 
 
@@ -679,10 +679,7 @@ def _recompute_mcp(conn: sqlite3.Connection, streams: set[tuple[str, str]]) -> N
             "WHERE m.stem = ? AND m.agent_id = ? ORDER BY m.ts_epoch", (stem, agent)).fetchall()
         if not results:
             continue
-        compacts = sorted(r[0] for r in conn.execute(
-            "SELECT ts_epoch FROM compactions WHERE stem = ?" if not agent else
-            "SELECT ts_epoch FROM subagent_compactions WHERE stem = ? AND agent_id = ?",
-            (stem,) if not agent else (stem, agent)))
+        compacts = compaction_times(conn, stem, agent)
         times = [r[0] for r in results]
         rows = []
         for mid, ts, ctx, model in reqs:

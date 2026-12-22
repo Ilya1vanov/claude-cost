@@ -10,7 +10,7 @@ import pytest
 from claude_cost import cli
 
 from conftest import NOW
-from helpers import (ingested_main, agent_listing_line, instructions_line, mcp_listing_line, page_rows, prompt_snapshot_line, req,
+from helpers import (compact_line, ingested_main, agent_listing_line, instructions_line, mcp_listing_line, page_rows, prompt_snapshot_line, req,
                      skill_listing_line, tool_use_line)
 
 # claude-opus-5-5 per token: input 4e-6, 1h write 8e-6, read 2e-7. A skill listing line is
@@ -166,13 +166,14 @@ def test_the_table_shows_top_25_then_one_row_for_the_rest(root, service_for):
     assert f.table.rows[25][0] == "2 more startup items"
 
 
-def test_a_removed_server_stops_counting_from_the_removal(root, service_for):
+def test_a_removed_server_stops_counting_at_the_compaction_after_its_removal(root, service_for):
     root.write_transcript("p", "s1", [
         req("s1-1", "2026-10-30T10:00:00Z", write_1h=1000),
         req("s1-2", "2026-10-30T10:05:00Z", cache_read=1_000_000),
         req("s1-3", "2026-10-30T10:10:00Z", cache_read=1_000_000),
     ], extra_lines=[mcp_listing_line("2026-10-30T09:59:00Z", {"srv": "x" * 28_000}),
-                    mcp_listing_line("2026-10-30T10:07:00Z", {}, uuid="rm", removed=("srv",))])
+                    mcp_listing_line("2026-10-30T10:07:00Z", {}, uuid="rm", removed=("srv",)),
+                    compact_line("c1", "2026-10-30T10:08:00Z", 50_000, 10_000)])
     f = _drain(service_for(root))
     assert {r.message_id for r in f.requests} == {"s1-1", "s1-2"}
 

@@ -8,7 +8,7 @@ import pytest
 from claude_cost import ingest, root_ops, store
 from claude_cost.query import Period, QueryService
 
-from helpers import DataRoot, mcp_listing_line, prompt_snapshot_line, req, skill_listing_line
+from helpers import compact_line, DataRoot, mcp_listing_line, prompt_snapshot_line, req, skill_listing_line
 
 D29, D30 = datetime.date(2026, 10, 29), datetime.date(2026, 10, 30)
 SNAPSHOT = prompt_snapshot_line("2026-10-29T09:00:00Z", system=("x" * 28_000,), tools=[
@@ -25,7 +25,8 @@ def _cut(root):
 
 
 def _mcp_return(root):
-    """srv is loaded with its tools in the snapshot, its instructions are listed, removed and listed again."""
+    """srv is loaded with its tools in the snapshot, its instructions are listed, removed, dropped by a
+    compaction and listed again."""
     body = {"srv": "i" * 28_000}
     root.write_transcript("p", "s1", [
         req("r1", "2026-10-30T10:00:00Z", write_1h=40_000),
@@ -36,6 +37,7 @@ def _mcp_return(root):
     ], extra_lines=[SNAPSHOT.replace("2026-10-29T09:00:00Z", "2026-10-30T09:00:00Z"),
                     mcp_listing_line("2026-10-30T10:03:00Z", body),
                     mcp_listing_line("2026-10-30T10:07:00Z", {}, uuid="rm", removed=("srv",)),
+                    compact_line("c1", "2026-10-30T10:08:00Z", 50_000, 10_000),
                     mcp_listing_line("2026-10-30T10:12:00Z", {"srv": "i" * 30_000}, uuid="back")])
 
 

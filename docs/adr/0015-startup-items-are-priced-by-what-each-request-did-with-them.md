@@ -4,6 +4,8 @@ The Startup context sits at the front of the prompt, so a request normally reads
 
 Unused startup item shows one avoidable figure rather than a range: the item's Startup context cost, plus the Prompt tier surcharge its removal would have saved. The reads and writes are recorded in the transcripts, so what is left to estimate is mainly the item's token count (ADR-0016). That is why ADR-0006's objection to one figure, that it mixes measured reads with modelled effects, does not apply here.
 
+A removed MCP server is not out of the prompt: its text stays until a compaction rebuilds the prompt (#251), and every Request until then pays for it. So a removal ends the server's parts at the Stream's next compaction after it, and never when the Stream does not compact again. A Subagent is its own Stream and follows its own compactions. A server that returns before then is in the prompt twice: both copies are charged, while its tokens per start stay the size of one. This was measured for server instructions and deferred tool names; the server's tool definitions follow the same rule without a measurement of their own.
+
 ## Considered Options
 
 - **An equal share of each request's input cost**, as MCP result cost does (ADR-0012): simpler, but it charges Startup items for writing new conversation text, and a write costs many times a read.
@@ -13,4 +15,5 @@ Unused startup item shows one avoidable figure rather than a range: the item's S
 
 - Startup context cost and Extension spend answer different questions about the same skill, agent or MCP server, and are never summed.
 - A definition loaded through tool search is a cost of use and is left out; an MCP server that connects late counts from the request that first carries it.
+- A compaction alone ends nothing: only a recorded removal does, so a Stream whose transcript is gone keeps its figures.
 - The Drain was called Unused listing. Its id stays `unused-listing` in JSON and URLs until the next major release, because it is public API.
