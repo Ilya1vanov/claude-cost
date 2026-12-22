@@ -47,7 +47,15 @@ Done when `ingest` has exited 0 and you know the folder and the filters.
 
 ## 2. Start the "before" Session
 
-Not written yet. Go on to step 3.
+Change no settings until this step is done. A one-prompt Session shows what a fresh Session loads, so start one now to compare with in step 8. Ask the user which permission mode they usually work in (`manual`, `auto`, `acceptEdits` or `plan`): the cost of deny rules depends on it.
+
+For each Data root under review, in the Project folder this session is in, run with a new id from `uv run --no-project python -c "import uuid; print(uuid.uuid4())"`:
+```
+cd <project folder> && CLAUDE_CONFIG_DIR=<root path> claude -p "Reply with OK." --session-id <uuid> --permission-mode <mode> < /dev/null
+```
+`<root path>` is the path `claude-cost root list` shows. For the default `~/.claude`, start the command with `env -u CLAUDE_CONFIG_DIR claude` instead: the variable stays unset. If you can't run it, give the user the commands to run in a terminal and wait for them.
+
+Done when each command has answered and you have written in your reply its folder, Data root, mode and id.
 
 ## 3. List every item
 
@@ -261,8 +269,84 @@ Ask which recommendations to apply, by row number. Done when the user has answer
 
 ## 7. Show all diffs, then apply the approved ones
 
-Not written yet. Change no settings: stop after step 6.
+If the user approved nothing, change nothing and go to the `/doctor` suggestion that ends step 8.
+
+### Pick each file
+
+Rows are merged over Data roots. Find the roots that load an item, and their paths:
+```
+claude-cost startup show <kind/name> --since 30d --by root --json
+claude-cost root list --json
+```
+Add the filters to the first. For a Plugin, ask about one of its items.
+
+- **One project:** its `.claude/settings.local.json`, which affects only this user.
+- **The whole team,** only when the user says so: the project's `.claude/settings.json`.
+- **Every project:** `settings.json` in the folder of each Data root being changed.
+- **Managed settings** (`/Library/Application Support/ClaudeCode/` on macOS, `/etc/claude-code/` on Linux): leave them unwritten. When they enable the item, tell the user, who has to take it to whoever manages them.
+
+A `claude mcp` command changes config too: prefix it with `CLAUDE_CONFIG_DIR=<root path>` as in step 2, and run one with `--scope local` or `project` in the project's folder. `claude mcp add` needs the server's own settings, which may hold secrets: give the user the command with blanks to run. `/mcp disable` is also theirs to type.
+
+### Show, then apply
+
+Check that each file to change is valid JSON, which prints none of its values:
+```
+uv run --no-project python -m json.tool <file> /dev/null
+```
+Leave a file that fails as it is, and tell the user.
+
+In one reply, show every diff and command, grouped by file and numbered by the item's row. A diff holds only the keys you add, change or remove; other keys' values stay out of your replies. Ask the user to switch to Manual mode (`Shift+Tab`; from auto, one press), so Claude Code asks before each edit, and to say which numbers to accept or reject.
+
+A change for one project shows only in a Session started in that folder. Before applying, run step 2 in each folder and Data root an accepted change reaches that has no "before" Session yet.
+
+Then apply only the accepted ones, with one write per file. Merge: add keys to objects such as `skillOverrides`, append to lists such as `permissions.deny`, and keep everything else. Run the JSON check again after each write.
+
+Done when every accepted change is applied, or reported to the user with why not.
 
 ## 8. Start the "after" Session and report the difference
 
-Not written yet.
+For each "before" Session, run the same command again in the same folder, Data root and mode, with a new id. Then run `claude-cost ingest`.
+
+Save this as `<folder>/compare.py`:
+```python
+# compare.py
+import json, subprocess, sys
+from fnmatch import fnmatchcase
+cost, before, after, *removed = sys.argv[1:]
+
+def parts(session):
+    """The Session's items and MCP tools ("mcp/<server> <tool>") with their tokens."""
+    command = [cost, "startup", "list", "--session", session, "--all", "--json", "--period", "all"]
+    done = subprocess.run(command, capture_output=True, text=True)
+    found = {}
+    for item in [] if done.returncode else json.loads(done.stdout)["items"]:
+        name = f"{item['kind']}/{item['name']}"
+        found[name] = (item["est_tokens"], True)
+        for tool in item.get("tools", []):
+            found[f"{name} {tool['name']}"] = (tool["est_tokens"], False)
+    if not found:
+        sys.exit(f"nothing listed for Session {session}: did it answer, and did ingest run?\n{done.stderr}")
+    return found
+
+old, new = parts(before), parts(after)
+was, now = (sum(tokens for tokens, item in side.values() if item) for side in (old, new))
+print(f"total: ~{was} -> ~{now} ({now - was:+d}) estimated tokens")
+for name in sorted(old.keys() | new.keys()):
+    if name not in new:
+        print(f"gone: {name} ~{old[name][0]}")
+    elif name not in old:
+        print(f"new: {name} ~{new[name][0]}")
+    elif old[name][1] and old[name][0] != new[name][0]:
+        print(f"changed: {name} ~{old[name][0]} -> ~{new[name][0]}")
+for wanted in removed:
+    hits = [name for name in old if name == wanted or fnmatchcase(name, wanted)]
+    verdict = "still there" if any(name in new for name in hits) else "gone"
+    print(f"removed {wanted}: {verdict if hits else 'not in the before Session, so not confirmed'}")
+```
+Run it once per pair, naming everything the accepted changes should remove there: items as in the review, a Plugin's items one by one, and denied MCP tools as `"mcp/<server> <group>"` such as `"mcp/<server> list_*"`.
+```
+uv run --no-project python <folder>/compare.py claude-cost <before uuid> <after uuid> "<kind/name>"
+```
+A server that connects late can be missing from a one-prompt Session: when an item you did not change is `gone` or `new`, run that pair's "after" Session again, and compare once more.
+
+Report each pair's before and after totals as Estimated figures (`~`), and the verdict on each removed item, saying plainly which are still there or not confirmed. Then suggest that the user runs `/doctor`, and `/doctor prompt-audit` if their Claude Code is 2.1.283 or later.
