@@ -600,7 +600,8 @@ def _slice(conn, tz, spec: ExploreSpec, extra: tuple[str, ...] = (), findings=No
     read; `lookup` adds Requests to look up wherever they are, which are never among the items."""
     used = {spec.group, *spec.filters, *extra}
     if findings is not None:  # several finding dimensions share one pipeline run
-        findings = functools.cache(findings)
+        days = spec.date_range()  # "unused" is judged over the Date filter's first to last day (#272)
+        findings = functools.cache(functools.partial(findings, *days) if days else findings)
     bounds = span(tz, spec, period)
     selected = _items(conn, tz, bounds, only)
     by_id = {i.message_id: i for i in selected}
