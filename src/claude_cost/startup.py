@@ -309,16 +309,17 @@ def _median(counts: list[tuple[int, int]]) -> float:
     return (picked[0] + picked[1]) / 2 if picked[0] != picked[1] else picked[0]
 
 
-def plugin_of(kind: str, name: str, known: list[tuple[str, str]]) -> str | None:
+def plugin_of(kind: str, name: str, known: list[tuple[str, str | None]]) -> str | None:
     """The Plugin that brings the item, by its name, or None. A skill or an agent is
     `<plugin>:<name>`; a first part with a `/` is a skill scoped to a folder. An MCP server is
     `plugin_<plugin>_<server>` as `server_key` writes it, which hides where the Plugin's name ends:
-    the longest `known` (key, name) that fits wins, and with none the whole server name is taken."""
+    the longest `known` (key, name) that fits wins. With none, or when the name there is None (more
+    than one Plugin has the key), the whole server name is taken."""
     if kind in ("skill", "agent"):
         head, colon, _ = name.partition(":")
         return head if head and colon and "/" not in head else None
     if kind == "mcp" and name.startswith("plugin_"):
-        return next((plugin for key, plugin in known if name.startswith(f"plugin_{key}_")), name)
+        return next((plugin for key, plugin in known if name.startswith(f"plugin_{key}_")), None) or name
     return None
 
 
@@ -326,7 +327,11 @@ def _plugin_groups(names: dict[int, tuple[str, str]], kinds) -> dict[int, str | 
     """Item id -> its Plugin, for the items of `kinds`. The known Plugins come from every skill and
     agent in the store, so no filter changes which Plugin a server belongs to."""
     plugins = {p for kind, name in names.values() if kind != "mcp" and (p := plugin_of(kind, name, []))}
-    known = sorted(((server_key(p), p) for p in plugins), key=lambda k: (-len(k[0]), k))
+    keys: dict[str, str | None] = {}  # None: Plugins whose names a server's name cannot tell apart
+    for p in plugins:
+        key = server_key(p)
+        keys[key] = None if key in keys else p
+    known = sorted(keys.items(), key=lambda k: (-len(k[0]), k[0]))
     return {item: plugin_of(kind, name, known) for item, (kind, name) in names.items()
             if kinds is None or kind in kinds}
 

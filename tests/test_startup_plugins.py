@@ -180,3 +180,17 @@ def test_help_says_hook_text_is_left_out(root, configure, capsys):
     text = " ".join(capsys.readouterr().out.split())
     assert "hooks add at the start is not counted" in text
     assert "costs add up to less than those of all items" in text
+
+
+@pytest.mark.parametrize("extra", [(), ("a:z",)], ids=["alone", "beside a shorter name"])
+def test_a_server_that_two_plugins_names_fit_alike_keeps_its_whole_name(root, configure, extra):
+    # `a-b` and `a_b` are both stored as a_b in a server's name, so neither can be told to own it
+    _session(root, "s1", skills=("a-b:x", "a_b:y", *extra), servers=("plugin:a_b:t",))
+    rows = _plugins(configure(root))
+    assert set(rows) == {"a-b", "a_b", "plugin_a_b_t", *(name.split(":")[0] for name in extra)}
+    assert all(row["items"] == 1 for row in rows.values())
+
+
+def test_the_longest_plugin_name_that_fits_still_wins_beside_a_tie(root, configure):
+    _session(root, "s1", skills=("a-b:x", "a_b:y", "a-b-c:z"), servers=("plugin:a-b-c:t",))
+    assert _plugins(configure(root))["a-b-c"]["items"] == 2

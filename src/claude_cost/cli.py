@@ -1331,7 +1331,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                 help="one row per Plugin instead of one per item, with everything it loads: its "
                                      "skills, agents and MCP servers. tokens is the median per start of their sum, "
                                      "loaded and used count Sessions, and items of no Plugin are the (none) row. "
-                                     "A server whose Plugin has no skill or agent is shown under its whole name. "
+                                     "A server whose Plugin has no skill or agent, or whose name fits two Plugins alike "
+                                     "(a-b and a_b), is shown under its whole name. "
                                      "Text that a Plugin's hooks add at the start is not counted")
     add_include_none(p_startup_list, by=("plugin",), unit="items")
     p_startup_show = add_cmd(
