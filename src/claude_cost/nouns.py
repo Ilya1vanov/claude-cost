@@ -74,6 +74,13 @@ class SortKey:
 
 
 @dataclass(frozen=True)
+class FilterValues:
+    """The Session filter values as the command line gave them; a field is None when its flag was not
+    given. `open_scope` looks them up and turns them into `SessionFilters`."""
+    sessions: Sequence[str] | None = None
+
+
+@dataclass(frozen=True)
 class Scope:
     """Everything a command line chose, read once: the same value drives the query and the stderr lines,
     so what is printed cannot drift from what was counted."""
@@ -89,6 +96,7 @@ class Scope:
     until: date | None = None       # all time up to this day or moment (`drains --until` alone)
     filters: SessionFilters = SessionFilters()
     accepts: tuple[str, ...] = ()   # the Session filters the command takes (`SessionFilters` fields)
+    lifetime: tuple = ()            # with filters on, `activity()` as it is without them
 
     @property
     def sort(self) -> str | None:
@@ -129,6 +137,7 @@ class Report:
     default_sort: str
     kinds: tuple[str, ...] = ()     # () when the noun has none
     session_filters: tuple[str, ...] = ()  # the Session filters `list` and `show` take
+    show_takes_filters = True       # False: `show` takes none of `session_filters`
     by: tuple[str, ...] = ()        # the Breakdowns `show --by` accepts
     default_top: int | None = None  # rows `list` cuts to without `--top` or `--all`
     all_time = False                # no Period options at all (Spotlight totals, prices)
@@ -517,22 +526,29 @@ def _when(t: datetime) -> str:
 class ActivityReport(Report):
     """What `session` and `project` share: rows built from `QueryService.activity`, found by lookup."""
     plural: str
+    show_takes_filters = False
     default_sort = "cost"
     default_top = 30
 
-    def lines(self, svc, groups: dict, total: float) -> dict:
-        """Item id -> row, from item id -> its `Activity` rows."""
+    def lines(self, svc, counted: dict, ever: dict, total: float) -> dict:
+        """Item id -> row for every item of `ever` (item id -> its `Activity` rows without the Session
+        filters, for the lifetime facts); `counted` holds those the figures count, under the filters."""
         raise NotImplementedError
 
     def group_of(self, activity) -> str:
         raise NotImplementedError
 
-    def rows(self, svc, scope: Scope, progress) -> Listed:
-        activity = svc.activity(scope.period)
+    def _grouped(self, activity) -> dict[str, list]:
         groups: dict[str, list] = {}
         for a in activity:
             groups.setdefault(self.group_of(a), []).append(a)
-        known = self.lines(svc, groups, sum(a.cost for a in activity))
+        return groups
+
+    def rows(self, svc, scope: Scope, progress) -> Listed:
+        activity = svc.activity(scope.period)
+        counted = self._grouped(activity)
+        ever = self._grouped(scope.lifetime) if scope.lifetime else counted
+        known = self.lines(svc, counted, ever, sum(a.cost for a in activity))
         rows = Listed(sorted((r for r in known.values() if r.requests),
                              key=lambda r: (-r.cost, self.ident(r))))
         rows.known = known
@@ -579,14 +595,16 @@ class SessionsReport(ActivityReport):
     def group_of(self, activity) -> str:
         return activity.session_id
 
-    def lines(self, svc, groups: dict, total: float) -> dict:
+    def lines(self, svc, counted: dict, ever: dict, total: float) -> dict:
         labels, names = svc.session_labels(), svc.project_names()
         out = {}
-        for sid, acts in groups.items():
+        for sid, lifetime in ever.items():
+            acts = counted.get(sid, [])
+            project = (acts or lifetime)[0].project
             cost = sum(a.cost for a in acts)
             out[sid] = SessionLine(
-                sid, labels.get(sid, sid), names.get(acts[0].project, acts[0].project),
-                svc.local_time(acts[0].first), svc.local_time(max(a.last for a in acts)), cost,
+                sid, labels.get(sid, sid), names.get(project, project),
+                svc.local_time(lifetime[0].first), svc.local_time(max(a.last for a in lifetime)), cost,
                 sum(a.requests for a in acts), cost / total if total else 0.0,
                 *(svc.graph.link(sid) or (None, None)))
         return out
@@ -620,14 +638,15 @@ class ProjectsReport(ActivityReport):
     def group_of(self, activity) -> str:
         return activity.project
 
-    def lines(self, svc, groups: dict, total: float) -> dict:
+    def lines(self, svc, counted: dict, ever: dict, total: float) -> dict:
         names, paths = svc.project_names(), svc.project_paths()
         out = {}
-        for key, acts in groups.items():
+        for key, lifetime in ever.items():
+            acts = counted.get(key, [])
             cost = sum(a.cost for a in acts)
             out[key] = ProjectLine(
                 names.get(key, key), paths.get(key) or None, key, sum(1 for a in acts if a.requests),
-                svc.local_time(max(a.last for a in acts)), cost, sum(a.requests for a in acts),
+                svc.local_time(max(a.last for a in lifetime)), cost, sum(a.requests for a in acts),
                 cost / total if total else 0.0)
         return out
 
@@ -832,7 +851,7 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
                preset: str | None, since: str | None, until: str | None, kinds: tuple[str, ...] | None,
                sorts: tuple[SortKey, ...], selected: Sequence[DataRootInfo], err,
                model: str = "all", verb: str = "list",
-               sessions: Sequence[str] | None = None) -> tuple[Any, Scope]:
+               values: FilterValues = FilterValues()) -> tuple[Any, Scope]:
     """The start `list` and `show` share: check the Period options, open the service, resolve the Period and
     the Session filters, and print the filter lines on stderr. With filters the service returned is narrowed
     by them: `open_service(progress, filters)`, after the values are looked up in the one without. Raises
@@ -850,18 +869,23 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
         period, preset = resolve_period_options(preset, since, until, now(), svc.tz)
         if report.all_time_default and period == ALL_TIME:
             period = None  # as when no Period is chosen
-    filters, idle = SessionFilters(), []
-    if sessions:  # looked up, and their lifetime facts read, before anything is narrowed
-        activity = svc.activity(period)
-        found = find_sessions(svc, sessions, activity)
-        if isinstance(found, Miss):
-            raise UnknownValue(found)
-        filters, idle = SessionFilters(found), idle_notes(svc, found, period, activity)
+    filters, idle, lifetime = SessionFilters(), [], ()
+    if values != FilterValues():  # looked up, and lifetime facts read, before anything is narrowed
+        lifetime = tuple(svc.activity(period))
+        given = {}
+        if values.sessions:
+            found = find_sessions(svc, values.sessions, lifetime)
+            if isinstance(found, Miss):
+                raise UnknownValue(found)
+            given["sessions"] = found
+            idle += idle_notes(svc, found, period, lifetime)
+        filters = SessionFilters(**given)
         svc.close()
         svc = open_service(progress, filters)
     scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sorts,
                   tuple(r.name for r in selected) if report.roots else (), until=end,
-                  filters=filters, accepts=report.session_filters,
+                  filters=filters, lifetime=lifetime,
+                  accepts=report.session_filters if verb == "list" or report.show_takes_filters else (),
                   **({"model": model, "today": svc.today(now()), "dated": False} if report.has_model else {}))
     for line in (*scope.header_lines(), last_ingest_line(svc), *idle):
         print(line, file=err)
@@ -874,7 +898,7 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
              show_all: bool = False,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None,
-             sessions: Sequence[str] | None = None) -> int:
+             filters: FilterValues = FilterValues()) -> int:
     """`<noun> list`. A bad `--sort` or `--order` exits 2 before anything is read."""
     try:
         keys = parse_sort(report, sort or (), order)
@@ -889,7 +913,7 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
         with reporting() as progress:
             svc, scope = open_scope(report, progress, open_service=open_service, now=now, preset=preset,
                                     since=since, until=until, kinds=kinds, sorts=sorts,
-                                    selected=selected, err=err, sessions=sessions)
+                                    selected=selected, err=err, values=filters)
             all_rows = report.rows(svc, scope, progress)
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
@@ -1029,14 +1053,14 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
              preset: str | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None, by: str | None = None,
-             sessions: Sequence[str] | None = None) -> int:
+             filters: FilterValues = FilterValues()) -> int:
     """`<noun> show <item>`: one item as a `field: value` block, plus the noun's detail, or one JSON object.
     With `by`, one row per value of that dimension instead (cost, requests, share)."""
     try:
         with reporting() as progress:
             svc, scope = open_scope(report, progress, open_service=open_service, now=now, preset=preset,
                                     since=since, until=until, kinds=None, sorts=(),
-                                    selected=selected, err=err, model=item, verb="show", sessions=sessions)
+                                    selected=selected, err=err, model=item, verb="show", values=filters)
             rows = report.rows(svc, scope, progress)
             row = report.find(svc, item, rows)
             if not isinstance(row, Miss):

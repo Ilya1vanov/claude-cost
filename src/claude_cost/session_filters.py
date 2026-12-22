@@ -11,14 +11,25 @@ import json
 import sqlite3
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Callable, Sequence
 
 # stem-keyed tables that are narrowed to the counted transcripts, like `requests`
 STEM_TABLES = ("turns", "tool_uses", "compactions", "subagent_compactions",
                "skill_commands", "startup_streams", "startup_segments",
                "startup_request_rates")
 _UNFILTERED = "unfiltered_requests"
-_LABELS = {"sessions": "Session"}
+
+
+@dataclass(frozen=True)
+class _Format:
+    """How one field of `SessionFilters` is echoed on stderr and written in `--json`."""
+    label: str
+    absent: str = "all"                        # what the echo line says when the filter is not given
+    text: Callable[[Any], str] = ", ".join     # the echo of a given value
+    json: Callable[[Any], Any] = list          # the `--json` value of a given one
+
+
+_FORMATS = {"sessions": _Format("Session")}
 
 
 @dataclass(frozen=True)
@@ -33,11 +44,12 @@ class SessionFilters:
 
     def lines(self, accepted: Sequence[str]) -> list[str]:
         """The stderr echo lines of the filters (field names) a command accepts."""
-        return [f"{_LABELS[n]}: " + ("all" if getattr(self, n) is None else ", ".join(getattr(self, n)))
+        return [f"{_FORMATS[n].label}: "
+                + (_FORMATS[n].absent if getattr(self, n) is None else _FORMATS[n].text(getattr(self, n)))
                 for n in accepted]
 
     def json(self, accepted: Sequence[str]) -> dict:
-        return {n: None if getattr(self, n) is None else list(getattr(self, n)) for n in accepted}
+        return {n: None if getattr(self, n) is None else _FORMATS[n].json(getattr(self, n)) for n in accepted}
 
 
 class LearnedFigureError(RuntimeError):

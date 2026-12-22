@@ -207,6 +207,11 @@ def _opener(config: Config, selected: Sequence[DataRootInfo]):
     return lambda progress, filters=SessionFilters(): _service(config, selected, filters)
 
 
+def _filter_values(args) -> nouns.FilterValues:
+    """The Session filter flags as given; a command without one of them leaves it None."""
+    return nouns.FilterValues(sessions=getattr(args, "session", None))
+
+
 def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: list[Path] | None = None,
                clock=None, as_json: bool = False) -> int:
     total = _ingest(config, now, err, rebuild, roots, clock=clock)
@@ -1605,14 +1610,14 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 nouns.StartupReport(), args.item, open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                sessions=args.session, by=args.by)
+                filters=_filter_values(args), by=args.by)
         if args.startup_action == "list":
             return nouns.run_list(
                 nouns.StartupReport(), open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                sessions=args.session)
+                filters=_filter_values(args))
         print("claude-cost: `claude-cost startup` without a subcommand is deprecated; "
               "use `claude-cost startup list`. It will be removed in the next major release.", file=err)
         return cmd_startup(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.all, args.json,
@@ -1620,7 +1625,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command in ("session", "project"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         report = nouns.SessionsReport() if args.command == "session" else nouns.ProjectsReport(config_mod.home(env))
-        common = dict(open_service=lambda progress: _service(config, selected),
+        common = dict(open_service=_opener(config, selected), filters=_filter_values(args),
                       now=now_fn, preset=args.period, since=args.since, until=args.until,
                       as_json=args.json, selected=selected, out=out, err=err,
                       reporting=lambda: _reporting(err, clock))
@@ -1635,14 +1640,14 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 nouns.ExtensionsReport(), args.item, open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                sessions=args.session, by=args.by)
+                filters=_filter_values(args), by=args.by)
         if args.extensions_action == "list":
             return nouns.run_list(
                 nouns.ExtensionsReport(), open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                sessions=args.session)
+                filters=_filter_values(args))
         print("claude-cost: `claude-cost extensions` without a subcommand is deprecated; "
               "use `claude-cost extensions list`. It will be removed in the next major release.", file=err)
         return cmd_extensions(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.json,
