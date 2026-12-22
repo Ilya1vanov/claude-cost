@@ -186,8 +186,8 @@ used = [f"{i['kind']}/{i['name']}" for i in listed["items"] if i["uses"]]
 skills = [i["name"] for i in listed["items"] if i["kind"] == "skill"]
 first, last = listed["period"]["start"][:10], listed["period"]["end"][:10]
 period = ["--since", since, *filters]
-# the Sessions that pass the filters
-sessions = {s["id"]: s for s in report("session", "list", "--all", *period)}
+sessions = {s["id"]: s for s in report("session", "list", "--all", *period)}  # those that pass the filters
+left_out = {s["id"] for s in report("session", "list", "--all", "--period", "all")} - set(sessions)
 lookups = {}
 for item in used:
     if item.startswith(("skill/", "agent/", "mcp/")):
@@ -206,7 +206,9 @@ def brief(value):
     return "; ".join(f"{k}={' '.join(str(v).split())[:80]}" for k, v in value.items() if k not in skip)[:200]
 calls, on_disk = {}, set()  # item -> call id -> (time, Session, snippet)
 def note(item, call, record, session, text):
-    session = record.get("sessionId") if record.get("sessionId") in sessions else session  # as copied
+    if (own := record.get("sessionId")) in left_out:  # copied from a Session the filters leave out
+        return
+    session = own if own in sessions else session
     when = datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00"))
     if first <= when.astimezone().date().isoformat() <= last:
         calls.setdefault(item, {})[call] = (when, session, text)
@@ -257,8 +259,7 @@ for root in report("root", "list"):
                 note(skill(name), uuid, record, session, f"/{name} {brief({'args': args[1]}) if args else ''}")
 gone = {}  # item -> the Sessions with no transcript left that used it, from the store
 for session in set(sessions) - on_disk:
-    found = report("startup", "list", "--all", "--session", session, *period, optional=True) or {}
-    for i in found.get("items", []):
+    for i in (report("startup", "list", "--all", "--session", session, *period, optional=True) or {}).get("items", []):
         if i["uses"]:
             gone.setdefault(f"{i['kind']}/{i['name']}", []).append(session)
 unread, blocks, stale = {}, [], {}
@@ -272,10 +273,10 @@ for item in used:
         latest.setdefault(session, []).append(text)
     lines = [f"## {item}"]
     shown, times = list(latest)[:3], {s: when for when, s, _ in sorted(calls[item].values())}
-    if any(s not in latest and (len(shown) < 3 or datetime.fromisoformat(sessions[s]["last_activity"]) > times[shown[-1]])
+    if any(s not in latest and datetime.fromisoformat(sessions[s]["last_activity"]) > times[shown[-1]]
            for s in gone.get(item, [])):
         stale[item] = "newest transcripts gone"
-        lines.append("(newest transcripts gone: these calls are from older Sessions)")
+        lines.append("(newest transcripts gone: calls from newer Sessions are missing)")
     for session in shown:
         lines.append(f"Session \"{sessions[session]['name'][:80]}\" in {sessions[session]['project']}:")
         lines += [f"- {text}" for text in latest[session][:2]]

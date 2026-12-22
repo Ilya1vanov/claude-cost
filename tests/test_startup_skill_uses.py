@@ -171,6 +171,13 @@ def test_an_older_transcript_gone_is_not_mentioned(skill, root):
     assert GONE_NOTE not in out + "".join(snippets.values())
 
 
+def test_fewer_than_3_sessions_left_is_not_newest_gone(skill, root):
+    for name in ("s1", "s2", "s3"):
+        (root.path / "projects" / "-w-app" / f"{name}.jsonl").unlink()
+    out, snippets = run(skill)  # s4 and o1 are left, both newer
+    assert GONE_NOTE not in out + "".join(snippets.values())
+
+
 def test_newest_transcripts_gone_is_said_for_a_built_in_tool(skill, root, store):
     write(root, "s6", "2026-10-27", deferred_tools_line("2026-10-27T10:00:00Z", ("WebFetch",)),
           tool_use_line("2026-10-27T10:00:01Z", "t6", "WebFetch", {"url": "https://example.com/newer"}))
@@ -195,3 +202,5 @@ def test_each_copied_record_is_shown_under_its_own_session(skill, root, store):
     assert ingested_main(["ingest"], env=store, now=datetime.fromisoformat(NOW)) == 0
     shown = dict(re.findall(r'^Session "(.+)" in .+:\n- .*args=(\w+)', run(skill)[1]["skill/notes"], re.M))
     assert shown["new work"] == "fresh" and shown["old work"] == "copied"
+    since = run(skill, "--started-since", "2026-10-28")[1]["skill/notes"]
+    assert "fresh" in since and "copied" not in since
