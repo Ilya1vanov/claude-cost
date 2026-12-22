@@ -500,7 +500,7 @@ class StartupReport(Report):
     default_sort = "cost"
     default_top = STARTUP_TOP
     table_when_empty = False        # an empty Period prints the note on stderr, not a bare header
-    by = tuple(explore.ITEM_BREAKDOWNS)  # a Startup item is priced per slice, each Session included
+    by = tuple(explore.ITEM_BREAKDOWNS)  # Session included: a split loads its Requests once
     columns = (
         Column("kind", "kind", TEXT, lambda r: r.kind, 12),
         Column("name", "name", TEXT, lambda r: r.name),
@@ -1198,11 +1198,13 @@ def find_project(svc, text: str, home: Path, activity: Sequence | None = None) -
     return Miss(2, "\n  ".join([f"{text!r} names more than one Project; use one of:", *choices]))
 
 
-def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = None) -> tuple[Column, ...]:
+def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = None,
+                      tokens: bool = False) -> tuple[Column, ...]:
     """The columns of `show --by`: the split value, then cost, requests and share of the item's cost.
-    `names` (Sessions) adds the readable name after the id."""
+    `names` (Sessions) adds the readable name after the id; `tokens` (a Startup item) adds its tokens."""
     return (Column(by, "value", TEXT, lambda r: r.value),
             *((Column("name", "name", TEXT, lambda r: names.get(r.value, r.value)),) if names is not None else ()),
+            *((Column("tokens", "est_tokens", NUMBER, lambda r: fmt_tokens(r.est_tokens), 7),) if tokens else ()),
             Column("cost", "cost", NUMBER, lambda r: f"{'~' if estimated else ''}${r.cost:.2f}", 10),
             Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
             Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))
@@ -1316,10 +1318,12 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
             split = split[:explore.ROW_CAP]
         if as_json:
             print(json.dumps([{by: r.value, **({"name": names.get(r.value, r.value)} if names is not None else {}),
+                               **({"est_tokens": r.est_tokens} if report.noun == "startup" else {}),
                                "cost": round(r.cost, 4), "requests": r.requests,
                                "share": round(r.share, 4)} for r in split], indent=2), file=out)
         elif split:
-            print(format_table(breakdown_columns(by, estimated, names), split), file=out)
+            print(format_table(breakdown_columns(by, estimated, names, tokens=report.noun == "startup"), split),
+                  file=out)
         elif not empty and not hidden:
             when = scope.period or "the period"
             print(f"claude-cost: no spend for {shown} in {when}", file=err)

@@ -3,6 +3,8 @@
 The reference is the definition of a row: the item's cost in an Explore query narrowed to the
 row's value, the same figure the Explore page shows."""
 import datetime
+import io
+import json
 
 import pytest
 
@@ -11,7 +13,8 @@ from claude_cost.explore import ITEM_BREAKDOWNS, ExploreSpec
 from claude_cost.query import Period, QueryService
 from claude_cost.session_filters import Project, SessionFilters
 
-from helpers import (DataRoot, agent_listing_line, compact_line, deferred_tools_line, instructions_line,
+from conftest import NOW
+from helpers import (DataRoot, agent_listing_line, compact_line, deferred_tools_line, ingested_main, instructions_line,
                      mcp_listing_line, prompt_snapshot_line, reminder_line, req, skill_listing_line,
                      web_search_result_line, web_search_use_line)
 
@@ -125,3 +128,50 @@ def test_cost_requests_and_share_of_every_item_match_a_query_per_value(services,
         assert [r.share for r in got] == pytest.approx([s for *_, s in want], rel=1e-9), item
         rows_seen += len(got)
     assert rows_seen
+
+
+def test_the_number_of_queries_does_not_depend_on_the_number_of_rows(tmp_path, service_for):
+    def statements(sessions: int) -> int:
+        root = DataRoot(tmp_path / f"root{sessions}")
+        for n in range(sessions):
+            root.write_transcript("p", f"s{sessions}-{n}", [req(f"{sessions}-{n}-m", _at(29, 1), write_5m=30_000)],
+                                  extra_lines=_context(_at(29, 0)))
+        svc = service_for(root)
+        seen = []
+        svc._conn.set_trace_callback(seen.append)
+        rows = svc.item_breakdown(WEEK, ("skill", "review"), "session", noun="startup")
+        svc._conn.set_trace_callback(None)
+        assert len(rows) >= sessions
+        return len(seen)
+
+    assert statements(1) == statements(4)
+
+
+@pytest.mark.parametrize("narrowed,by", [("root", "root"), ("session", "session"), ("project", "project")])
+def test_a_split_with_one_row_has_the_tokens_of_the_startup_report(services, narrowed, by):
+    """A server that returned before a compaction, and a Stream filed under two Data roots, included."""
+    svc = services[1][narrowed]
+    for row in svc.startup(WEEK).rows:
+        (got,) = svc.item_breakdown(WEEK, (row.kind, row.name), by, noun="startup")
+        assert got.est_tokens == row.tokens, (row.kind, row.name)
+
+
+def test_show_by_prints_each_rows_tokens(root, configure):
+    """A description cut short in one Project shows as fewer tokens there."""
+    for project, length in (("long", 5_600), ("short", 2_800)):
+        root.write_transcript(project, project, [req(project, _at(29, 1), write_5m=30_000)],
+                              extra_lines=[skill_listing_line(_at(29, 0), {"review": "r" * length})])
+    env = configure(root)
+
+    def run(*argv):
+        out = io.StringIO()
+        assert ingested_main(["startup", "show", "review", *argv], env=env, now=NOW, out=out,
+                             err=io.StringIO()) == 0
+        return out.getvalue()
+
+    header, *rows = [line.split() for line in run("--by", "project").splitlines()]
+    assert header == ["project", "tokens", "cost", "requests", "share"]
+    assert [r[:2] for r in rows] == [["long", "~2.0k"], ["short", "~1.0k"]]
+    found = json.loads(run("--by", "project", "--json"))
+    assert [set(r) for r in found] == [{"project", "est_tokens", "cost", "requests", "share"}] * 2
+    assert [r["est_tokens"] for r in found] == [2004, 1004]

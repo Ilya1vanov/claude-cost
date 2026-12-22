@@ -13,7 +13,7 @@ Three things are worked out per load, because they depend on the Period or on fi
 
 - the Prompt tier surcharge, which depends on which items are unused across the Period;
 - the Project a Stream is charged to, which is the Project of its first Request in the Period;
-- Explore's prices, which narrow each Request's cost by its filters and so compute rates from the stored characters per zone.
+- Explore's prices and those of `startup show --by` (`price_item`, one item's cost on each Request of a slice), which narrow each Request's cost by the filters and so compute rates from the stored characters per zone.
 
 Every figure equals what the per-load computation gave.
 

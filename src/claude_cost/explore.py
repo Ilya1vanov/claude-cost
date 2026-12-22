@@ -20,6 +20,7 @@ import functools
 import io
 import json
 import sqlite3
+import statistics
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Callable, Iterable
@@ -670,6 +671,13 @@ def run(conn, tz, spec: ExploreSpec, findings=None, labels=None,
                          runs is not None)
 
 
+@dataclass(frozen=True)
+class StartupSliceRow(ExploreRow):
+    """A row of one Startup item's split: `est_tokens` is the median of the item's tokens over the
+    Streams of the slice that carried it."""
+    est_tokens: int = 0
+
+
 # `--by` values of `show` and the dimension each splits by
 ITEM_BREAKDOWNS = {"root": "data_root", "project": "project", "date": "date", "model": "model",
                    "subagent": "subagent_type", "branch": "git_branch", "surface": "surface",
@@ -705,7 +713,7 @@ def item_breakdown(conn, tz, period, roots, item: tuple[str, str], by: str,
     if noun in ("session", "project"):  # the item is a filter value: a Session id or a Project key
         return _split(conn, tz, {noun: (name,), **days}, by, period=period)
     if noun == "startup":
-        return _startup_item_breakdown(conn, tz, period, dim, days, f"{kind}:{name}", progress)
+        return _startup_item_breakdown(conn, tz, period, dim, days, item)
     if kind not in EXTENSION_KINDS:
         raise ValueError(f"cannot break down a {kind!r} item")
     filters = {"extension": (f"{kind}:{name}",), **days}
@@ -724,21 +732,32 @@ def finding_breakdown(conn, tz, finding, roots, by: str,
                   only=[r.message_id for r in finding.requests])
 
 
-def _startup_item_breakdown(conn, tz, period, dim, filters, value, progress) -> tuple[ExploreRow, ...]:
-    """A Startup item cannot be filtered on, only split by, so each slice of `dim` is priced on its
-    own and the item's row kept; a slice that charged the item nothing has no row."""
-    slices = run(conn, tz, ExploreSpec(dim, filters), period=period).rows
+def _startup_item_breakdown(conn, tz, period, dim, filters, item) -> tuple[ExploreRow, ...]:
+    """A Startup item cannot be filtered on, only split by: the Requests are loaded once, the one
+    item is priced on them and its cost grouped by `dim`; a value that charged it nothing has no row."""
+    items, data, _ = _slice(conn, tz, ExploreSpec(dim, filters), period=period)
+    dimension = DIMENSIONS[dim]
+    groups: dict[tuple, list[Item]] = {}  # (value, the Cost component columns it covers) -> its Requests
+    for request in items:
+        for value, keys in dimension.parts(request, data[dim]):
+            groups.setdefault((value, keys), []).append(request)
+    whole = startup.price_item(conn, {i.message_id: i.components for i in items}, *item)
     found = []
-    for n, slice_ in enumerate(slices):
-        progress("Splitting by " + dim, n / len(slices))
-        narrowed = {**filters, dim: (slice_.value,)}
-        row = next((r for r in run(conn, tz, ExploreSpec("startup_item", narrowed), period=period).rows
-                    if r.value == value), None)
-        if row is not None:
-            found.append((slice_.value, row))
-    total = sum(r.cost for _, r in found)
-    rows = [replace(r, value=v, share=r.cost / total if total else 0.0) for v, r in found]
-    if not DIMENSIONS[dim].chronological:  # a date keeps the slices' order
+    for (value, keys), requests_ in groups.items():
+        priced = whole
+        if keys is not None:  # a split by component prices each component's share of the Requests
+            priced = startup.price_item(
+                conn, {i.message_id: {k: i.components[k] for k in keys} for i in requests_}, *item)
+        carried = [priced.requests[i.message_id] for i in requests_ if i.message_id in priced.requests]
+        cost = sum(c for _, c in carried)
+        if carried and cost > 1e-12:
+            tokens = round(statistics.median(whole.tokens[s] for s in {s for s, _ in carried}))
+            found.append((value, cost, len(carried), tokens))
+    total = sum(cost for _, cost, _, _ in found)
+    rows = [StartupSliceRow(v, c, n, c / total if total else 0.0, est_tokens=t) for v, c, n, t in found]
+    if dimension.chronological:
+        rows.sort(key=lambda r: r.value, reverse=True)
+    else:
         _sorted(rows, lambda r: r.cost, lambda r: r.value, True)
     return tuple(rows)
 

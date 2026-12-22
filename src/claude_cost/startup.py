@@ -12,9 +12,11 @@ Ingest prices that once, for the Streams it changed (`refresh`), and stores it b
 items of one Stream and zone that start and stop counting at the same moments share a segment, and each
 Request keeps its characters per zone and a running sum of the Stream's cost per character. The
 reads (`report`, `charge_items`) take a segment's cost per character over a Period from those sums.
-`price_slice` (Explore) prices a slice of Requests whose costs a filter narrowed, so it cannot use
-the stored rates: it takes each Request's stored characters per zone and prices them again, then
-sums a segment's rate over the slice's Requests. Only `refresh` reads the stored item parts."""
+`price_slice` (Explore) and `price_item` (`startup show --by`) price a slice of Requests whose costs
+a filter narrowed, so they cannot use the stored rates: they take each Request's stored characters
+per zone and price them again. `price_slice` then sums a segment's rate over the slice's Requests,
+for every item; `price_item` keeps one item's cost on each Request. Only `refresh` reads the stored
+item parts."""
 from __future__ import annotations
 
 import bisect
@@ -398,33 +400,42 @@ class SlicePricing:
     charged: dict[str, float]                        # message id -> what the items cost on that Request
 
 
+def _price_requests(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]
+                    ) -> dict[tuple[str, str], list[tuple]]:
+    """Each Stream's Requests of the slice in time order, as (message id, time, cost per character of
+    each zone, cost of all Startup items), priced from the Request's narrowed costs."""
+    cur = conn.cursor()
+    cur.row_factory = None  # a named row costs more to build and to read than the tuple
+    streams: dict[tuple[str, str], list] = {}
+    for (stem, agent, mid, ts, front, rest, names, cpt, name_cpt, input_, read, write_5m, write_1h,
+         context) in cur.execute(_SLICE_REQUESTS_SQL, (json.dumps(list(slice_)),)):
+        chars = (front, rest, names)
+        narrowed = {"input_tokens": input_, "cache_read_tokens": read, "cache_write_5m_tokens": write_5m,
+                    "cache_write_1h_tokens": write_1h, "context": context,
+                    **{c: slice_[mid].get(c, 0.0) for c in _COSTS}}
+        cost = _split(narrowed, *_zone_tokens(chars, cpt, name_cpt))
+        streams.setdefault((stem, agent), []).append(
+            (mid, ts, tuple(c / n if n else 0.0 for c, n in zip(cost, chars)), sum(cost)))
+    return streams
+
+
 def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -> SlicePricing:
     """Each item's cost over the Requests in `slice_` (message id -> the Request's cost per Cost
     component column, as filters left it). A price is the narrowed cost over the Request's own
     tokens, so a filter on a Cost component or Cache event narrows an item's cost the same way."""
-    requests: dict[tuple[str, str], list] = {}
-    cur = conn.cursor()
-    cur.row_factory = None  # a named row costs more to build and to read than the tuple
-    for stem, agent, *r in cur.execute(_SLICE_REQUESTS_SQL, (json.dumps(list(slice_)),)):
-        requests.setdefault((stem, agent), []).append(r)
     charged: dict[str, float] = {}
     streams: dict[tuple[str, str], tuple] = {}  # Stream -> its number, Request times and rate sums
-    spans = []  # (segment, Stream, first, last, rate): where the slice's Requests carried it, and at what rate
-    for stream, (key, reqs) in enumerate(requests.items()):
+    for stream, (key, reqs) in enumerate(_price_requests(conn, slice_).items()):
         times = [r[1] for r in reqs]
         prefix = {z: [0.0] for z in ZONES}  # prefix[z][i]: the zone's rates of the first i Requests, summed
-        for mid, _, front, rest, names, cpt, name_cpt, input_, read, write_5m, write_1h, context in reqs:
-            chars = (front, rest, names)
-            narrowed = {"input_tokens": input_, "cache_read_tokens": read, "cache_write_5m_tokens": write_5m,
-                        "cache_write_1h_tokens": write_1h, "context": context,
-                        **{c: slice_[mid].get(c, 0.0) for c in _COSTS}}
-            cost = _split(narrowed, *_zone_tokens(chars, cpt, name_cpt))
-            charged[mid] = sum(cost)
-            for z, c, n in zip(ZONES, cost, chars):
-                prefix[z].append(prefix[z][-1] + (c / n if n else 0.0))
+        for mid, _, rates, cost in reqs:
+            charged[mid] = cost
+            for z, rate in zip(ZONES, rates):
+                prefix[z].append(prefix[z][-1] + rate)
         streams[key] = stream, times, prefix
+    spans = []  # (segment, Stream, first, last, rate): where the slice's Requests carried it, and at what rate
     for seg, stem, agent, zone, start, end in conn.execute(
-            _SLICE_SEGMENTS_SQL, (json.dumps(sorted({stem for stem, _ in requests})),)):
+            _SLICE_SEGMENTS_SQL, (json.dumps(sorted({stem for stem, _ in streams})),)):
         if (stem, agent) in streams:
             stream, times, prefix = streams[stem, agent]
             i0, i1 = bisect.bisect_left(times, start), bisect.bisect_left(times, end)
@@ -440,6 +451,66 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
     finally:
         conn.execute("DROP TABLE IF EXISTS temp._slice_segments")
     return SlicePricing(priced, charged)
+
+
+# --- one item's cost on each Request of a slice (`startup show --by`) --------------------------------
+
+_ITEM_SEGMENTS_SQL = """
+SELECT g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, si.sub, si.chars
+FROM startup_segments g CROSS JOIN startup_segment_items si ON si.segment = g.id
+WHERE g.stem IN (SELECT value FROM json_each(?)) AND si.item = ?"""
+
+
+@dataclass(frozen=True)
+class ItemSlice:
+    """One item over a slice of Requests; a Request that did not carry it is left out."""
+    requests: dict[str, tuple[tuple[str, str], float]]  # message id -> (Stream, the item's cost)
+    tokens: dict[tuple[str, str], int]                  # Stream -> the item's tokens there
+
+
+def price_item(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]], kind: str, name: str) -> ItemSlice:
+    """One item's cost on each Request of `slice_`, priced as `price_slice` does, and its tokens in
+    each Stream that carried it there, sized as `report` sizes it."""
+    found = conn.execute("SELECT id FROM startup_item_ids WHERE kind = ? AND name = ?", (kind, name)).fetchone()
+    # output and web search are never charged to an item: a split by component skips pricing theirs
+    if found is None or not any(c in costs for costs in slice_.values() for c in _COSTS):
+        return ItemSlice({}, {})
+    streams = _price_requests(conn, slice_)
+    times = {key: [r[1] for r in reqs] for key, reqs in streams.items()}
+    costs: dict[str, tuple[tuple[str, str], float]] = {}
+    carried: dict[tuple[str, str], dict] = {}  # Stream -> MCP part -> characters per zone
+    largest = kind in ("mcp", "tool")  # as `_PARTS_SQL`: a part loaded again is one copy of its largest size
+    for stem, agent, zone, start, end, sub, chars in conn.execute(
+            _ITEM_SEGMENTS_SQL, (json.dumps(sorted({stem for stem, _ in streams})), found[0])):
+        key = stem, agent
+        if key not in streams:
+            continue
+        i0, i1 = bisect.bisect_left(times[key], start), bisect.bisect_left(times[key], end)
+        if i0 == i1:  # no Request of the slice carried this part
+            continue
+        z = ZONES.index(zone)
+        for mid, _, rates, _ in streams[key][i0:i1]:
+            costs[mid] = key, costs.get(mid, (key, 0.0))[1] + chars * rates[z]
+        sizes = carried.setdefault(key, {}).setdefault(sub, [0, 0, 0])
+        sizes[z] = max(sizes[z], chars) if largest else sizes[z] + chars
+    return ItemSlice(costs, _stream_tokens(conn, carried, largest))
+
+
+def _stream_tokens(conn: sqlite3.Connection, carried: dict, largest: bool) -> dict[tuple[str, str], int]:
+    """The tokens of the characters in `carried`, at the rates of each Stream's first Request."""
+    models = {(r[0], r[1]): r[2] for r in conn.execute(
+        "SELECT stem, agent_id, first_model FROM startup_streams WHERE stem IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted({stem for stem, _ in carried})),))}
+    models.update({key: fact[1] for key, fact in _live_facts(conn).items()})
+    out = {}
+    for key, parts in carried.items():
+        cpt, name_cpt = _rates(models[key])
+        total = 0
+        for chars in parts.values():
+            front, rest, names = _zone_tokens(chars, cpt, name_cpt)
+            total += round(max(front, rest + names) if largest else front + rest + names)
+        out[key] = total
+    return out
 
 
 # --- the segment tables (ADR-0019): filled at ingest, read by `charge_items` -----------------------------

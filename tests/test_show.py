@@ -264,7 +264,7 @@ def startup_costs(env, *extra):
 def test_startup_by_slices_add_up_to_the_items_startup_cost(env, by):
     code, out, _ = run(["startup", "show", "system prompt", "--by", by, "--json"], env)
     rows = json.loads(out)
-    assert code == 0 and rows and all(set(r) == {by, "cost", "requests", "share"} for r in rows)
+    assert code == 0 and rows and all(set(r) == {by, "est_tokens", "cost", "requests", "share"} for r in rows)
     assert sum(r["cost"] for r in rows) == pytest.approx(startup_costs(env), abs=1e-3)
     assert sum(r["share"] for r in rows) == pytest.approx(1, abs=1e-3)
 
@@ -280,8 +280,8 @@ def test_startup_by_each_row_equals_the_items_cost_within_that_slice(env):
 def test_startup_by_prints_a_table_with_estimated_costs(env):
     code, out, _ = run(["startup", "show", "system prompt", "--by", "model"], env)
     lines = out.splitlines()
-    assert code == 0 and lines[0].split() == ["model", "cost", "requests", "share"]
-    assert lines[1].split()[1].startswith("~$")
+    assert code == 0 and lines[0].split() == ["model", "tokens", "cost", "requests", "share"]
+    assert lines[1].split()[1].startswith("~") and lines[1].split()[2].startswith("~$")
 
 
 def test_startup_by_does_not_confuse_a_startup_skill_with_an_extension(env):
@@ -307,14 +307,14 @@ def test_startup_by_session_lists_sessions_with_names_and_adds_up_to_the_items_c
     code, out, _ = run(["startup", "show", "system prompt", "--by", "session", "--json"], env)
     rows = json.loads(out)
     assert code == 0 and [r["session"] for r in rows] == ["s1"]
-    assert set(rows[0]) == {"session", "name", "cost", "requests", "share"}
+    assert set(rows[0]) == {"session", "name", "est_tokens", "cost", "requests", "share"}
     assert sum(r["cost"] for r in rows) == pytest.approx(startup_costs(env), abs=1e-3)
     code, table, _ = run(["startup", "show", "system prompt", "--by", "session"], env)
     head, row = table.splitlines()
-    assert head.split() == ["session", "name", "cost", "requests", "share"] and "~$" in row
+    assert head.split() == ["session", "name", "tokens", "cost", "requests", "share"] and "~$" in row
 
 
-def test_startup_by_session_is_capped_like_extensions_and_prices_per_slice(env, monkeypatch):
+def test_startup_by_session_is_capped_like_extensions(env, monkeypatch):
     from claude_cost import explore
     monkeypatch.setattr(explore, "ROW_CAP", 0)
     code, out, err = run(["startup", "show", "system prompt", "--by", "session"], env)

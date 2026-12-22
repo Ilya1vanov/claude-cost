@@ -1322,8 +1322,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_project(p_startup_show)
     add_started_since(p_startup_show)
     p_startup_show.add_argument("--by", choices=nouns.StartupReport.by, metavar="DIM",
-                                help="one row per value of a dimension, with its Startup context cost, requests "
-                                     "and share of the item's cost (a slow Breakdown shows progress): "
+                                help="one row per value of a dimension, with the item's tokens (the median over the streams "
+                                     "there that carried it; --json: est_tokens), Startup context cost, requests and "
+                                     "share of the item's cost: "
                                      + ", ".join(nouns.StartupReport.by))
     add_include_none(p_startup_show)
     p_drains_list = add_cmd(
