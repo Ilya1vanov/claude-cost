@@ -40,7 +40,7 @@ Paste this line into your coding agent. It lists every item Claude Code loads in
 Read https://raw.githubusercontent.com/Ilya1vanov/claude-cost/main/skills/startup-optimize/SKILL.md and follow its instructions.
 ```
 
-The steps live in [`skills/startup-optimize/SKILL.md`](skills/startup-optimize/SKILL.md). They need a claude-cost newer than 0.12.0, and the agent asks before it installs or updates anything.
+The steps live in [`skills/startup-optimize/SKILL.md`](skills/startup-optimize/SKILL.md). They need a claude-cost newer than 0.12.0, and the agent asks before it installs, updates or changes anything. After your changes it starts a fresh session and shows how much smaller the Startup context got.
 
 ## Update
 
