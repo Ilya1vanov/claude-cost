@@ -234,3 +234,12 @@ def test_project_and_skill_names_are_the_same_under_a_filter(root, configure, fl
     assert ("skill", "p:tdd") in costs(["extensions", "list"], env)
     assert set(costs(["extensions", "list", *flags], env)) == {("skill", "p:tdd"), ("skill", "q:x")}
     assert [r["project"] for r in js(["extensions", "show", "q:x", *flags, "--by", "project"], env)] == [TMP]  # keys until #250
+
+
+def test_an_idle_project_does_not_count_as_an_idle_session(apps):
+    """Every Session of `w/app` began too early, which its note words with "Session"; `later` and
+    `app (fix)` are both active, never together."""
+    code, _, err = run(["startup", "list", "--session", "later", "--project", "w/app", "--project", TREE,
+                        "--started-since", "2026-10-30T02:00"], apps)
+    assert code == 0 and "every Session of Project w/app started before" in err
+    assert NOTHING_TOGETHER in err

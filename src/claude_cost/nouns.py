@@ -954,6 +954,7 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
         if report.all_time_default and period == ALL_TIME:
             period = None  # as when no Period is chosen
     filters, idle, lifetime, selection = SessionFilters(), [], (), None
+    all_idle = False  # every value of one filter has a note of its own
     if values != FilterValues():  # looked up, and lifetime facts read, before anything is narrowed
         given = {}
         if values.started_since is not None:
@@ -966,7 +967,8 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
             if isinstance(found, Miss):
                 raise UnknownValue(found)
             given["sessions"] = found
-            idle += idle_notes(svc, "Session", {s: s for s in found}, when, lifetime, given.get("started_since"))
+            notes = idle_notes(svc, "Session", {s: s for s in found}, when, lifetime, given.get("started_since"))
+            idle, all_idle = idle + notes, all_idle or len(notes) == len(found)
         if values.projects:
             keys = [find_project(svc, text, values.home, activity=lifetime) for text in values.projects]
             if miss := next((k for k in keys if isinstance(k, Miss)), None):
@@ -974,15 +976,17 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
             names = svc.project_names()
             given["projects"] = tuple(sorted((Project(k, names.get(k, k)) for k in set(keys)),
                                              key=lambda p: p.name))
-            idle += idle_notes(svc, "Project", dict(given["projects"]), when, lifetime, given.get("started_since"))
+            notes = idle_notes(svc, "Project", dict(given["projects"]), when, lifetime, given.get("started_since"))
+            idle, all_idle = idle + notes, all_idle or len(notes) == len(given["projects"])
         filters = SessionFilters(**given)
         if report.judges_by_history:
             selection = open_service(progress, filters)
         else:
             svc.close()
             svc = open_service(progress, filters)
-        if verb == "list" and not isinstance(report, ActivityReport):  # the others word it themselves
-            idle += _nothing_together(svc, filters, idle, when, lifetime)
+        # the others word it themselves; an idle filter's own notes already explain an empty result
+        if verb == "list" and not isinstance(report, ActivityReport) and not all_idle:
+            idle += _nothing_together(svc, filters, when, lifetime)
         progress(None)  # before the lines below, which a bar would run into
     scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sorts,
                   tuple(r.name for r in selected) if report.roots else (), until=end,
@@ -1118,10 +1122,9 @@ def idle_notes(svc, noun: str, named: dict[str, str], when: str, activity: Seque
     return notes
 
 
-def _nothing_together(svc, filters: SessionFilters, idle: Sequence[str], when: str,
-                      activity: Sequence) -> list[str]:
+def _nothing_together(svc, filters: SessionFilters, when: str, activity: Sequence) -> list[str]:
     """The note for filters that select no Request of the Period together, with when each named
-    Session and Project was last active; none when one filter is idle, as `idle` then says."""
+    Session and Project was last active."""
     if not filters.narrows:
         return []
     keys = None if filters.projects is None else {p.key for p in filters.projects}
@@ -1135,9 +1138,6 @@ def _nothing_together(svc, filters: SessionFilters, idle: Sequence[str], when: s
         return []
     named = [("Session", "session_id", s, s) for s in filters.sessions or ()]
     named += [("Project", "project", p.key, p.name) for p in filters.projects or ()]
-    for noun, count in (("Session", len(filters.sessions or ())), ("Project", len(filters.projects or ()))):
-        if count and sum(f" {noun} " in line for line in idle) == count:
-            return []
     last = lambda acts: _when(svc.local_time(max(a.last for a in acts)))
     if not named:
         return [f"claude-cost: no Requests under the Session filters {when}"
