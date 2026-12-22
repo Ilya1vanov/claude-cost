@@ -294,6 +294,10 @@ _Avoid_: range, window
 A span the user picks: a run of whole local days, both ends included, or the time between two exact moments, the last one left out; its baseline is the equally long span just before it, and it is never partial.
 _Avoid_: date range, arbitrary period
 
+**Session filters**:
+`--session`, `--project` and `--started-since`: they narrow the Requests a report counts, and leave alone what Drains and Opportunities learn from the history and which Startup items are unused.
+_Avoid_: session selection
+
 **Concurrency**:
 How many Sessions made a request in the same 5-minute slot. Slots are fixed, clock-aligned and local (12:00-12:05, 12:05-12:10...); a Session is active in a slot if it or one of its Subagents made a request in it, so Subagents count toward their Session, while Side sessions and Forks count separately from their Parent session. Average concurrency is taken over slots with at least one active Session, so idle time doesn't lower it; peak concurrency is the busiest slot in the Period.
 _Avoid_: parallelism, simultaneous sessions

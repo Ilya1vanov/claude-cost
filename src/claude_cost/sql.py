@@ -30,6 +30,12 @@ AGENT_TYPES_SQL = (  # Subagents of an agent type: named, plugin or built in; no
     "AND MAX(sf.is_fork) = 0")
 
 
+# the Subagent runs (`r`, `a`) with a counted Request in bounds: read whole, unfiltered, to find their first
+RUN_IN_BOUNDS_SQL = ("(r.session_id, a.agent_id) IN (SELECT q.session_id, s.agent_id FROM requests q "
+                     "JOIN request_surface s ON s.message_id = q.message_id "
+                     "WHERE q.ts_epoch >= ? AND q.ts_epoch < ?)")
+
+
 def context_tokens(input: int, cache_read: int, write_5m: int, write_1h: int) -> int:
     """Python twin of CONTEXT_SQL."""
     return input + cache_read + write_5m + write_1h

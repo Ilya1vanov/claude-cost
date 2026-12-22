@@ -18,7 +18,7 @@ from typing import Any, Callable, Sequence
 
 from . import explore, localtime, pricing
 from .progress import quiet
-from .projects import short_names
+from .projects import in_worktree_folder, project_key, short_names
 from .localtime import ALL_TIME
 from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, Period, resolve_periods
 from .findings.core import DRAIN, OPPORTUNITY, format_avoidable
@@ -179,6 +179,11 @@ class Report:
         found = resolve(item, list(dict.fromkeys(self.ident(r) for r in rows)), self.kinds)
         return found if isinstance(found, Miss) else next(r for r in rows if self.ident(r) == found)
 
+    def kinds_named(self, svc, name: str) -> set[str]:
+        """The kinds that may have an item `name` anywhere in the store: a cheap look that may name
+        too many, never too few. For a noun with kinds."""
+        raise NotImplementedError
+
     def empty_note(self, svc, scope: Scope, r) -> str | None:
         """For an item that is known but has nothing to show: why, for stderr."""
         return None
@@ -277,6 +282,9 @@ class ExtensionsReport(Report):
     @staticmethod
     def emptied(r):
         return dataclasses.replace(r, cost=0.0, requests=0, share=0.0, invocations=0, avg_per_invocation=None)
+
+    def kinds_named(self, svc, name: str) -> set[str]:
+        return svc.extension_kinds_named(name)
 
     def absence(self, svc, r) -> tuple[str, str, float]:
         return "not used", "last used", svc.extension_last_used(r.kind, r.name)
@@ -526,6 +534,9 @@ class StartupReport(Report):
                                    subagent_cost=0.0, tools=(), instructions=None, loaded=0,
                                    used=seen(r.used), uses=seen(r.uses))
 
+    def kinds_named(self, svc, name: str) -> set[str]:
+        return svc.startup_kinds_named(name)
+
     @staticmethod
     def absence(svc, r) -> tuple[str, str, float]:
         return "not loaded", "last loaded", r.last_loaded
@@ -561,7 +572,7 @@ class StartupReport(Report):
 class SessionLine:
     id: str
     name: str
-    project: str                # where its first Request was filed
+    project: str                # where its first counted Request was filed, else its first ever
     started: datetime           # the first and last Request ever, not only in the Period
     last_activity: datetime
     cost: float
@@ -615,6 +626,7 @@ class ActivityReport(Report):
         return groups
 
     def rows(self, svc, scope: Scope, progress) -> Listed:
+        progress(f"Ranking {self.plural}", None)
         activity = svc.activity(scope.period)
         counted = self._grouped(activity)
         ever = self._grouped(scope.lifetime) if scope.lifetime else counted
@@ -671,7 +683,8 @@ class SessionsReport(ActivityReport):
         out = {}
         for sid, lifetime in ever.items():
             acts = counted.get(sid, [])
-            project = (acts or lifetime)[0].project
+            inside = [a for a in acts if a.requests]
+            project = (min(inside, key=lambda a: a.first_counted) if inside else lifetime[0]).project
             cost = sum(a.cost for a in acts)
             out[sid] = SessionLine(
                 sid, labels.get(sid, sid), names.get(project, project),
@@ -945,6 +958,7 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
         given = {}
         if values.started_since is not None:
             given["started_since"] = parse_start("--started-since", values.started_since, now(), svc.tz)
+        progress("Looking up the Session filters", None)
         lifetime = tuple(svc.activity(period or (Period.of(date.min, end) if end else None)))
         when = _counted_when(period, end)
         if values.sessions:
@@ -967,6 +981,9 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
         else:
             svc.close()
             svc = open_service(progress, filters)
+        if verb == "list" and not isinstance(report, ActivityReport):  # the others word it themselves
+            idle += _nothing_together(svc, filters, idle, when, lifetime)
+        progress(None)  # before the lines below, which a bar would run into
     scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sorts,
                   tuple(r.name for r in selected) if report.roots else (), until=end,
                   filters=filters, lifetime=lifetime, selection=selection,
@@ -1101,6 +1118,35 @@ def idle_notes(svc, noun: str, named: dict[str, str], when: str, activity: Seque
     return notes
 
 
+def _nothing_together(svc, filters: SessionFilters, idle: Sequence[str], when: str,
+                      activity: Sequence) -> list[str]:
+    """The note for filters that select no Request of the Period together, with when each named
+    Session and Project was last active; none when one filter is idle, as `idle` then says."""
+    if not filters.narrows:
+        return []
+    keys = None if filters.projects is None else {p.key for p in filters.projects}
+    lo = None if filters.started_since is None else Period.of(filters.started_since, date.max).bounds(svc.tz)[0]
+    starts: dict[str, float] = {}
+    for a in activity:
+        starts[a.session_id] = min(a.first, starts.get(a.session_id, a.first))
+    if any(a.requests for a in activity
+           if (filters.sessions is None or a.session_id in filters.sessions)
+           and (keys is None or a.project in keys) and (lo is None or starts[a.session_id] >= lo)):
+        return []
+    named = [("Session", "session_id", s, s) for s in filters.sessions or ()]
+    named += [("Project", "project", p.key, p.name) for p in filters.projects or ()]
+    for noun, count in (("Session", len(filters.sessions or ())), ("Project", len(filters.projects or ()))):
+        if count and sum(f" {noun} " in line for line in idle) == count:
+            return []
+    last = lambda acts: _when(svc.local_time(max(a.last for a in acts)))
+    if not named:
+        return [f"claude-cost: no Requests under the Session filters {when}"
+                + (f"; last active {last(activity)}" if activity else "")]
+    each = ", ".join(f"{noun} {name} {last([a for a in activity if getattr(a, field_name) == ident])}"
+                     for noun, field_name, ident, name in named)
+    return [f"claude-cost: no Requests under the Session filters together {when}; last active: {each}"]
+
+
 class UnknownValue(Exception):
     """A Session filter value that names nothing; carries the Miss to report."""
 
@@ -1113,24 +1159,27 @@ def _path_forms(path: str) -> set[str]:
     return {os.path.abspath(path), os.path.realpath(path)}
 
 
-def find_project(svc, text: str, home: Path, cwd: str | None = None,
-                 activity: Sequence | None = None) -> str | Miss:
+def find_project(svc, text: str, home: Path, activity: Sequence | None = None) -> str | Miss:
     """The key of the Project that `text` names: its printed name, then its folder's path
-    (absolute, `~`, or relative starting `.`, from `cwd`), then the encoded folder name. Known
+    (absolute, `~`, or relative starting `.`), then the encoded folder name. Known
     as in `find_session`; `activity` is `svc.activity()` when the caller has it."""
     known = list(dict.fromkeys(a.project for a in (svc.activity() if activity is None else activity)))
     names, paths = svc.project_names(), svc.project_paths()
     hits = [k for k in known if names.get(k, k) == text]
     if not hits and (text in ("~", ".", "..") or text.startswith(("/", "~/", "./", "../"))):
-        path = str(home / text[2:]) if text == "~" or text.startswith("~/") else os.path.join(cwd or os.getcwd(), text)
+        path = str(home / text[2:]) if text == "~" or text.startswith("~/") else text
         wanted = _path_forms(path)
         hits = [k for k in known if paths.get(k) and wanted & _path_forms(paths[k])]
+        if not hits:  # a Project with no folder of its own still answers to the one its key encodes
+            encoded = {project_key(w) for w in wanted}
+            hits = [k for k in known if k in encoded and (not paths.get(k) or project_key(paths[k]) != k)]
     if not hits:
         hits = [text] if text in known else []
     if len(hits) == 1:
         return hits[0]
     if not hits:  # a shorter name than the printed one can fit several Projects
         hits = [k for k in known if paths.get(k) and text in short_names(paths[k])]
+        hits = [k for k in hits if not in_worktree_folder(paths[k])] or hits  # as when naming them
         if len(hits) < 2:
             similar = difflib.get_close_matches(text, [names.get(k, k) for k in known], n=5, cutoff=0.5)
             return Miss(1, f"no Project {text!r}" + (f"; similar: {', '.join(similar)}" if similar else "")
@@ -1162,13 +1211,32 @@ def nothing_note(svc, scope: Scope, shown: str, lacks: str, verb: str, epoch: fl
     return f"{shown} {lacks} {when}{under}; {verb} {_when(svc.local_time(epoch))}"
 
 
+def _look_up(report: Report, item: str, whole, scope: Scope, progress):
+    """What `item` names in the whole store of the selected Data roots; `whole` is a service without
+    the Session filters."""
+    everything = dataclasses.replace(scope, period=ALL_TIME, filters=SessionFilters())
+    return report.find(whole, item, report.rows(whole, everything, progress))
+
+
+def _ambiguity(report: Report, item: str, svc, scope: Scope, open_service: Callable[[Any], Any],
+               progress) -> Miss | None:
+    """For a bare name that one kind has in the filtered rows: the Miss when the whole store has it
+    in several. The rows of all time are read only when a second kind may have it."""
+    if scope.period == ALL_TIME and not scope.filters.narrows:
+        return None
+    whole = open_service(progress) if scope.filters.narrows else svc
+    if len(report.kinds_named(whole, item)) < 2:
+        return None
+    known = _look_up(report, item, whole, scope, progress)
+    return known if isinstance(known, Miss) else None
+
+
 def _find_in_store(report: Report, item: str, svc, scope: Scope, open_service: Callable[[Any], Any],
                    progress) -> tuple[Any, str | None]:
     """For a name the filtered rows lack: (the emptied row, its note) when the whole store of the
     selected Data roots has the item, else (the Miss the whole store gives, None)."""
     whole = open_service(progress) if scope.filters.narrows else svc  # without the Session filters
-    everything = dataclasses.replace(scope, period=ALL_TIME, filters=SessionFilters())
-    known = report.find(whole, item, report.rows(whole, everything, progress))
+    known = _look_up(report, item, whole, scope, progress)
     if isinstance(known, Miss):
         return known, None
     row = report.emptied(known)
@@ -1191,6 +1259,8 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
             row, empty = report.find(svc, item, rows), None
             if isinstance(row, Miss) and row.exit_code == 1 and type(report).emptied is not Report.emptied:
                 row, empty = _find_in_store(report, item, svc, scope, open_service, progress)
+            elif report.kinds and not isinstance(row, Miss) and report.ident(row)[1] == item:  # a bare name
+                row = _ambiguity(report, item, svc, scope, open_service, progress) or row
             if not isinstance(row, Miss):
                 found, empty = report.ident(row), empty or report.empty_note(svc, scope, row)
                 if by:

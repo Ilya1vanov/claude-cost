@@ -1241,7 +1241,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                          "claude-cost extensions show grilling --by session --project ~/code/app --started-since 7d",
                          "claude-cost extensions show grilling --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_ext_show, "an Extension: its name, or kind/name (skill, agent, mcp) when the name alone "
-                              "matches more than one kind")
+                              "matches more than one kind in the selected Data roots, whatever the Period and filters")
     add_session(p_ext_show)
     add_project(p_ext_show)
     add_started_since(p_ext_show)
@@ -1301,7 +1301,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost startup show mcp/gh --by project --project app --project lib --started-since 7d --json",
         "claude-cost startup show mcp/gh --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
-                                  "instructions, reminders) when the name alone matches more than one kind")
+                                  "instructions, reminders) when the name alone matches more than one kind in the selected Data roots, whatever the Period and filters")
     add_session(p_startup_show)
     add_project(p_startup_show)
     add_started_since(p_startup_show)
@@ -1372,9 +1372,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
              "name Claude Code encodes it as", _unmarked)):
         group, group_sub = add_group(sub, noun, f"list and show {report.plural} with their cost", f"{noun}_action",
                                      f"claude-cost {noun} list", show_examples[0])
+        column_note = (". The Project is where the first counted Request was filed" if noun == "session" else "")
         p_list = add_cmd(group_sub, "list", text + ". Costliest first, 30 rows; times are to the minute "
                          "(--json: ISO 8601). Started and last activity are the first and latest Request "
-                         "ever, the other figures count the Period", *list_examples)
+                         "ever, the other figures count the Period" + column_note, *list_examples)
         p_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
         p_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
         p_list.add_argument("--until", metavar="TIME", help=until_help)

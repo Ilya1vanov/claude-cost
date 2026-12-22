@@ -15,7 +15,7 @@ _ERASE = "\r\x1b[K"
 _FIRST_RUN_LINE = "claude-cost: reading transcripts; the first run, and the first after an update, take longest"
 
 
-def quiet(stage: str, fraction: float | None = None) -> None:
+def quiet(stage: str | None, fraction: float | None = None) -> None:
     """The progress callback that shows nothing: the default wherever a step can report."""
 
 
@@ -36,8 +36,11 @@ class Progress:
         self._redraw, self._lock = redraw, threading.Lock()
         self._stop, self._thread = threading.Event(), None
 
-    def __call__(self, stage: str, fraction: float | None = None) -> None:
+    def __call__(self, stage: str | None, fraction: float | None = None) -> None:
+        """A stage of None ends the step and erases its bar, so that other lines can follow."""
         with self._lock:
+            if stage is None:
+                self._erase()
             if stage != self._stage:
                 if self._stage is not None:
                     self._step_start = self._clock()
@@ -88,6 +91,10 @@ class Progress:
             self._stop.set()
             self._thread.join()
         with self._lock:
-            if self._bar and self._shown:
-                self._err.write(_ERASE)
-                self._err.flush()
+            self._erase()
+
+    def _erase(self) -> None:
+        if self._bar and self._shown:
+            self._err.write(_ERASE)
+            self._err.flush()
+            self._shown = ""

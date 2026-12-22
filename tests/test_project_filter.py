@@ -199,3 +199,38 @@ def test_show_of_an_item_the_other_project_has_is_empty_not_unknown(apps, noun, 
     assert run([noun, "show", item, "--project", "w/app", "--by", "model", "--json"], apps)[:2] == (0, "[]\n")
     shown = js([noun, "show", item, "--project", "w/app"], apps)
     assert shown["requests" if noun == "extensions" else "loaded"] == 0
+
+
+NOTHING_TOGETHER = "claude-cost: no Requests under the Session filters together in "
+
+
+@pytest.mark.parametrize("noun", ("startup", "extensions", "drains"))
+def test_filters_that_select_nothing_together_say_so_with_last_activity(apps, noun):
+    code, _, err = run([noun, "list", "--session", "one", "--project", "work/app"], apps)
+    note = next(line for line in err.splitlines() if line.startswith(NOTHING_TOGETHER))
+    assert code == 0
+    assert note.endswith("; last active: Session one 2026-10-30 01:00, Project work/app 2026-10-30 03:00")
+    assert NOTHING_TOGETHER not in run([noun, "list", "--session", "one", "--project", "w/app"], apps)[2]
+    # one idle filter explains itself
+    err = run([noun, "list", "--session", "old", "--project", "work/app", "--period", "week"], apps)[2]
+    assert "no Requests of Session old" in err and NOTHING_TOGETHER not in err
+
+
+@pytest.mark.parametrize("flags", (["--session", "bare"], ["--project", "work/app"],
+                                   ["--started-since", "2026-10-30T03:00"]))
+def test_project_and_skill_names_are_the_same_under_a_filter(root, configure, flags):
+    """`work/app` and `w/app` share a folder name. `tdd` is typed bare in `bare`; only a Request of
+    `full`, which the filters hide, shows that it is the Plugin's `p:tdd`."""
+    root.write_transcript(APP, "full", [req("f1", "2026-10-30T02:00:00Z", output=M, attribution_skill="p:tdd")],
+                          cwd="/w/app")
+    root.write_transcript(TMP, "bare", [req("b1", "2026-10-30T03:00:00Z", output=M, attribution_skill="q:x")],
+                          cwd="/tmp/work/app",
+                          extra_lines=[tool_use_line("2026-10-30T03:00:00Z", "c1", "Skill", {"skill": "tdd"})])
+    env = configure(root)
+    assert [r["name"] for r in js(["project", "list", *(flags if flags[0] != "--session" else [])], env)
+            if r["key"] == TMP] == ["work/app"]
+    if flags[0] != "--session":
+        assert [r["project"] for r in js(["session", "list", *flags], env)] == ["work/app"]
+    assert ("skill", "p:tdd") in costs(["extensions", "list"], env)
+    assert set(costs(["extensions", "list", *flags], env)) == {("skill", "p:tdd"), ("skill", "q:x")}
+    assert [r["project"] for r in js(["extensions", "show", "q:x", *flags, "--by", "project"], env)] == [TMP]  # keys until #250

@@ -1,4 +1,6 @@
 """Seam: Project display names, through the query service and the dashboard page."""
+import pytest
+
 from claude_cost import cli, ingest, store
 from claude_cost.query import QueryService
 from claude_cost.web import create_app
@@ -72,3 +74,14 @@ def test_a_project_takes_the_folder_its_key_encodes_over_an_earlier_cwd(root, se
     svc = service_for(root)
     assert svc.project_names() == {"-w-repo": "repo", "-w-repo--claude-worktrees-fix": "repo (fix)"}
     assert svc.project_paths()["-w-repo--claude-worktrees-fix"] == "/w/repo/.claude/worktrees/fix"
+
+
+@pytest.mark.parametrize("folders,names", [
+    (["/sub"], ["shop (fix)"]),
+    (["", "/sub"], ["shop (fix)", "shop (fix)/sub"]),
+    (["/a", "/b"], ["shop (fix)/a", "shop (fix)/b"]),
+])
+def test_a_folder_inside_a_worktree_is_named_only_to_tell_it_apart(root, service_for, folders, names):
+    cwds = ["/w/shop/.claude/worktrees/fix" + f for f in folders]
+    keys = [c.replace("/", "-").replace(".", "-") for c in cwds]
+    assert _names(root, service_for, dict(zip(keys, cwds))) == dict(zip(keys, names))

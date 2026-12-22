@@ -12,7 +12,7 @@ from collections import defaultdict
 from functools import lru_cache
 
 from .session_filters import unfiltered
-from .sql import AGENT_TYPES_SQL
+from .sql import AGENT_TYPES_SQL, RUN_IN_BOUNDS_SQL
 
 KINDS = ("tool", "mcp", "skill", "agent")  # the Startup item kinds whose use can be seen
 
@@ -85,8 +85,7 @@ def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
         "WHERE a.agent_id IS NOT NULL AND r.is_advisor = 0 AND r.session_id IN ("
         "SELECT r.session_id FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
         "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? AND a.agent_id IS NOT NULL AND r.is_advisor = 0) "
-        "AND (r.session_id, a.agent_id) IN (SELECT q.session_id, s.agent_id FROM requests q "  # a counted run
-        "JOIN request_surface s ON s.message_id = q.message_id WHERE q.ts_epoch >= ? AND q.ts_epoch < ?) "
+        f"AND {RUN_IN_BOUNDS_SQL} "  # a counted run
         "GROUP BY r.session_id, a.agent_id) f "
         f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = f.stem AND t.agent_id = f.agent_id", (lo, hi, lo, hi))
     for r in started:

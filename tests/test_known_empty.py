@@ -136,3 +136,34 @@ def test_a_finding_that_never_covered_anything_still_prints(root, configure):
     _cold_session(root)
     code, out, err = run(["drains", "show", "fable-usage", "--period", "week"], configure(root))
     assert code == 0 and "id: fable-usage" in out and "has no Requests" not in err
+
+
+@pytest.fixture
+def later_kinds(data, configure):
+    """`new`, in the Period, loads `gh` as a skill (a second kind: `old` has the MCP server) and uses it."""
+    data.write_transcript(
+        "-w-shop", "new", [req("n1", "2026-10-29T10:00:00Z", output=M, write_1h=1000, attribution_skill="gh")],
+        extra_lines=[skill_listing_line("2026-10-29T09:00:00Z", {"gh": "d" * 200})])
+    return configure(data)
+
+
+@pytest.mark.parametrize("filters", ([], ["--session", "new"]))
+@pytest.mark.parametrize("noun", ("startup", "extensions"))
+def test_a_bare_name_is_looked_up_in_the_whole_store(later_kinds, noun, filters):
+    code, out, err = run([noun, "show", "gh", *filters], later_kinds)
+    assert (code, out) == (2, "")
+    assert "mcp/gh" in err and "skill/gh" in err
+    code, out, err = run([noun, "show", "skill/gh", *filters, "--json"], later_kinds)
+    assert code == 0 and json.loads(out)["kind"] == "skill", err
+
+
+@pytest.mark.parametrize("noun", ("startup", "extensions"))
+def test_a_second_kind_in_an_unselected_data_root_does_not_make_a_name_ambiguous(data, configure, tmp_path, noun):
+    other = DataRoot(tmp_path / "work")
+    other.write_transcript(
+        "-w-lab", "lab", [req("l1", "2026-10-30T05:00:00Z", output=M, write_1h=1000, attribution_skill="gh")],
+        extra_lines=[skill_listing_line("2026-10-30T04:00:00Z", {"gh": "d" * 200})])
+    env = configure(data, other)
+    code, out, err = run([noun, "show", "gh", "--root", "work", "--json"], env)
+    assert code == 0 and json.loads(out)["kind"] == "skill", err
+    assert json.loads(out)["requests" if noun == "extensions" else "loaded"] == 1

@@ -27,7 +27,7 @@ from .progress import quiet
 from .projects import project_display_names, project_paths
 from .session_filters import LearnedFigureError, SessionFilters
 from .sql import (COMPONENTS, CONTEXT_SQL, COST_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL,
-                  SESSION_JOIN)
+                  SESSION_JOIN, RUN_IN_BOUNDS_SQL)
 
 
 
@@ -55,13 +55,14 @@ class SessionSummary:
 @dataclass(frozen=True)
 class Activity:
     """What one Session did in one Project: `cost` and `requests` in the Period asked for, `first`
-    and `last` Request times (epoch seconds) over the whole store."""
+    and `last` Request times (epoch seconds) over the whole store, `first_counted` in that Period."""
     session_id: str
     project: str  # the Project key
     cost: float
     requests: int
     first: float
     last: float
+    first_counted: float | None = None  # the first Request `requests` counts; None when it counts none
 
 
 @dataclass(frozen=True)
@@ -375,10 +376,6 @@ class SessionTimeline:
         return tuple(out + [("compaction", c) for c in pending])
 
 
-# the Subagent runs (`r`, `a`) with a counted Request in bounds: read whole, unfiltered, to find their first
-_RUN_IN_BOUNDS_SQL = ("(r.session_id, a.agent_id) IN (SELECT q.session_id, s.agent_id FROM requests q "
-                      "JOIN request_surface s ON s.message_id = q.message_id "
-                      "WHERE q.ts_epoch >= ? AND q.ts_epoch < ?)")
 CONCURRENCY_SLOT_SECONDS = 5 * 60  # the clock-aligned slot Concurrency is counted in
 PERIOD_MODES = ("last7", "week", "month")
 DEFAULT_PERIOD_MODE = PERIOD_MODES[0]
@@ -1133,9 +1130,11 @@ class QueryService:
         rows = self._conn.execute(
             f"SELECT {SESSION_ID_SQL} AS sid, r.project AS project, "
             f"SUM(CASE WHEN {inside} THEN {COST_SQL} ELSE 0 END) AS cost, SUM({inside}) AS n, "
-            f"MIN(r.ts_epoch) AS first, MAX(r.ts_epoch) AS last FROM requests r {SESSION_JOIN} "
-            "GROUP BY sid, r.project ORDER BY first, sid, r.project", (lo, hi, lo, hi))
-        return [Activity(r["sid"], r["project"], r["cost"], r["n"], r["first"], r["last"]) for r in rows]
+            f"MIN(r.ts_epoch) AS first, MAX(r.ts_epoch) AS last, "
+            f"MIN(CASE WHEN {inside} THEN r.ts_epoch END) AS first_counted FROM requests r {SESSION_JOIN} "
+            "GROUP BY sid, r.project ORDER BY first, sid, r.project", (lo, hi, lo, hi, lo, hi))
+        return [Activity(r["sid"], r["project"], r["cost"], r["n"], r["first"], r["last"], r["first_counted"])
+                for r in rows]
 
     def _sums(self, p: Period) -> dict[str, float]:
         lo, hi = self._bounds(p)
@@ -1279,7 +1278,7 @@ class QueryService:
             "SELECT t.agent_type AS agent_type, MIN(r.ts_epoch) AS first_ts, r.message_id AS first_id "
             f"FROM {session_filters.unfiltered(self._conn)} r JOIN request_surface a ON a.message_id = r.message_id "
             f"JOIN ({types}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
-            f"WHERE {_RUN_IN_BOUNDS_SQL} "
+            f"WHERE {RUN_IN_BOUNDS_SQL} "
             "GROUP BY t.stem, t.agent_id, t.agent_type) "
             "WHERE first_ts >= ? AND first_ts < ? AND first_id IN (SELECT message_id FROM requests) "
             "GROUP BY agent_type", (lo, hi, lo, hi))}
@@ -1310,7 +1309,7 @@ class QueryService:
                 "SELECT t.stem, t.agent_id, t.agent_type, r.ts_epoch, r.message_id "
                 f"FROM {session_filters.unfiltered(self._conn)} r JOIN request_surface a ON a.message_id = r.message_id "
                 f"JOIN ({explore.AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
-                f"WHERE {_RUN_IN_BOUNDS_SQL} "
+                f"WHERE {RUN_IN_BOUNDS_SQL} "
                 "ORDER BY r.ts_epoch, r.message_id", (lo, hi)):
             first.setdefault((r["stem"], r["agent_id"]), (r["agent_type"], r["ts_epoch"], r["message_id"]))
         counted = {r[0] for r in self._conn.execute(  # a Project filter may hide a run's first Request
@@ -1353,6 +1352,24 @@ class QueryService:
         return tuple(ExtensionSpend(k, name, c, n, c / total if total else 0.0, runs,
                                     explore.avg_per_invocation(c, runs))
                      for k, name, c, n, runs in found[:limit])
+
+    def startup_kinds_named(self, name: str) -> set[str]:
+        """The kinds that may have a Startup item `name`: every one ever ingested, so maybe one of
+        another Data root or of transcripts that are gone."""
+        return {r[0] for r in self._conn.execute("SELECT kind FROM startup_item_ids WHERE name = ?", (name,))}
+
+    def extension_kinds_named(self, name: str) -> set[str]:
+        """The kinds that may have an Extension `name`: what `top_extensions` reads, looked at by
+        name alone, so maybe one of another Data root, or a skill by its name without the Plugin."""
+        values = {"name": name, "bare": name.partition(":")[2] or name}
+        found = {
+            "skill": "EXISTS (SELECT 1 FROM request_attribution WHERE skill = :name) "
+                     "OR EXISTS (SELECT 1 FROM main.tool_uses WHERE kind = 'skill' AND name IN (:name, :bare)) "
+                     "OR EXISTS (SELECT 1 FROM main.skill_commands WHERE name IN (:name, :bare))",
+            "agent": "EXISTS (SELECT 1 FROM subagent_files WHERE agent_type = :name)",
+            "mcp": "EXISTS (SELECT 1 FROM request_mcp WHERE server = :name) "
+                   "OR EXISTS (SELECT 1 FROM main.tool_uses WHERE kind = 'mcp' AND name = :name)"}
+        return {kind for kind, sql in found.items() if self._conn.execute(f"SELECT {sql}", values).fetchone()[0]}
 
     def extension_last_used(self, kind: str, name: str) -> float:
         """The epoch of the latest Request or invocation that `top_extensions` counts for one

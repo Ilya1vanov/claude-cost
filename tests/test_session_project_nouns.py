@@ -216,3 +216,31 @@ def test_list_is_cut_to_30_rows_with_top_and_all(root, configure):
 def test_the_noun_alone_prints_its_help_and_exits_2(shop, noun):
     code, out, err = run([noun], shop)
     assert code == 2 and out == "" and f"usage: claude-cost {noun}" in err
+
+
+@pytest.fixture
+def moved(root, configure):
+    """Session `split` alone, filed under two Projects; one working directory is kept for it."""
+    root.write_transcript("-w-app", "split", [req("a1", "2026-10-29T10:00:00Z", output=M)], cwd="/w/app")
+    root.write_transcript("-w-lab", "split", [req("l1", "2026-10-29T11:00:00Z", output=M)], cwd="/w/lab")
+    return configure(root)
+
+
+@pytest.mark.parametrize("given,key", [("/w/app", "-w-app"), ("-w-app", "-w-app"), ("app", "-w-app"),
+                                       ("/w/lab", "-w-lab"), ("-w-lab", "-w-lab")])
+def test_one_session_under_two_projects_leaves_each_its_own_folder(moved, given, key):
+    assert js(["project", "show", given], moved)["key"] == key
+    assert [p["key"] for p in js(["project", "list", "--project", given], moved)] == [key]
+
+
+def test_a_project_does_not_take_another_projects_folder(moved):
+    assert {p["key"]: (p["name"], p["path"]) for p in js(["project", "list"], moved)} \
+        == {"-w-app": ("app", "/w/app"), "-w-lab": ("-w-lab", None)}
+
+
+def test_a_session_is_shown_under_the_project_of_its_first_counted_request(moved):
+    project = lambda *flags: js(["session", "show", "split", *flags], moved)["project"]
+    assert project() == "app"
+    assert project("--since", "2026-10-29T10:30") == "-w-lab"
+    assert project("--since", "2026-10-29T12:00") == "app"  # nothing counted: the first ever
+    assert js(["session", "list", "--since", "2026-10-29T10:30"], moved)[0]["project"] == "-w-lab"

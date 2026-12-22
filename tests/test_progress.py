@@ -165,3 +165,17 @@ def test_a_slow_ingest_through_the_cli_is_erased_on_a_terminal(root, configure):
     assert cli.main(["ingest"], env=configure(root), now=NOW, out=out, err=err, clock=Ticking()) == 0
     assert "Working out costs" in err.getvalue() and err.getvalue().endswith("\r\x1b[K")
     assert out.getvalue() == "Ingested: 1 requests in the store\n"
+
+
+def test_ending_a_step_erases_the_bar_so_a_line_can_follow():
+    err, clock = Terminal(), Clock()
+    with Progress(err, term="xterm", clock=clock, redraw=False) as progress:
+        progress("Looking up", None)
+        clock.now += 1
+        progress.tick()
+        progress(None)
+        assert err.getvalue().endswith("\r\x1b[K")
+        shown = err.getvalue()
+        clock.now += 1
+        progress.tick()
+        assert err.getvalue() == shown
