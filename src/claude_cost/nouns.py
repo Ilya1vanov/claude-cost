@@ -59,6 +59,12 @@ def last_ingest_line(svc) -> str:
 
 
 @dataclass(frozen=True)
+class SortKey:
+    key: str                        # as `--help` lists it, or DETECTOR_ORDER
+    direction: str | None           # "asc" or "desc"; None only for DETECTOR_ORDER
+
+
+@dataclass(frozen=True)
 class Scope:
     """Everything a command line chose, read once: the same value drives the query and the stderr lines,
     so what is printed cannot drift from what was counted."""
@@ -66,7 +72,7 @@ class Scope:
     preset: str
     kinds: tuple[str, ...] | None   # None: the noun has no kinds
     all_kinds: tuple[str, ...]
-    sorts: tuple[tuple[str, str | None], ...]  # (key, direction), ranking first; () for `show`
+    sorts: tuple[SortKey, ...]      # ranking first; () for `show`
     roots: tuple[str, ...]          # names of the Data roots counted; () prints no line (`prices` reads none)
     model: str | None = None        # "all" or an id; None: the noun has no model filter
     today: date | None = None
@@ -76,11 +82,11 @@ class Scope:
     @property
     def sort(self) -> str | None:
         """The first sort key, the one `--json` reports."""
-        return self.sorts[0][0] if self.sorts else None
+        return self.sorts[0].key if self.sorts else None
 
     @property
     def order(self) -> str | None:
-        return self.sorts[0][1] if self.sorts else None
+        return self.sorts[0].direction if self.sorts else None
 
     @property
     def bounds(self) -> tuple[date | None, date | None]:
@@ -94,7 +100,7 @@ class Scope:
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
         if self.sorts:
-            lines.append("Sort: " + ", ".join(f"{key} {order}" if order else key for key, order in self.sorts))
+            lines.append("Sort: " + ", ".join(f"{s.key} {s.direction}" if s.direction else s.key for s in self.sorts))
         if self.model is not None:
             lines.append(f"Model: {self.model}")
         if self.roots:
@@ -538,12 +544,16 @@ def parse_sort(report: Report, specs: Sequence[str], order: str | None) -> list[
         keys.append((col, direction or col.natural))
     if order:
         if len(specs) != 1 or ":" in specs[0]:
+            refusal = "--order works only with a single --sort that has no direction; "
             default = find_column(report, report.default_sort)
-            instead = list(specs) or [default.sort_key if default else sort_keys(report)[0]]
+            if not specs and default is None:  # no key reproduces that order, reversed or not
+                raise SortError(f"{refusal}drop --order to keep {report.default_sort}, or choose a key: "
+                                f"--sort KEY:{order} ({', '.join(sort_keys(report))})")
+            instead = list(specs) or [default.sort_key]
             if ":" not in instead[0]:
                 instead[0] += f":{order}"
-            raise SortError("--order works only with a single --sort that has no direction; write the direction "
-                            "on the key: " + " ".join(f"--sort {shlex.quote(spec)}" for spec in instead))
+            raise SortError(refusal + "write the direction on the key: "
+                            + " ".join(f"--sort {shlex.quote(spec)}" for spec in instead))
         keys = [(keys[0][0], order)]
     return keys
 
@@ -571,7 +581,7 @@ def open_ended(report: Report, preset: str | None, since: str | None) -> bool:
 
 def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], today: Callable[[Any], date],
                preset: str | None, since: str | None, until: str | None, kinds: tuple[str, ...] | None,
-               sorts: tuple[tuple[str, str | None], ...], selected: Sequence[DataRootInfo], err,
+               sorts: tuple[SortKey, ...], selected: Sequence[DataRootInfo], err,
                model: str = "all", verb: str = "list") -> tuple[Any, Scope]:
     """The start `list` and `show` share: check the Period options, open the service, resolve the Period and
     print the filter lines on stderr. Raises PeriodError before anything is read when an option is wrong."""
@@ -609,7 +619,7 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Calla
     default = find_column(report, report.default_sort)  # None: the order `rows` returns
     if not keys and default:
         keys = [(default, default.natural)]
-    sorts = tuple((c.sort_key, o) for c, o in keys) or ((report.default_sort, None),)
+    sorts = tuple(SortKey(c.sort_key, o) for c, o in keys) or (SortKey(report.default_sort, None),)
     try:
         with reporting() as progress:
             svc, scope = open_scope(report, progress, open_service=open_service, today=today, preset=preset,

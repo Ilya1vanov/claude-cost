@@ -1,6 +1,7 @@
 """`--sort KEY[:asc|:desc]`, up to three times, on every `list` (#247)."""
 import io
 import json
+import os
 
 import pytest
 
@@ -144,11 +145,47 @@ def test_one_column_under_two_names_is_given_twice(agents):
     refused("extensions", ["--sort", "avg/invocation", "--sort", "avg_per_invocation:asc"], agents, "given twice")
 
 
-@pytest.mark.parametrize("noun,keys", [("drains", ["kind:desc", "avoidable"]), ("prices", ["output", "model:desc"]),
-                                       ("spotlight", ["total:asc", "name"])])
-def test_the_other_lists_take_several_keys(agents, noun, keys):
-    code, _, err = run([noun, "list", "--sort", keys[0], "--sort", keys[1]], agents)
-    assert code == 0 and any(l.startswith("Sort: ") and ", " in l for l in err.splitlines())
+def listed(noun, argv, env):
+    code, out, err = run([noun, "list", "--json", *argv], env)
+    assert code == 0, err
+    data = json.loads(out)
+    return data["prices"] if noun == "prices" else data
+
+
+def test_drains_list_sorts_by_two_keys(agents):
+    assert [f["id"] for f in listed("drains", ["--sort", "kind:desc", "--sort", "id:desc"], agents)] == [
+        "wide-subagent", "fork-subagent", "fable-usage", "unused-listing", "oversized-context", "cold-resume"]
+
+
+def test_prices_list_sorts_by_two_keys(agents):
+    rows = [(r["output"], r["model"]) for r in listed("prices", ["--sort", "output", "--sort", "model:desc"], agents)]
+    assert len({output for output, _ in rows}) < len({model for _, model in rows})  # models tie on output
+    assert rows == sorted(rows, reverse=True)
+
+
+@pytest.fixture
+def spotlights(root, configure):
+    """PROJ-1 and PROJ-2 total $20 each; "Sprint 5" includes a $60 Session."""
+    for n, (session, output, branch) in enumerate(
+            [("aaaa1111", M, "proj-1"), ("bbbb2222", M, "proj-2"), ("cccc3333", 3 * M, "main")]):
+        root.write_transcript("p", session, [req(f"m{n}", T.format(n), output=output)], branch=branch)
+    env = configure(root)
+    with open(os.path.join(env["CLAUDE_COST_CONFIG_DIR"], "config.toml"), "a") as f:
+        f.write('spotlight_key_pattern = "PROJ-\\\\d+"\n')
+    code, _, err = run(["spotlight", "create", "Sprint 5", "--session", "cccc3333"], env)
+    assert code == 0, err
+    return env
+
+
+def test_spotlight_list_sorts_by_two_keys(spotlights):
+    assert [s["name"] for s in listed("spotlight", ["--sort", "total:asc", "--sort", "name:desc"], spotlights)] == [
+        "PROJ-2", "PROJ-1", "Sprint 5"]
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_drains_bare_order_offers_no_equivalent_command(agents, order):
+    refused("drains", ["--order", order], agents,
+            f"drop --order to keep detector order, or choose a key: --sort KEY:{order} (id, kind, ")
 
 
 @pytest.mark.parametrize("argv,hint", [
