@@ -1075,12 +1075,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return subs.add_parser(name, help=short or text, description=text + more, formatter_class=argparse.RawDescriptionHelpFormatter,
                                epilog="Examples:\n" + "\n".join(f"  {e}" for e in examples))
 
-    def add_show_args(p, item_help, metavar=None, item_type=str):
-        """`show`'s options."""
-        p.add_argument("item", metavar=metavar, type=item_type, help=item_help)
+    def add_period(p):
         p.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
         p.add_argument("--since", metavar="TIME|Nd", help=since_help)
         p.add_argument("--until", metavar="TIME", help=until_help)
+
+    def add_show_args(p, item_help, metavar=None, item_type=str):
+        """`show`'s options."""
+        p.add_argument("item", metavar=metavar, type=item_type, help=item_help)
+        add_period(p)
         p.add_argument("--json", action="store_true", help=json_help)
         add_root(p)
 
@@ -1167,9 +1170,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                   "(2026-10-31T18:00), left out; needs --since")
     kind_help = "only this kind: " + ", ".join(EXTENSION_KINDS) + " (default all)"
     startup_kind_help = "only this kind: " + ", ".join(STARTUP_KINDS) + " (default all)"
-    p_ext_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
-    p_ext_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
-    p_ext_list.add_argument("--until", metavar="TIME", help=until_help)
+    add_period(p_ext_list)
     add_top(p_ext_list, "only the first N rows, after sorting")
     p_ext_list.add_argument("--json", action="store_true", help=json_help)
     add_root(p_ext_list)
@@ -1215,11 +1216,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost startup list --started-since 2026-10-01T21:00 --project . "
         "--session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
                              short="Startup items with their tokens, cost and use")
-    p_startup_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
+    add_period(p_startup_list)
     p_startup_list.add_argument("--kind", action="append", type=_startup_kinds, metavar="KIND",
                                 help=startup_kind_help)
-    p_startup_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
-    p_startup_list.add_argument("--until", metavar="TIME", help=until_help)
     startup_list_rows = p_startup_list.add_mutually_exclusive_group()
     add_top(startup_list_rows, f"only the first N rows, after sorting (default {STARTUP_TOP})")
     startup_list_rows.add_argument("--all", action="store_true", help="every item, however many")
@@ -1274,9 +1273,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
         "claude-cost drains list --period all --project . --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
                             short="Drains then Opportunities, in one table")
-    p_drains_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
-    p_drains_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
-    p_drains_list.add_argument("--until", metavar="TIME", help=until_help)
+    add_period(p_drains_list)
     add_session(p_drains_list)
     add_project(p_drains_list)
     add_started_since(p_drains_list)
@@ -1332,9 +1329,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                          "(--json: ISO 8601). Started and last activity are the first and latest Request "
                          "ever, the other figures count the Period" + column_note, *list_examples,
                          short=f"{report.plural} with their cost, costliest first")
-        p_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
-        p_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
-        p_list.add_argument("--until", metavar="TIME", help=until_help)
+        add_period(p_list)
         rows_cut = p_list.add_mutually_exclusive_group()
         add_top(rows_cut, f"only the first N rows, after sorting (default {report.default_top})")
         rows_cut.add_argument("--all", action="store_true", help="every row, however many")
