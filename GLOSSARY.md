@@ -78,6 +78,10 @@ _Avoid_: skill call, skill run, skill use
 A skill, an agent or an MCP server whose spend is reported side by side with the others; skill, agent and MCP server are its kinds. An agent is a Subagent type, named or built in, other than a fork; a main session run as an agent is not one. A request can count toward an extension of each kind at once.
 _Avoid_: connection, connector, integration, plugin
 
+**Plugin**:
+A package that supplies skills, agents and MCP servers under its own name; it groups the Startup items it brings, and is not an Extension or a Startup item itself.
+_Avoid_: extension, bundle, marketplace
+
 **MCP result cost**:
 An MCP server's part of a request's input cost, in proportion to how much of the request's context is that server's tool results; a result is carried in its stream from the next request until a compact or clear, and never shares in output.
 _Avoid_: MCP spend, tool cost
@@ -287,7 +291,7 @@ A span of time that spend is reported for: a rolling 7, 30 or 90 days, a calenda
 _Avoid_: range, window
 
 **Custom period**:
-A run of whole local days the user picks, both ends included; its baseline is the equally long run of days just before it, and it is never partial.
+A span the user picks: a run of whole local days, both ends included, or the time between two exact moments, the last one left out; its baseline is the equally long span just before it, and it is never partial.
 _Avoid_: date range, arbitrary period
 
 **Concurrency**:
