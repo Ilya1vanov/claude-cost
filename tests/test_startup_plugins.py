@@ -78,8 +78,9 @@ def test_tokens_are_the_median_of_each_starts_sum_and_sessions_count_once(root, 
     code, out, _ = run(["startup", "list", "--json", "--kind", "skill"], env)
     sizes = {r["name"]: r["est_tokens"] for r in json.loads(out)["items"]}
     row = _plugins(env)["p"]
-    # sums per start: a, b, a+b, a+b
-    assert row["est_tokens"] > max(sizes.values()) * 1.4
+    # sums per start: x, x, 2x, 2x, so their median is 1.5x; the sum of the items' medians would be 2x
+    assert sizes["p:a"] == sizes["p:b"]
+    assert row["est_tokens"] == round(1.5 * sizes["p:a"])
     assert (row["items"], row["loaded"], row["used"], row["uses"]) == (2, 4, 1, 2)
 
 
