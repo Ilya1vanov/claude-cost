@@ -305,7 +305,7 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
     with _reporting(err, clock) as progress:
         svc = _service(config, selected)
         current, _, _ = resolve_periods(period, svc.today(now))
-        _echo_scope(nouns.Scope(current, period, kinds, EXTENSION_KINDS, None, None,
+        _echo_scope(nouns.Scope(current, period, kinds, EXTENSION_KINDS, (),
                                 tuple(r.name for r in selected)), err, svc)
         rows = svc.top_extensions(current, kinds, top, progress)
     if as_json:
@@ -343,7 +343,7 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
     with _reporting(err, clock) as progress:
         svc = _service(config, selected)
         current, _, _ = resolve_periods(period, svc.today(now))
-        _echo_scope(nouns.Scope(current, period, kinds or STARTUP_KINDS, STARTUP_KINDS, None, None,
+        _echo_scope(nouns.Scope(current, period, kinds or STARTUP_KINDS, STARTUP_KINDS, (),
                                 tuple(r.name for r in selected)), err, svc)
         report = svc.startup(current, kinds, progress)
     rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
@@ -1091,7 +1091,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     parser = argparse.ArgumentParser(
         prog="claude-cost",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Multi-value flags (--root, --session, --include, --kind) repeat the flag: --root a --root b.\n"
+        epilog="Multi-value flags (--root, --session, --include, --kind, --sort) repeat the flag: --root a --root b.\n"
                "Only --kind, which has a fixed list of values, also takes commas: --kind skill,mcp.\n\n"
                "Examples:\n  claude-cost today\n  claude-cost extensions list --top 5\n"
                "  claude-cost spotlight list\n  claude-cost serve")
@@ -1122,11 +1122,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p.add_argument("--top", type=_positive_int, metavar="N", help=help, **kw)
 
     def add_sort(p, report, default, tail=""):
-        """`list`'s `--sort KEY` and `--order`; `default` says in parentheses what an absent `--sort` does."""
-        p.add_argument("--sort", metavar="KEY", help="sort by a column: " + ", ".join(nouns.sort_keys(report))
-                       + f" ({default}){tail}")
-        p.add_argument("--order", choices=("asc", "desc"),
-                       help="sort order (default: numbers high to low, text A to Z)")
+        """`list`'s `--sort` and `--order`; `default` says in parentheses what an absent `--sort` does."""
+        p.add_argument("--sort", action="append", metavar="KEY[:asc|:desc]",
+                       help="sort by a column: " + ", ".join(nouns.sort_keys(report))
+                       + f" ({default}). Repeat for up to {nouns.MAX_SORT_KEYS} keys, the first ranking first. "
+                       "Without a direction, numbers sort high to low and text A to Z" + tail)
+        p.add_argument("--order", choices=nouns.DIRECTIONS,
+                       help="older form of the direction, only with a single --sort that has none")
 
     def add_group(subs, name, text, dest, *examples):
         group = subs.add_parser(name, help=text, description=text, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1165,6 +1167,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_sub = p_ext.add_subparsers(dest="extensions_action", title="subcommands")
     p_ext_list = add_cmd(p_ext_sub, "list", ext_text,
                          "claude-cost extensions list", "claude-cost extensions list --sort invocations --top 5",
+                         "claude-cost extensions list --sort invocations:asc --sort cost:desc",
                          "claude-cost extensions list --since 2026-10-01 --until 2026-10-31")
     p_skills = add_cmd(sub, "skills", "deprecated: use `extensions list --kind skill`", "claude-cost skills --top 5")
     period_help = "the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")"
@@ -1214,7 +1217,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup_list = add_cmd(
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
         "claude-cost startup list", "claude-cost startup list --sort tokens --top 10",
-        "claude-cost startup list --since 7d --kind tool,mcp --sort uses --order asc --json")
+        "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json")
     p_startup.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
                            help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
     p_startup.set_defaults(period=None)
@@ -1252,6 +1255,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_drains_sub, "list", "one table of Drains then Opportunities, without their details; "
         "all time unless you choose a Period. Avoidable spend overlaps between findings: never add it up",
         "claude-cost drains list --sort avoidable --top 5",
+        "claude-cost drains list --sort kind:desc --sort attributed",
         "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
         "claude-cost drains list --until 2026-10-31")
     drains_helps = ("a Period preset, as on the dashboard (default: all time)",
@@ -1282,7 +1286,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_prices.add_argument("--json", action="store_true", help=json_help)
     p_prices_sub = p_prices.add_subparsers(dest="prices_action", title="subcommands")
     p_prices_list = add_cmd(p_prices_sub, "list", prices_text,
-                            "claude-cost prices list", "claude-cost prices list --sort output --json")
+                            "claude-cost prices list", "claude-cost prices list --sort output --json",
+                            "claude-cost prices list --sort output:asc --sort model")
     p_prices_list.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
     add_sort(p_prices_list, nouns.PricesReport, "default model")
     p_prices_show = add_cmd(p_prices_sub, "show", "every dated price row of one model id",
@@ -1317,7 +1322,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                               "claude-cost spotlight list", "claude-cost spotlight show Checkout",
                               "claude-cost spotlight create Checkout")
     sp = add_cmd(spot_sub, "list", "every Spotlight with its total",
-                 "claude-cost spotlight list", "claude-cost spotlight list --sort name --order asc",
+                 "claude-cost spotlight list", "claude-cost spotlight list --sort sessions --sort total:asc",
                  "claude-cost spotlight list --dismissed")
     sp.add_argument("--json", action="store_true", help=json_help)
     sp.add_argument("--dismissed", action="store_true", help="list Dismissed keys instead")

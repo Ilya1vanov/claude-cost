@@ -174,7 +174,10 @@ def test_positionals_are_named_after_what_they_are(capsys):
         if path[0] == "serve":  # `choices` mistakes the --browser values for subcommands
             continue
         tail = usage.split("claude-cost " + " ".join(path), 1)[1]
-        names = set(re.findall(r"(?<![-\w\[=])([A-Za-z_]+)(?=[\s\].]|$)", re.sub(r"\[[^\[\]]*\]", "", tail)))
+        nested = 1
+        while nested:  # `[--sort KEY[:asc|:desc]]` has a bracket inside a bracket
+            tail, nested = re.subn(r"\[[^\[\]]*\]", "", tail)
+        names = set(re.findall(r"(?<![-\w\[=])([A-Za-z_]+)(?=[\s\].]|$)", tail))
         assert names <= POSITIONALS, (path, names)
         seen |= names
     assert {"spotlight", "session", "root", "key", "model", "new_name", "text", "path"} <= seen

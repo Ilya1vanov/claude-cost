@@ -1,0 +1,159 @@
+"""`--sort KEY[:asc|:desc]`, up to three times, on every `list` (#247)."""
+import io
+import json
+
+import pytest
+
+from conftest import NOW
+from helpers import deferred_tools_line, ingested_main, instructions_line, prompt_snapshot_line, req
+
+M = 1_000_000  # output tokens: $20 on the test model
+T = "2026-10-29T10:0{}:00Z"
+
+
+def run(argv, env):
+    out, err = io.StringIO(), io.StringIO()
+    code = ingested_main(argv, env=env, now=NOW, out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def names(argv, env):
+    code, out, err = run(argv, env)
+    assert code == 0, err
+    return [line.split()[1] for line in out.splitlines()[1:]]
+
+
+@pytest.fixture
+def agents(root, configure):
+    """Five agents tied on requests and cost so that each later key has something to decide.
+    name: requests, cost. alpha 1 $20; bravo 1 $40; echo 1 $40; delta 2 $40; charlie 2 $60."""
+    root.write_transcript("p", "s1", [req("m0", T.format(0), output=M)])
+    runs = {"alpha": [M], "bravo": [2 * M], "charlie": [M, 2 * M], "delta": [M, M], "echo": [2 * M]}
+    for n, (agent, outputs) in enumerate(runs.items(), 1):
+        root.write_subagent_transcript(
+            "p", "s1", agent, [req(f"{agent}{i}", T.format(n), output=o) for i, o in enumerate(outputs)],
+            meta={"agentType": agent})
+    return configure(root)
+
+
+LIST = ["extensions", "list", "--period", "week"]
+
+
+def test_a_second_key_orders_the_ties_of_the_first(agents):
+    assert names([*LIST, "--sort", "requests:asc", "--sort", "cost:asc", "--sort", "name:desc"], agents) == [
+        "alpha", "echo", "bravo", "delta", "charlie"]
+    assert names([*LIST, "--sort", "requests:asc", "--sort", "cost:asc"], agents) == [
+        "alpha", "bravo", "echo", "delta", "charlie"]  # a full tie keeps query order
+
+
+def test_a_key_without_a_direction_takes_the_columns_natural_one(agents):
+    assert names([*LIST, "--sort", "requests:asc", "--sort", "cost", "--sort", "name"], agents) == [
+        "bravo", "echo", "alpha", "charlie", "delta"]
+
+
+def test_top_cuts_after_sorting_by_every_key(agents):
+    argv = [*LIST, "--sort", "requests:asc", "--sort", "cost:asc", "--sort", "name:desc", "--top", "2"]
+    assert names(argv, agents) == ["alpha", "echo"]
+
+
+def test_stderr_shows_every_key_and_direction(agents):
+    _, _, err = run([*LIST, "--sort", "requests:asc", "--sort", "cost"], agents)
+    assert "Sort: requests asc, cost desc" in err.splitlines()
+    _, _, err = run([*LIST, "--sort", "cost"], agents)
+    assert "Sort: cost desc" in err.splitlines()
+
+
+@pytest.mark.parametrize("key,direction", [("requests", "asc"), ("name", "desc"), ("cost", "asc")])
+def test_order_on_a_single_key_is_the_same_as_the_suffix(agents, key, direction):
+    old = run([*LIST, "--sort", key, "--order", direction], agents)
+    new = run([*LIST, "--sort", f"{key}:{direction}"], agents)
+    assert old[0] == new[0] == 0 and old[1] == new[1]
+    assert f"Sort: {key} {direction}" in old[2].splitlines() and f"Sort: {key} {direction}" in new[2].splitlines()
+
+
+@pytest.fixture
+def startups(root, configure):
+    """Two unused tools, and three items whose use cannot be seen (uses is missing)."""
+    root.write_transcript("p", "s1", [req("m1", T.format(1), write_5m=12_000)], extra_lines=[
+        prompt_snapshot_line(T.format(0), system=("x" * 28_000,)),
+        instructions_line(T.format(0), {"/repo/a": "x" * 280, "/repo/b": "x" * 560}),
+        deferred_tools_line(T.format(0), ("Glob", "WebFetch"))])
+    return configure(root)
+
+
+def items(argv, env):
+    code, out, err = run(["startup", "list", "--json", *argv], env)
+    assert code == 0, err
+    return [i["name"] for i in json.loads(out)["items"]]
+
+
+@pytest.mark.parametrize("first", ["uses", "uses:asc"])
+def test_rows_missing_a_key_go_last_and_the_next_key_orders_them(startups, first):
+    assert items(["--sort", first, "--sort", "name:desc"], startups) == [
+        "WebFetch", "Glob", "system prompt", "/repo/b", "/repo/a"]
+
+
+@pytest.mark.parametrize("second", ["uses:asc", "uses:desc"])
+def test_a_missing_second_key_goes_last_in_either_direction(startups, second):
+    assert items(["--sort", "loaded", "--sort", second, "--sort", "name:desc"], startups) == [
+        "WebFetch", "Glob", "system prompt", "/repo/b", "/repo/a"]
+
+
+def test_json_sort_and_order_describe_the_first_key(startups):
+    _, out, _ = run(["startup", "list", "--json", "--sort", "last_loaded:asc", "--sort", "tokens"], startups)
+    data = json.loads(out)
+    assert (data["sort"], data["order"]) == ("last_loaded", "asc")
+
+
+USAGE_ERRORS = [
+    (["--sort", "name,cost"], "--sort takes one key, got 'name,cost'; repeat the flag: --sort name --sort cost"),
+    (["--sort", "name:asc,bogus"], "repeat the flag: --sort name:asc --sort bogus"),
+    (["--sort", "bogus"], "unknown sort key 'bogus'; choose from "),
+    (["--sort", "name", "--sort", "bogus:asc"], "unknown sort key 'bogus'; choose from "),
+    (["--sort", "name:up"], "unknown sort direction 'up' in 'name:up'; choose from asc, desc"),
+    (["--sort", "name:"], "unknown sort direction '' in 'name:'; choose from asc, desc"),
+    (["--sort", "kind", "--sort", "name", "--sort", "kind", "--sort", "name"],
+     "--sort takes at most 3 keys, got 4"),
+    (["--sort", "name", "--sort", "name:desc"], "sort key 'name' is given twice"),
+    (["--order", "asc"], "--order works only with a single --sort that has no direction"),
+    (["--sort", "name:asc", "--order", "asc"], "write the direction on the key: --sort name:asc"),
+    (["--sort", "kind", "--sort", "name", "--order", "asc"], "--order works only with a single --sort"),
+]
+LISTS = ["extensions", "startup", "drains", "prices", "spotlight"]
+BOTH_HAVE_KIND_AND_NAME = ["extensions", "startup", "spotlight"]
+
+
+def refused(noun, argv, env, message):
+    code, out, err = run([noun, "list", *argv], env)
+    assert (code, out) == (2, "")
+    assert message in err and err.startswith("claude-cost: ") and err.count("\n") == 1  # no filter lines yet
+
+
+@pytest.mark.parametrize("noun", BOTH_HAVE_KIND_AND_NAME)
+@pytest.mark.parametrize("argv,message", USAGE_ERRORS)
+def test_usage_errors_exit_2_before_anything_is_read(agents, noun, argv, message):
+    refused(noun, argv, agents, message)
+
+
+@pytest.mark.parametrize("noun", LISTS)
+def test_every_list_refuses_a_bare_order(agents, noun):
+    refused(noun, ["--order", "desc"], agents, "--order works only with a single --sort")
+
+
+def test_one_column_under_two_names_is_given_twice(agents):
+    refused("extensions", ["--sort", "avg/invocation", "--sort", "avg_per_invocation:asc"], agents, "given twice")
+
+
+@pytest.mark.parametrize("noun,keys", [("drains", ["kind:desc", "avoidable"]), ("prices", ["output", "model:desc"]),
+                                       ("spotlight", ["total:asc", "name"])])
+def test_the_other_lists_take_several_keys(agents, noun, keys):
+    code, _, err = run([noun, "list", "--sort", keys[0], "--sort", keys[1]], agents)
+    assert code == 0 and any(l.startswith("Sort: ") and ", " in l for l in err.splitlines())
+
+
+@pytest.mark.parametrize("argv,hint", [
+    (["--order", "asc"], "--sort cost:asc"),  # the default column, which the older form ordered
+    (["--sort", "kind", "--sort", "name:asc", "--order", "desc"], "--sort kind:desc --sort name:asc"),
+])
+def test_the_order_error_gives_the_call_to_write_instead(agents, argv, hint):
+    refused("extensions", argv, agents, f"write the direction on the key: {hint}\n")

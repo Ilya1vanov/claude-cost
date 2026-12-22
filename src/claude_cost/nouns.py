@@ -8,6 +8,7 @@ import dataclasses
 import difflib
 import json
 import re
+import shlex
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Sequence
@@ -23,6 +24,8 @@ from .startup import ItemRow
 
 NUMBER, TEXT = "desc", "asc"  # a column's natural order: numbers high to low, text A to Z
 DETECTOR_ORDER = "detector order"  # a `default_sort` that is no column: the order `rows` returns
+DIRECTIONS = ("asc", "desc")
+MAX_SORT_KEYS = 3
 
 
 @dataclass(frozen=True)
@@ -63,13 +66,21 @@ class Scope:
     preset: str
     kinds: tuple[str, ...] | None   # None: the noun has no kinds
     all_kinds: tuple[str, ...]
-    sort: str | None                # None: `show`, which ranks nothing
-    order: str | None
+    sorts: tuple[tuple[str, str | None], ...]  # (key, direction), ranking first; () for `show`
     roots: tuple[str, ...]          # names of the Data roots counted; () prints no line (`prices` reads none)
     model: str | None = None        # "all" or an id; None: the noun has no model filter
     today: date | None = None
     dated: bool = True              # False: no Period line (`prices` has no Period at all)
     until: date | None = None       # all time up to this day (`drains --until` alone); period is None
+
+    @property
+    def sort(self) -> str | None:
+        """The first sort key, the one `--json` reports."""
+        return self.sorts[0][0] if self.sorts else None
+
+    @property
+    def order(self) -> str | None:
+        return self.sorts[0][1] if self.sorts else None
 
     @property
     def bounds(self) -> tuple[date | None, date | None]:
@@ -82,8 +93,8 @@ class Scope:
             else f"Period: up to {self.until} ({self.preset})" if self.until else "Period: all time"]
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
-        if self.sort:
-            lines.append(f"Sort: {self.sort}" + (f" {self.order}" if self.order else ""))
+        if self.sorts:
+            lines.append("Sort: " + ", ".join(f"{key} {order}" if order else key for key, order in self.sorts))
         if self.model is not None:
             lines.append(f"Model: {self.model}")
         if self.roots:
@@ -502,11 +513,44 @@ def find_column(report: Report, key: str) -> Column | None:
     return next((c for c in report.columns if key in (c.name, c.key, c.sort_key)), None)
 
 
-def sort_rows(rows: list, col: Column | None, order: str | None) -> list:
-    """Sort by a column (None: keep the order `rows` returned, flipped by `desc`); a missing value (None)
-    goes last in either order. Stable, so ties keep query order."""
-    if col is None:
-        return rows[::-1] if order == "desc" else rows
+class SortError(ValueError):
+    """A bad `--sort`/`--order` combination or value; the command exits 2."""
+
+
+def parse_sort(report: Report, specs: Sequence[str], order: str | None) -> list[tuple[Column, str]]:
+    """(column, direction) per `--sort KEY[:asc|:desc]`, ranking first; [] when there is none. Needs no data."""
+    for spec in specs:
+        if "," in spec:
+            repeated = " ".join(f"--sort {shlex.quote(part)}" for part in spec.split(",") if part)
+            raise SortError(f"--sort takes one key, got {spec!r}; repeat the flag: {repeated or '--sort KEY'}")
+    if len(specs) > MAX_SORT_KEYS:
+        raise SortError(f"--sort takes at most {MAX_SORT_KEYS} keys, got {len(specs)}; drop the extra ones")
+    keys: list[tuple[Column, str]] = []
+    for spec in specs:
+        name, colon, direction = spec.partition(":")
+        col = find_column(report, name)
+        if col is None:
+            raise SortError(f"unknown sort key {name!r}; choose from {', '.join(sort_keys(report))}")
+        if colon and direction not in DIRECTIONS:
+            raise SortError(f"unknown sort direction {direction!r} in {spec!r}; choose from {', '.join(DIRECTIONS)}")
+        if any(col == seen for seen, _ in keys):
+            raise SortError(f"sort key {col.sort_key!r} is given twice; give each key once")
+        keys.append((col, direction or col.natural))
+    if order:
+        if len(specs) != 1 or ":" in specs[0]:
+            default = find_column(report, report.default_sort)
+            instead = list(specs) or [default.sort_key if default else sort_keys(report)[0]]
+            if ":" not in instead[0]:
+                instead[0] += f":{order}"
+            raise SortError("--order works only with a single --sort that has no direction; write the direction "
+                            "on the key: " + " ".join(f"--sort {shlex.quote(spec)}" for spec in instead))
+        keys = [(keys[0][0], order)]
+    return keys
+
+
+def sort_rows(rows: list, col: Column, order: str) -> list:
+    """Sort by a column; a missing value (None) goes last in either order. Stable, so ties keep the order
+    given: sorting by the last key first makes the first key rank first."""
     present = [r for r in rows if getattr(r, col.key) is not None]
     missing = [r for r in rows if getattr(r, col.key) is None]
     return sorted(present, key=lambda r: getattr(r, col.key), reverse=order == "desc") + missing
@@ -527,7 +571,7 @@ def open_ended(report: Report, preset: str | None, since: str | None) -> bool:
 
 def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], today: Callable[[Any], date],
                preset: str | None, since: str | None, until: str | None, kinds: tuple[str, ...] | None,
-               sort: str | None, order: str | None, selected: Sequence[DataRootInfo], err,
+               sorts: tuple[tuple[str, str | None], ...], selected: Sequence[DataRootInfo], err,
                model: str = "all", verb: str = "list") -> tuple[Any, Scope]:
     """The start `list` and `show` share: check the Period options, open the service, resolve the Period and
     print the filter lines on stderr. Raises PeriodError before anything is read when an option is wrong."""
@@ -542,7 +586,7 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
         period, preset = None, preset or DEFAULT_PERIOD_MODE
     else:
         period, preset = resolve_period_options(preset, since, until, today(svc))
-    scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sort, order,
+    scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sorts,
                   tuple(r.name for r in selected) if report.roots else (), until=end,
                   **({"model": model, "today": today(svc), "dated": False} if report.has_model else {}))
     for line in (*scope.header_lines(), last_ingest_line(svc)):
@@ -551,27 +595,33 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
 
 
 def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Callable[[Any], date],
-             preset: str | None, kinds: tuple[str, ...] | None, sort: str | None, order: str | None,
-             top: int | None, as_json: bool, selected: Sequence[DataRootInfo], out, err, show_all: bool = False,
+             preset: str | None, kinds: tuple[str, ...] | None, sort: Sequence[str] | None,
+             order: str | None, top: int | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
+             show_all: bool = False,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None) -> int:
-    """`<noun> list`. An unknown sort key exits 2 before anything is read."""
-    sort = sort or report.default_sort
-    col = find_column(report, sort)
-    if col is None and sort != report.default_sort:
-        print(f"claude-cost: unknown sort key {sort!r}; choose from {', '.join(sort_keys(report))}", file=err)
+    """`<noun> list`. A bad `--sort` or `--order` exits 2 before anything is read."""
+    try:
+        keys = parse_sort(report, sort or (), order)
+    except SortError as e:
+        print(f"claude-cost: {e}", file=err)
         return 2
+    default = find_column(report, report.default_sort)  # None: the order `rows` returns
+    if not keys and default:
+        keys = [(default, default.natural)]
+    sorts = tuple((c.sort_key, o) for c, o in keys) or ((report.default_sort, None),)
     try:
         with reporting() as progress:
             svc, scope = open_scope(report, progress, open_service=open_service, today=today, preset=preset,
-                                    since=since, until=until, kinds=kinds, sort=col.sort_key if col else sort,
-                                    order=order or (col.natural if col else None),
+                                    since=since, until=until, kinds=kinds, sorts=sorts,
                                     selected=selected, err=err)
             all_rows = report.rows(svc, scope, progress)
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
-    rows = sort_rows(all_rows, col, scope.order)
+    rows = all_rows
+    for col, direction in reversed(keys):
+        rows = sort_rows(rows, col, direction)
     limit = None if show_all else top or report.default_top
     if limit:
         rows = rows[:limit]
@@ -638,7 +688,7 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], t
     try:
         with reporting() as progress:
             svc, scope = open_scope(report, progress, open_service=open_service, today=today, preset=preset,
-                                    since=since, until=until, kinds=None, sort=None, order=None,
+                                    since=since, until=until, kinds=None, sorts=(),
                                     selected=selected, err=err, model=item, verb="show")
             rows = report.rows(svc, scope, progress)
             found = resolve(item, list(dict.fromkeys(report.ident(r) for r in rows)), report.kinds)
