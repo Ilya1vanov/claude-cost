@@ -34,8 +34,7 @@ from .config import Config, ConfigError, load_config
 from .findings import DRAIN, all_thresholds, format_avoidable, NOT_ADDITIVE_NOTE, OPPORTUNITY
 from .startup import KINDS as STARTUP_KINDS
 from .startup import DEFAULT_TOP as STARTUP_TOP
-from .query import (DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, PeriodComparison, QueryService,
-                    resolve_periods)
+from .query import DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PeriodComparison, QueryService
 from .root_ops import RootManager
 from .roots import DataRootInfo, RootError, match_root, select_roots
 from .spotlights import AmbiguousSpotlightError, SpotlightError, UnknownSessionError
@@ -67,14 +66,6 @@ def _open(config: Config, selected: Sequence[DataRootInfo] | None = None, schema
                         thresholds=config.thresholds,
                         compare_model=config.fable_compare_model,
                         key_pattern=config.spotlight_key_pattern)
-
-
-def parse_since(text: str, today: date) -> date:
-    """`--since` value: an ISO date (2026-10-01) or a number of days back (7d)."""
-    try:
-        return localtime.parse_since(text, today)
-    except ValueError:
-        raise ConfigError(f"--since must be a date like 2026-10-01 or days like 7d, got {text!r}") from None
 
 
 def format_findings(findings) -> str:
@@ -114,10 +105,9 @@ def cmd_drains(config: Config, now: datetime, out, err, since: str | None,
                selected: Sequence[DataRootInfo] | None = None, as_json: bool = False, clock=None) -> int:
     with _reporting(err, clock) as progress:
         svc = _service(config, selected)
-        today = svc.today(now)
-        start = parse_since(since, today) if since else None
+        start = nouns.parse_start("--since", since, now, svc.tz) if since else None
         _echo_filters(selected if selected is not None else config.roots, err,
-                      f"Period: {start} to {today} (custom)" if start else "Period: all time", svc=svc)
+                      f"Period: {start.isoformat()} to {svc.today(now)} (custom)" if start else "Period: all time", svc=svc)
         found = svc.findings(start, progress=progress)
     print(json.dumps(findings_json(found), indent=2) if as_json else format_findings(found), file=out)
     return 0
@@ -304,7 +294,7 @@ def cmd_extensions(config: Config, now: datetime, out, err, period: str, top: in
     """`legacy_skills`: the deprecated `skills` alias keeps its old table and JSON shape."""
     with _reporting(err, clock) as progress:
         svc = _service(config, selected)
-        current, _, _ = resolve_periods(period, svc.today(now))
+        current, _ = nouns.resolve_period_options(period, None, None, now, svc.tz)
         _echo_scope(nouns.Scope(current, period, kinds, EXTENSION_KINDS, (),
                                 tuple(r.name for r in selected)), err, svc)
         rows = svc.top_extensions(current, kinds, top, progress)
@@ -342,14 +332,14 @@ def cmd_startup(config: Config, now: datetime, out, err, period: str, top: int |
     to stdout; the cut-list and empty-Period notes go to stderr."""
     with _reporting(err, clock) as progress:
         svc = _service(config, selected)
-        current, _, _ = resolve_periods(period, svc.today(now))
+        current, _ = nouns.resolve_period_options(period, None, None, now, svc.tz)
         _echo_scope(nouns.Scope(current, period, kinds or STARTUP_KINDS, STARTUP_KINDS, (),
                                 tuple(r.name for r in selected)), err, svc)
         report = svc.startup(current, kinds, progress)
     rows = report.rows if show_all else report.rows[:top or STARTUP_TOP]
     day = lambda epoch: svc.local_time(epoch).date().isoformat()
     if not report.rows:
-        print(f"claude-cost: no startup items in {current.start} to {current.end}", file=err)
+        print(f"claude-cost: no startup items in {current}", file=err)
     elif len(rows) < len(report.rows):
         print(f"claude-cost: showing {len(rows)} of {len(report.rows)} startup items; "
               "use --top N for more or --all for every one", file=err)
@@ -1127,9 +1117,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         when the parent also takes `--since` (`drains`), or the parent's value is overwritten."""
         p.add_argument("item", metavar=metavar, type=item_type, help=item_help)
         period_text, since_text, until_text = helps or (period_help, since_help, until_help)
-        p.add_argument("--period", choices=PERIOD_MODES, default=argparse.SUPPRESS, help=period_text)
-        p.add_argument("--since", metavar="DATE|Nd", default=since_default, help=since_text)
-        p.add_argument("--until", metavar="DATE", help=until_text)
+        p.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=argparse.SUPPRESS, help=period_text)
+        p.add_argument("--since", metavar="TIME|Nd", default=since_default, help=since_text)
+        p.add_argument("--until", metavar="TIME", help=until_text)
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
         p.add_argument("--root", action="append", default=argparse.SUPPRESS, help=root_help)
 
@@ -1167,7 +1157,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     drains_text = "Drains and Opportunities (all time unless you choose a Period)"
     p_drains = add_cmd(sub, "drains", drains_text + ". Bare `drains` is deprecated: use `drains list` or `drains show`",
                        "claude-cost drains list", "claude-cost drains show cold-resume")
-    p_drains.add_argument("--since", help="only requests from this date (2026-10-01) or N days back (7d)")
+    p_drains.add_argument("--since", help="only requests from this date (2026-10-01), time (2026-10-01T09:00) or N days back (7d)")
     add_root(p_drains)
     p_drains.add_argument("--json", action="store_true", help=json_help)
     p_drains_sub = p_drains.add_subparsers(dest="drains_action", title="subcommands")
@@ -1181,17 +1171,20 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                     "claude-cost extensions list", "claude-cost extensions list --kind skill,mcp --top 5 --json")
     p_ext_sub = p_ext.add_subparsers(dest="extensions_action", title="subcommands")
     p_ext_list = add_cmd(p_ext_sub, "list", ext_text,
-                         "claude-cost extensions list", "claude-cost extensions list --sort invocations --top 5",
-                         "claude-cost extensions list --sort invocations:asc --sort cost:desc",
-                         "claude-cost extensions list --since 2026-10-01 --until 2026-10-31")
+                         "claude-cost extensions list", "claude-cost extensions list --sort invocations:asc --sort cost:desc --top 5",
+                         "claude-cost extensions list --since 2026-10-01 --until 2026-10-31",
+                         "claude-cost extensions list --since 2026-10-01T21:00")
     p_skills = add_cmd(sub, "skills", "deprecated: use `extensions list --kind skill`", "claude-cost skills --top 5")
-    period_help = "the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")"
-    since_help = "a custom Period from this date (2026-10-01) or N days back (7d) through today, or --until; not with --period"
-    until_help = "end the custom Period on this date (2026-10-31), included; needs --since"
+    period_help = "the Period, as on the dashboard, or all for all time (default " + DEFAULT_PERIOD_MODE + ")"
+    since_help = ("a custom Period from this date (2026-10-01), this time (2026-10-01T09:00[:SS], with an optional "
+                  "Z or ±HH:MM, else in the configured timezone) or N days back (7d), through today or --until; "
+                  "not with --period")
+    until_help = ("end the custom Period with this date (2026-10-31), included, or at this time "
+                  "(2026-10-31T18:00), left out; needs --since")
     kind_help = "only this kind: " + ", ".join(EXTENSION_KINDS) + " (default all)"
     startup_kind_help = "only this kind: " + ", ".join(STARTUP_KINDS) + " (default all)"
     for p_cmd, noun in ((p_ext, "extensions"), (p_skills, "skills")):
-        p_cmd.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE, help=period_help)
+        p_cmd.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=DEFAULT_PERIOD_MODE, help=period_help)
         add_top(p_cmd, f"only the N costliest {noun}")
         p_cmd.add_argument("--json", action="store_true", help=json_help)
         add_root(p_cmd)
@@ -1199,9 +1192,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext.add_argument("--kind", action="append", type=_kinds, metavar="KIND", help=kind_help)
     # `list` repeats the flags without defaults, so `extensions --top 3 list` keeps what the parent read
     keep = argparse.SUPPRESS
-    p_ext_list.add_argument("--period", choices=PERIOD_MODES, default=keep, help=period_help)
-    p_ext_list.add_argument("--since", metavar="DATE|Nd", help=since_help)
-    p_ext_list.add_argument("--until", metavar="DATE", help=until_help)
+    p_ext_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=keep, help=period_help)
+    p_ext_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
+    p_ext_list.add_argument("--until", metavar="TIME", help=until_help)
     add_top(p_ext_list, "only the first N rows, after sorting", default=keep)
     p_ext_list.add_argument("--json", action="store_true", default=keep, help=json_help)
     p_ext_list.add_argument("--root", action="append", default=keep, help=root_help)
@@ -1232,9 +1225,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup_list = add_cmd(
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
         "claude-cost startup list", "claude-cost startup list --sort tokens --top 10",
-        "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json")
-    p_startup.add_argument("--period", choices=PERIOD_MODES, default=DEFAULT_PERIOD_MODE,
-                           help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
+        "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json",
+        "claude-cost startup list --since 2026-10-01T21:00")
+    p_startup.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=DEFAULT_PERIOD_MODE,
+                           help=period_help)
     p_startup.set_defaults(period=None)
     p_startup.add_argument("--kind", action="append", type=_startup_kinds, metavar="KIND", help=startup_kind_help)
     startup_rows = p_startup.add_mutually_exclusive_group()
@@ -1243,12 +1237,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup.add_argument("--json", action="store_true", help=json_help)
     add_root(p_startup)
     # `list` repeats the flags without defaults, so `startup --top 3 list` keeps what the parent read
-    p_startup_list.add_argument("--period", choices=PERIOD_MODES, default=keep,
-                                help="the Period, as on the dashboard (default " + DEFAULT_PERIOD_MODE + ")")
+    p_startup_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=keep,
+                                help=period_help)
     p_startup_list.add_argument("--kind", action="append", type=_startup_kinds, dest="list_kind", metavar="KIND",
                                 help=startup_kind_help)
-    p_startup_list.add_argument("--since", metavar="DATE|Nd", help=since_help)
-    p_startup_list.add_argument("--until", metavar="DATE", help=until_help)
+    p_startup_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
+    p_startup_list.add_argument("--until", metavar="TIME", help=until_help)
     startup_list_rows = p_startup_list.add_mutually_exclusive_group()
     add_top(startup_list_rows, f"only the first N rows, after sorting (default {STARTUP_TOP})", default=keep)
     startup_list_rows.add_argument("--all", action="store_true", default=keep, help="every item, however many")
@@ -1273,13 +1267,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost drains list --sort kind:desc --sort attributed",
         "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
         "claude-cost drains list --until 2026-10-31")
-    drains_helps = ("a Period preset, as on the dashboard (default: all time)",
-                    "a custom Period from this date (2026-10-01) or N days back (7d) through today, or "
-                    "--until; not with --period",
-                    "count up to this date (2026-10-31), included; alone it means all time up to that day")
-    p_drains_list.add_argument("--period", choices=PERIOD_MODES, default=keep, help=drains_helps[0])
-    p_drains_list.add_argument("--since", metavar="DATE|Nd", default=keep, help=drains_helps[1])
-    p_drains_list.add_argument("--until", metavar="DATE", help=drains_helps[2])
+    drains_helps = ("a Period preset, as on the dashboard, or all for all time (default: all time)", since_help,
+                    "count up to this date (2026-10-31), included, or this time (2026-10-31T18:00), left out; "
+                    "alone it means all time up to there")
+    p_drains_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=keep, help=drains_helps[0])
+    p_drains_list.add_argument("--since", metavar="TIME|Nd", default=keep, help=drains_helps[1])
+    p_drains_list.add_argument("--until", metavar="TIME", help=drains_helps[2])
     add_top(p_drains_list, "only the first N rows, after sorting")
     p_drains_list.add_argument("--json", action="store_true", default=keep, help=json_help)
     p_drains_list.add_argument("--root", action="append", default=keep, help=root_help)
@@ -1319,9 +1312,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_list = add_cmd(group_sub, "list", text + ". Costliest first, 30 rows; times are to the minute "
                          "(--json: ISO 8601). Started and last activity are the first and latest Request "
                          "ever, the other figures count the Period", *list_examples)
-        p_list.add_argument("--period", choices=PERIOD_MODES, help=period_help)
-        p_list.add_argument("--since", metavar="DATE|Nd", help=since_help)
-        p_list.add_argument("--until", metavar="DATE", help=until_help)
+        p_list.add_argument("--period", choices=nouns.PERIOD_CHOICES, help=period_help)
+        p_list.add_argument("--since", metavar="TIME|Nd", help=since_help)
+        p_list.add_argument("--until", metavar="TIME", help=until_help)
         rows_cut = p_list.add_mutually_exclusive_group()
         add_top(rows_cut, f"only the first N rows, after sorting (default {report.default_top})")
         rows_cut.add_argument("--all", action="store_true", help="every row, however many")
@@ -1547,7 +1540,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
 def _run_drains(args, config, now_fn, err, out, selected, clock) -> int:
     common = dict(open_service=lambda progress: _service(config, selected),
-                  today=lambda svc: svc.today(now_fn()), preset=getattr(args, "period", None),
+                  now=now_fn, preset=getattr(args, "period", None),
                   as_json=args.json, selected=selected, out=out, err=err, reporting=lambda: _reporting(err, clock))
     if args.drains_action == "show":
         return nouns.run_show(nouns.DrainsReport(), args.item, since=args.since, until=args.until, by=args.by, **common)
@@ -1582,7 +1575,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                   "It will be removed in the next major release.", file=err)
             try:
                 return cmd_drains(config, now_fn(), out, err, args.since, selected, args.json, clock)
-            except ConfigError as e:
+            except nouns.PeriodError as e:
                 print(f"claude-cost: {e}", file=err)
                 return 2
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected,
@@ -1592,13 +1585,13 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         if args.startup_action == "show":
             return nouns.run_show(
                 nouns.StartupReport(), args.item, open_service=lambda progress: _service(config, selected),
-                today=lambda svc: svc.today(now_fn()), preset=args.period, as_json=args.json, selected=selected,
+                now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 by=args.by)
         if args.startup_action == "list":
             return nouns.run_list(
                 nouns.StartupReport(), open_service=lambda progress: _service(config, selected),
-                today=lambda svc: svc.today(now_fn()), preset=args.period, kinds=args.kind, sort=args.sort,
+                now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until)
         print("claude-cost: `claude-cost startup` without a subcommand is deprecated; "
@@ -1609,7 +1602,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         report = nouns.SessionsReport() if args.command == "session" else nouns.ProjectsReport(config_mod.home(env))
         common = dict(open_service=lambda progress: _service(config, selected),
-                      today=lambda svc: svc.today(now_fn()), preset=args.period, since=args.since, until=args.until,
+                      now=now_fn, preset=args.period, since=args.since, until=args.until,
                       as_json=args.json, selected=selected, out=out, err=err,
                       reporting=lambda: _reporting(err, clock))
         if getattr(args, f"{args.command}_action") == "show":
@@ -1621,13 +1614,13 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         if args.extensions_action == "show":
             return nouns.run_show(
                 nouns.ExtensionsReport(), args.item, open_service=lambda progress: _service(config, selected),
-                today=lambda svc: svc.today(now_fn()), preset=args.period, as_json=args.json, selected=selected,
+                now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 by=args.by)
         if args.extensions_action == "list":
             return nouns.run_list(
                 nouns.ExtensionsReport(), open_service=lambda progress: _service(config, selected),
-                today=lambda svc: svc.today(now_fn()), preset=args.period, kinds=args.kind, sort=args.sort,
+                now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 reporting=lambda: _reporting(err, clock), since=args.since, until=args.until)
         print("claude-cost: `claude-cost extensions` without a subcommand is deprecated; "
@@ -1643,7 +1636,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command == "prices":
         if args.prices_action:
             common = dict(open_service=lambda progress: _service(config, None),
-                          today=lambda svc: svc.today(now_fn()), preset=None, as_json=args.json, selected=[],
+                          now=now_fn, preset=None, as_json=args.json, selected=[],
                           out=out, err=err, reporting=lambda: _reporting(err, clock))
             if args.prices_action == "show":
                 return nouns.run_show(nouns.PricesReport(), args.item, **common)
@@ -1664,7 +1657,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
             if args.spotlight_action == "list" and not args.dismissed:
                 return nouns.run_list(
                     nouns.SpotlightsReport(), open_service=lambda progress: _service(config, selected),
-                    today=lambda svc: svc.today(now_fn()), preset=DEFAULT_PERIOD_MODE, kinds=None,
+                    now=now_fn, preset=DEFAULT_PERIOD_MODE, kinds=None,
                     sort=args.sort, order=args.order, top=None, as_json=args.json, selected=selected,
                     out=out, err=err, reporting=lambda: _reporting(err, clock))
             return cmd_spotlight(args, config, out, err, selected, ask, is_terminal)

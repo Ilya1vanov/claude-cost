@@ -1,6 +1,7 @@
 """Seam: `--json` on today, week and drains through `main` (#186, spec #181)."""
 import io
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -78,7 +79,10 @@ def test_drains_json_lists_findings_in_text_order_with_ranges_never_totalled(roo
 
 def test_drains_json_since_applies_the_date_filter(root, configure):
     _cold_session(root)
-    _, out, _ = run(["drains", "--json", "--since", "2026-10-31"], configure(root))
+    buf = io.StringIO()  # a day later, so that a start after the Session is not in the future
+    ingested_main(["drains", "--json", "--since", "2026-10-31"], env=configure(root), now=NOW + timedelta(1),
+                  out=buf, err=io.StringIO())
+    out = buf.getvalue()
     cold = next(f for f in json.loads(out) if f["title"] == "Cold resume")
     assert cold["attributed"] == 0 and cold["requests"] == 0
 

@@ -66,9 +66,9 @@ def test_a_date_after_today_exits_2(noun, configure, root):
 
 def test_unreadable_values_exit_2(noun, configure, root):
     code, _, err = run([noun, "list", "--since", "soon"], configure(root))
-    assert code == 2 and "--since must be a date like 2026-10-01 or days like 7d" in err
+    assert code == 2 and "--since must be YYYY-MM-DD" in err
     code, _, err = run([noun, "list", "--since", "7d", "--until", "7d"], configure(root))
-    assert code == 2 and "--until must be a date like 2026-10-31" in err
+    assert code == 2 and "--until must be YYYY-MM-DD" in err
 
 
 def test_without_options_the_default_period_still_applies(noun, configure, root):

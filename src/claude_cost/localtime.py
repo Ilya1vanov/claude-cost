@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time as _time
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
@@ -37,6 +38,26 @@ class Period:
     since: datetime | None = None  # the first moment counted; None: the start of `start`
     until: datetime | None = None  # the first moment left out; None: the end of `end`
 
+    @classmethod
+    def of(cls, first: date, last: date) -> Period:
+        """From `first` to `last`, each a date (the whole day counts) or a `datetime`, an exact moment."""
+        since = first if isinstance(first, datetime) else None
+        until = last if isinstance(last, datetime) else None
+        return cls(since.date() if since else first, until.date() if until else last, since, until)
+
+    @property
+    def first(self) -> str | None:
+        """The start as printed: an exact moment with its offset, else the date; None for all time."""
+        return None if self == ALL_TIME else (self.since or self.start).isoformat()
+
+    @property
+    def last(self) -> str | None:
+        """The end as printed, like `first`."""
+        return None if self == ALL_TIME else (self.until or self.end).isoformat()
+
+    def __str__(self) -> str:
+        return "all time" if self == ALL_TIME else f"{self.first} to {self.last}"
+
     @property
     def days(self) -> int:
         return (self.end - self.start).days + 1
@@ -53,6 +74,9 @@ class Period:
         else:
             hi = float("inf") if self.end == date.max else day_end(self.end, tz)
         return lo, hi
+
+
+ALL_TIME = Period(date.min, date.max)
 
 
 def price_day(epoch: float) -> date:
@@ -75,6 +99,31 @@ def parse_since(text: str, today_: date) -> date:
         except OverflowError:
             raise ValueError("days back out of range") from None
     return date.fromisoformat(text)
+
+
+TIME_FORMS = "YYYY-MM-DD, YYYY-MM-DDTHH:MM[:SS] with an optional Z or ±HH:MM"
+_DATE_OR_TIME = re.compile(r"\d{4}-\d\d-\d\d(T\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:\d\d)?)?", re.ASCII)
+
+
+def parse_time(text: str, today_: date, tz: tzinfo | None, days_back: bool = False) -> date:
+    """A date, or a `datetime` for a date with a time (aware, in the configured zone); with
+    `days_back`, also a number of days back (7d). A time without an offset is in the configured
+    zone, and one that occurs twice there means the first. Raises ValueError for anything else."""
+    text = text.strip()
+    if days_back and re.fullmatch(r"\d+d", text, re.ASCII):
+        return parse_since(text, today_)
+    if not _DATE_OR_TIME.fullmatch(text):
+        raise ValueError(f"not a date or a time: {text!r}")
+    if "T" not in text:
+        return date.fromisoformat(text)
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=tz)  # None stays naive: the system's local time
+    try:
+        epoch = moment.timestamp()
+        return datetime.fromtimestamp(epoch, tz) if tz else datetime.fromtimestamp(epoch).astimezone()
+    except (OverflowError, OSError):
+        raise ValueError(f"time out of range: {text!r}") from None
 
 
 def zone_in_effect(tz: tzinfo | None) -> str:

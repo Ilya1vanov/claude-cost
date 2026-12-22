@@ -1,7 +1,7 @@
 """Seam 1: findings (Drains and Opportunities) through the query service; seam 2: CLI and pages."""
 import io
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -118,7 +118,7 @@ def test_cli_drains_since_and_bad_since(root, configure):
     _cold_session(root)
     env = configure(root)
     out = io.StringIO()
-    assert ingested_main(["drains", "--since", "2026-10-31"], env=env, now=NOW, out=out) == 0
+    assert ingested_main(["drains", "--since", "2026-10-31"], env=env, now=NOW + timedelta(1), out=out) == 0
     assert "Cold resume: attributed $0.00" in out.getvalue()
     err = io.StringIO()
     assert ingested_main(["drains", "--since", "soon"], env=env, now=NOW, out=io.StringIO(), err=err) == 2

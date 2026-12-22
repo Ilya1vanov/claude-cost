@@ -1090,6 +1090,11 @@ class QueryService:
             "AND r.ts_epoch < ? GROUP BY CAST(r.ts_epoch / ? AS INTEGER))", (lo, hi, CONCURRENCY_SLOT_SECONDS)).fetchone()
         return row["avg"], row["peak"]
 
+    @property
+    def tz(self) -> tzinfo | None:
+        """The configured time zone; None: the system's."""
+        return self._tz
+
     def project_names(self) -> dict[str, str]:
         """Project key -> display name, used wherever a Project is shown."""
         return project_display_names(self._conn)
@@ -1435,16 +1440,21 @@ class QueryService:
 
     def findings(self, since: date | None = None, until: date | None = None,
                  progress: Callable[[str, float | None], None] = quiet) -> list[findings_mod.Finding]:
-        """Every Drain, then every Opportunity, over requests from local day `since` through
-        `until` (all history when None). Findings overlap: never sum their avoidable figures."""
-        return self._computed("findings", [since, until],
-                              lambda: self._detect(findings_mod.all_findings(), since, until, progress))
+        """Every Drain, then every Opportunity, over requests from `since` up to `until` (all history
+        when None). Each is a local day, counted whole, or a `datetime`, an exact moment that is
+        left out at the end. Findings overlap: never sum their avoidable figures."""
+        lo, hi = self._finding_bounds(since, until)
+        return self._computed("findings", [lo, hi],
+                              lambda: self._detect(findings_mod.all_findings(), lo, hi, progress))
 
-    def _detect(self, defs, since: date | None, until: date | None = None,
+    def _finding_bounds(self, since: date | None, until: date | None) -> tuple[float | None, float | None]:
+        """`findings`' epoch range; None on a side that is all history."""
+        lo, hi = self._bounds(Period.of(since or date.min, until or date.max))
+        return (lo if since else None), (hi if until else None)
+
+    def _detect(self, defs, lo: float | None, hi: float | None,
                 progress: Callable[[str, float | None], None] = quiet) -> list[findings_mod.Finding]:
         """The findings of `defs` alone: no other detector runs."""
-        lo, hi = Period(since or date.min, until or date.max).bounds(self._tz)
-        lo, hi = lo if since else None, hi if until else None
         progress("Finding Drains and Opportunities", 0.0)
         rows = findings_mod.load_rows(self._conn, self._tz, lo, hi)
         by_id = {r.message_id: r for r in rows}
@@ -1472,7 +1482,8 @@ class QueryService:
     def finding(self, finding_id: str, since: date | None = None) -> findings_mod.Finding:
         for d in findings_mod.all_findings():
             if d.id == finding_id:
-                return self._computed("finding", [finding_id, since], lambda: self._detect([d], since)[0])
+                lo, hi = self._finding_bounds(since, None)
+                return self._computed("finding", [finding_id, lo], lambda: self._detect([d], lo, hi)[0])
         raise KeyError(finding_id)
 
     def first_request_day(self) -> date | None:

@@ -12,14 +12,15 @@ import os
 import re
 import shlex
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import explore, localtime, pricing
 from .progress import quiet
 from .projects import short_names
-from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, Period, resolve_periods
+from .localtime import ALL_TIME
+from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, Period, resolve_periods
 from .findings.core import DRAIN, OPPORTUNITY, format_avoidable
 from .roots import DataRootInfo
 from .startup import DEFAULT_TOP as STARTUP_TOP
@@ -30,6 +31,8 @@ NUMBER, TEXT = "desc", "asc"  # a column's natural order: numbers high to low, t
 DETECTOR_ORDER = "detector order"  # a `default_sort` that is no column: the order `rows` returns
 DIRECTIONS = ("asc", "desc")
 MAX_SORT_KEYS = 3
+ALL_PERIOD = "all"  # `--period all`: every Request
+PERIOD_CHOICES = (*PERIOD_MODES, ALL_PERIOD)  # what `--period` takes; the dashboard offers no "all"
 
 
 @dataclass(frozen=True)
@@ -82,7 +85,7 @@ class Scope:
     model: str | None = None        # "all" or an id; None: the noun has no model filter
     today: date | None = None
     dated: bool = True              # False: no Period line (`prices` has no Period at all)
-    until: date | None = None       # all time up to this day (`drains --until` alone); period is None
+    until: date | None = None       # all time up to this day or moment (`drains --until` alone)
 
     @property
     def sort(self) -> str | None:
@@ -95,13 +98,14 @@ class Scope:
 
     @property
     def bounds(self) -> tuple[date | None, date | None]:
-        """(first day, last day) counted; None is open: all time has neither."""
-        return (self.period.start, self.period.end) if self.period else (None, self.until)
+        """(start, end) counted, each a day or an exact moment (`datetime`); None is open: all time has neither."""
+        p = self.period
+        return (p.since or p.start, p.until or p.end) if p else (None, self.until)
 
     def header_lines(self) -> list[str]:
         lines = [] if not self.dated else [
-            f"Period: {self.period.start} to {self.period.end} ({self.preset})" if self.period
-            else f"Period: up to {self.until} ({self.preset})" if self.until else "Period: all time"]
+            f"Period: {self.period} ({self.preset})" if self.period not in (None, ALL_TIME)
+            else f"Period: up to {self.until.isoformat()} ({self.preset})" if self.until else "Period: all time"]
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
         if self.sorts:
@@ -395,7 +399,7 @@ def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[
                  **filters) -> str:
     """The `startup` JSON document; `filters` go next to `period`."""
     return json.dumps({
-        "period": {"start": period.start.isoformat(), "end": period.end.isoformat()},
+        "period": {"start": period.first, "end": period.last},
         **filters,
         "totals": {"est_cost": report.total_cost, "est_main_cost": report.main_cost,
                    "est_subagent_cost": report.subagent_cost},
@@ -456,7 +460,7 @@ class StartupReport(Report):
 
     def notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
         if not all_rows:
-            return [f"claude-cost: no startup items in {scope.period.start} to {scope.period.end}"]
+            return [f"claude-cost: no startup items in {scope.period}"]
         if len(shown) < len(all_rows):
             return [f"claude-cost: showing {len(shown)} of {len(all_rows)} startup items; "
                     "use --top N for more or --all for every one"]
@@ -537,7 +541,7 @@ class ActivityReport(Report):
 
     def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
         if not all_rows:
-            return [f"claude-cost: no {self.plural} with Requests in {scope.period.start} to {scope.period.end}"]
+            return [f"claude-cost: no {self.plural} with Requests in {scope.period}"]
         if len(shown) < len(all_rows):
             return [f"claude-cost: showing {len(shown)} of {len(all_rows)} {self.plural}; "
                     "use --top N for more or --all for every one"]
@@ -546,7 +550,7 @@ class ActivityReport(Report):
     def empty_note(self, svc, scope: Scope, r) -> str | None:
         if r.requests:
             return None
-        return (f"no Requests in {scope.period.start} to {scope.period.end}; "
+        return (f"no Requests in {scope.period}; "
                 f"last active {_when(r.last_activity)}")
 
 
@@ -633,11 +637,25 @@ class PeriodError(ValueError):
     """A bad `--period`/`--since`/`--until` combination or value; the command exits 2."""
 
 
-def parse_until(text: str) -> date:
+def parse_time_option(flag: str, text: str, today: date, tz: tzinfo | None, days_back: bool = False) -> date:
+    """The value of a flag that takes a date or a date with a time (see `localtime.parse_time`)."""
     try:
-        return date.fromisoformat(text.strip())
+        return localtime.parse_time(text, today, tz, days_back)
     except ValueError:
-        raise PeriodError(f"--until must be a date like 2026-10-31, got {text!r}") from None
+        forms = localtime.TIME_FORMS + (", or Nd (days back)" if days_back else "")
+        raise PeriodError(f"{flag} must be {forms}, got {text!r}") from None
+
+
+def parse_start(flag: str, text: str, now: datetime, tz: tzinfo | None) -> date:
+    """The value of a flag that says where to start (`--since`): also `Nd`, and never in the future."""
+    today = localtime.today(now, tz)
+    start = parse_time_option(flag, text, today, tz, days_back=True)
+    if isinstance(start, datetime):
+        if start.timestamp() > now.timestamp():
+            raise PeriodError(f"{flag} {start.isoformat()} is in the future")
+    elif start > today:
+        raise PeriodError(f"{flag} {start} is after today ({today})")
+    return start
 
 
 def check_period_options(noun: str, preset: str | None, since: str | None, until: str | None,
@@ -653,30 +671,46 @@ def check_period_options(noun: str, preset: str | None, since: str | None, until
 
 
 def resolve_period_options(preset: str | None, since: str | None, until: str | None,
-                           today: date) -> tuple[Period, str]:
-    """(Period, label) from the period options: a preset (default if None), or whole local days
-    `--since` to `--until` (default today), both ends included, labelled "custom"."""
+                           now: datetime, tz: tzinfo | None) -> tuple[Period, str]:
+    """(Period, label) from the period options: a preset (default if None), or `--since` to `--until`
+    (default the end of today), labelled "custom". A date counts its whole day; a time is an exact
+    moment, left out at the end."""
+    today = localtime.today(now, tz)
     if since is None and until is None:
         preset = preset or DEFAULT_PERIOD_MODE
-        return resolve_periods(preset, today)[0], preset
-    try:
-        start = localtime.parse_since(since, today)
-    except ValueError:
-        raise PeriodError(f"--since must be a date like 2026-10-01 or days like 7d, got {since!r}") from None
-    end = parse_until(until) if until is not None else today
-    if start > today:
-        raise PeriodError(f"--since {start} is after today ({today})")
-    try:
-        return resolve_periods(CUSTOM_MODE, today, custom=Period(start, end))[0], CUSTOM_MODE
-    except ValueError as e:
-        raise PeriodError(str(e)) from None
+        return (ALL_TIME if preset == ALL_PERIOD else resolve_periods(preset, today)[0]), preset
+    start = parse_start("--since", since, now, tz)
+    end = parse_time_option("--until", until, today, tz) if until is not None else today
+    period = Period.of(start, end)
+    if _ends_after(today, period, tz):
+        raise PeriodError(f"custom period ends ({period.last}) after today ({today})")
+    if period.since is None and period.until is None:
+        if period.end < period.start:
+            raise PeriodError(f"custom period ends ({period.end}) before it starts ({period.start})")
+    else:
+        lo, hi = period.bounds(tz)
+        if hi <= lo:
+            raise PeriodError(f"custom period does not end after it starts: {period}")
+    return period, CUSTOM_MODE
 
 
-def parse_open_until(until: str | None, today: date) -> date | None:
-    """`--until` of a noun counting all time up to it: a date, not after today."""
-    end = parse_until(until) if until is not None else None
-    if end is not None and end > today:
-        raise PeriodError(f"--until {end} is after today ({today}); use a date up to today")
+def _ends_after(today: date, period: Period, tz: tzinfo | None) -> bool:
+    """True when the Period ends after `today`. An exact end may be the midnight that ends today,
+    which is as far as `--until` today reaches."""
+    if period.until is not None:
+        return period.until.timestamp() > localtime.day_end(today, tz)
+    return period.end > today
+
+
+def parse_open_until(until: str | None, now: datetime, tz: tzinfo | None) -> date | None:
+    """`--until` of a noun counting all time up to it: a date or a time, not after today."""
+    if until is None:
+        return None
+    today = localtime.today(now, tz)
+    end = parse_time_option("--until", until, today, tz)
+    period = Period.of(date.min, end)
+    if _ends_after(today, period, tz):
+        raise PeriodError(f"--until {period.last} is after today ({today}); use a date up to today")
     return end
 
 
@@ -785,7 +819,7 @@ def open_ended(report: Report, preset: str | None, since: str | None) -> bool:
     return report.all_time_default and preset is None and since is None
 
 
-def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], today: Callable[[Any], date],
+def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], now: Callable[[], datetime],
                preset: str | None, since: str | None, until: str | None, kinds: tuple[str, ...] | None,
                sorts: tuple[SortKey, ...], selected: Sequence[DataRootInfo], err,
                model: str = "all", verb: str = "list") -> tuple[Any, Scope]:
@@ -797,20 +831,22 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
     end = None
     if open_ended(report, preset, since):
         period, preset = None, CUSTOM_MODE if until is not None else "all time"
-        end = parse_open_until(until, today(svc))
+        end = parse_open_until(until, now(), svc.tz)
     elif report.all_time:
         period, preset = None, preset or DEFAULT_PERIOD_MODE
     else:
-        period, preset = resolve_period_options(preset, since, until, today(svc))
+        period, preset = resolve_period_options(preset, since, until, now(), svc.tz)
+        if report.all_time_default and period == ALL_TIME:
+            period = None  # as when no Period is chosen
     scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sorts,
                   tuple(r.name for r in selected) if report.roots else (), until=end,
-                  **({"model": model, "today": today(svc), "dated": False} if report.has_model else {}))
+                  **({"model": model, "today": svc.today(now()), "dated": False} if report.has_model else {}))
     for line in (*scope.header_lines(), last_ingest_line(svc)):
         print(line, file=err)
     return svc, scope
 
 
-def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Callable[[Any], date],
+def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callable[[], datetime],
              preset: str | None, kinds: tuple[str, ...] | None, sort: Sequence[str] | None,
              order: str | None, top: int | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
              show_all: bool = False,
@@ -828,7 +864,7 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], today: Calla
     sorts = tuple(SortKey(c.sort_key, o) for c, o in keys) or (SortKey(report.default_sort, None),)
     try:
         with reporting() as progress:
-            svc, scope = open_scope(report, progress, open_service=open_service, today=today, preset=preset,
+            svc, scope = open_scope(report, progress, open_service=open_service, now=now, preset=preset,
                                     since=since, until=until, kinds=kinds, sorts=sorts,
                                     selected=selected, err=err)
             all_rows = report.rows(svc, scope, progress)
@@ -920,7 +956,7 @@ def find_project(svc, text: str, home: Path, cwd: str | None = None) -> str | Mi
         if len(hits) < 2:
             similar = difflib.get_close_matches(text, [names.get(k, k) for k in known], n=5, cutoff=0.5)
             return Miss(1, f"no Project {text!r}" + (f"; similar: {', '.join(similar)}" if similar else "")
-                        + "; list them with: claude-cost project list --since 365d --all")
+                        + "; list them with: claude-cost project list --period all --all")
     shared = [paths.get(k) for k in hits]
     choices = sorted(shlex.quote(paths[k] if paths.get(k) and shared.count(paths[k]) == 1 else k) for k in hits)
     return Miss(2, "\n  ".join([f"{text!r} names more than one Project; use one of:", *choices]))
@@ -936,7 +972,7 @@ def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = N
             Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6))
 
 
-def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], today: Callable[[Any], date],
+def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], now: Callable[[], datetime],
              preset: str | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None, by: str | None = None) -> int:
@@ -944,7 +980,7 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], t
     With `by`, one row per value of that dimension instead (cost, requests, share)."""
     try:
         with reporting() as progress:
-            svc, scope = open_scope(report, progress, open_service=open_service, today=today, preset=preset,
+            svc, scope = open_scope(report, progress, open_service=open_service, now=now, preset=preset,
                                     since=since, until=until, kinds=None, sorts=(),
                                     selected=selected, err=err, model=item, verb="show")
             rows = report.rows(svc, scope, progress)
@@ -976,7 +1012,7 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], t
             print(format_table(breakdown_columns(by, report.noun == "startup" or found[0] == "mcp", names), split),
                   file=out)
         elif not empty:
-            when = f"{scope.period.start} to {scope.period.end}" if scope.period else "the period"
+            when = scope.period or "the period"
             print(f"claude-cost: no spend for {shown} in {when}", file=err)
         return 0
     if report.all_rows:
