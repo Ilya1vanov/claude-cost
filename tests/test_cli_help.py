@@ -7,8 +7,11 @@ import shlex
 import pytest
 
 from claude_cost import cli
+from claude_cost.releases import Release
 
 from conftest import NOW
+from helpers import (DataRoot, instructions_line, mcp_listing_line, reminder_line, req, skill_listing_line,
+                     tool_use_line)
 
 GROUPS = {"session", "project", "spotlight", "root", "startup", "extensions", "drains", "prices", "config"}  # parents that need a subcommand
 
@@ -100,28 +103,74 @@ def test_every_leaf_subcommand_is_documented_and_its_examples_parse(env, capsys)
             assert "usage:" not in err, f"{example}: {err}"
 
 
-LATER = NOW.replace(month=12)  # after the dates the examples use
+SESSION = "0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05"
+OTHERS = ("3b9d6a40-1c2e-4f57-8b0a-6d4e2c9f1a83", "7e5a1f92-8c44-4d1b-a3f6-0b2d9e7c5a18")
+TODAY = NOW.replace(day=31)  # the examples' dates end on 2026-10-31
+TS = "2026-10-29T10:00:00Z"
 
 
-# Examples that would change the machine or reach the network: not run here. Examples with `--yes`
-# (update, uninstall, root remove, spotlight delete) are skipped too.
-NOT_RUN = {("update",), ("uninstall",), ("serve",)}
+class _Result:
+    returncode = 0
 
 
-def test_no_help_example_is_a_usage_error(env, capsys):
-    ran = 0
-    for path in leaf_commands(capsys):
-        for example in examples_of(help_of(path, capsys)):
-            argv = shlex.split(example)[1:]
-            if tuple(path) in NOT_RUN or "--yes" in argv:
-                continue
-            err = io.StringIO()
-            code = cli.main(argv, env=env, now=LATER, out=io.StringIO(), err=err, installer=_Installer(),
-                            dashboard=_Dashboard(), run_server=lambda *a, **k: None, run_editor=lambda cmd: None,
-                            open_browser=lambda url: None, is_terminal=lambda: False)
-            assert code != 2, f"{example}: {err.getvalue()}"
-            ran += 1
-    assert ran > 40
+def world(tmp_path, monkeypatch, *, work_root: bool):
+    """An ingested store holding everything the help examples name, with the cwd in Project `app`."""
+    home = tmp_path / "home"
+    app, lib = home / "code" / "app", home / "code" / "lib"
+    app.mkdir(parents=True)
+    lib.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(app)
+    root = DataRoot(tmp_path / "claude")
+    loaded = [skill_listing_line(TS, {"grilling": "d" * 3000}), mcp_listing_line(TS, {"gh": "i" * 3000}),
+              instructions_line(TS, {"/abs/path/CLAUDE.md": "c" * 3000}),
+              reminder_line(TS, "session_context", "r" * 3000), tool_use_line(TS, "t1", "mcp__gh__list")]
+    for sid, cwd in ((SESSION, app), (OTHERS[0], app), (OTHERS[1], lib)):
+        root.write_transcript(cwd.name, sid, [
+            req(f"{sid}-1", TS, write_1h=20_000, attribution_skill="grilling"),
+            req(f"{sid}-2", "2026-10-29T13:00:00Z", write_1h=150_000, attribution_skill="grilling"),
+        ], extra_lines=loaded, cwd=str(cwd), title="PROJ-1 checkout")
+    work = DataRoot(home / ".claude-work")
+    config = tmp_path / "config"
+    config.mkdir(exist_ok=True)
+    roots = [f'"{root.path}"'] + ([f'{{ path = "{work.path}", name = "work" }}'] if work_root else [])
+    (config / "config.toml").write_text(
+        f"data_roots = [{', '.join(roots)}]\ndesktop_session_stores = []\ntimezone = \"UTC\"\n"
+        "spotlight_key_pattern = 'PROJ-[0-9]+'\n")
+    env = {"HOME": str(home), "CLAUDE_COST_CONFIG_DIR": str(config),
+           "CLAUDE_COST_DATA_DIR": str(tmp_path / "data")}
+    for argv in (["ingest"], ["spotlight", "create", "Checkout"], ["spotlight", "create", "Payments"]):
+        code, _, err = run(argv, env)
+        assert code == 0, err
+    return env
+
+
+def test_every_help_example_runs_on_made_up_data(tmp_path, monkeypatch, capsys):
+    paths = nouns_with_help(capsys) + leaf_commands(capsys)
+    examples = dict.fromkeys(e for path in paths for e in examples_of(help_of(path, capsys)))
+    assert len(examples) > 80
+    failed = []
+    for i, example in enumerate(examples):
+        argv = shlex.split(example)[1:]
+        env = world(tmp_path / str(i), monkeypatch, work_root=argv[:2] != ["root", "add"])
+        out, err = io.StringIO(), io.StringIO()
+        # Fakes stand in for everything that would change the machine or reach the network.
+        code = cli.main(argv, env=env, now=TODAY, out=out, err=err, installer=_Installer(),
+                        dashboard=_Dashboard(), run_server=lambda *a, **k: None,
+                        run_editor=lambda cmd: _Result(), open_browser=lambda url: None,
+                        focus_tab=lambda url: False, probe_server=lambda url: None,
+                        releases=lambda: Release("9.0.0", "", "https://example.com/w.whl"),
+                        ask=lambda prompt: "y", is_terminal=lambda: True)
+        said = out.getvalue() + err.getvalue() + capsys.readouterr().out
+        if code != 0 or "deprecat" in said.lower():
+            failed.append(f"{example}: exit {code}: {err.getvalue()}")
+    assert failed == []
+
+
+def test_session_ids_in_help_are_full_ones(capsys):
+    for path in nouns_with_help(capsys) + leaf_commands(capsys):
+        short = re.findall(r"(?<![\w-])(?=[a-f]*\d)[0-9a-f]{8}(?![\w-])", help_of(path, capsys))
+        assert short == [], path
 
 
 def test_examples_cover_the_final_flags(capsys):
@@ -136,6 +185,10 @@ def test_json_flag_is_explained_everywhere(capsys):
         text = help_of(path, capsys)
         if "--json" in text:
             assert "print JSON on stdout instead of text" in text, path
+
+
+# Examples the parse test below does not run; the test on made-up data above runs them with fakes.
+NOT_RUN = {("update",), ("uninstall",), ("serve",)}
 
 
 def nouns_with_help(capsys):

@@ -1,5 +1,5 @@
 ### Added
-- Every `list` sorts by up to three keys: repeat `--sort`, the first key ranking first, each with an optional `:asc` or `:desc` (`claude-cost startup list --sort uses:asc --sort cost:desc`). stderr shows every key and direction (`Sort: uses asc, cost desc`); A comma, an unknown key or direction, a fourth key or the same key twice exits 2.
+- Every `list` sorts by up to three keys: repeat `--sort`, the first key ranking first, each with an optional `:asc` or `:desc` (`claude-cost startup list --sort uses:asc --sort cost:desc`). stderr shows every key and direction (`Sort: uses asc, cost desc`). A comma, an unknown key or direction, a fourth key or the same key twice exits 2.
 
 ### Changed
 - **BREAKING** `--sort` given more than once now sorts by every key; before, the last one won.

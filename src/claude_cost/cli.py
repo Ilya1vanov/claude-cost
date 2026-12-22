@@ -1424,7 +1424,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     sp.add_argument("--json", action="store_true", help=json_help)
     sp = add_cmd(spot_sub, "create", "create a Spotlight and print its id",
                  "claude-cost spotlight create Checkout",
-                 "claude-cost spotlight create Checkout --session 1a2b3c4d")
+                 "claude-cost spotlight create Checkout --session 3b9d6a40-1c2e-4f57-8b0a-6d4e2c9f1a83")
     sp.add_argument("name", metavar="new_name", help="the new Spotlight's name (duplicates are allowed)")
     sp.add_argument("--session", action="append", default=[], help="Picked session id (repeatable)")
     sp.add_argument("--include", action="append", default=[], help="Spotlight to include (repeatable)")
@@ -1446,7 +1446,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     for action, helptext in (("add", "pick sessions, accepting suggestions (clears a dismissal)"),
                              ("remove", "unpick sessions; a session carrying an Auto-spotlight's key is dismissed (declines a suggestion)"),
                              ("restore", "restore an Auto-spotlight's Dismissed sessions (does nothing if none)")):
-        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} Checkout 1a2b3c4d 5e6f7a8b",
+        sp = add_cmd(spot_sub, action, helptext, f"claude-cost spotlight {action} {'PROJ-1' if action == 'restore' else 'Checkout'} "
+                     f"3b9d6a40-1c2e-4f57-8b0a-6d4e2c9f1a83 7e5a1f92-8c44-4d1b-a3f6-0b2d9e7c5a18",
                      more=pipe_more[action], short=spot_short[action])
         sp.add_argument("name", metavar="spotlight", help="id, key or unique name of the Spotlight")
         sp.add_argument("session", nargs="+", help="session id (one or more)")
