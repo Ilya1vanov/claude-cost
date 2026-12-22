@@ -491,7 +491,8 @@ def price_item(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]], ki
         z = ZONES.index(zone)
         for mid, _, rates, _ in streams[key][i0:i1]:
             costs[mid] = key, costs.get(mid, (key, 0.0))[1] + chars * rates[z]
-        sizes = carried.setdefault(key, {}).setdefault(sub, [0, 0, 0])
+        # only an MCP server's parts are sized apart, as `_MCP_SUB`: the reminders' types round together
+        sizes = carried.setdefault(key, {}).setdefault(sub if kind == "mcp" else None, [0, 0, 0])
         sizes[z] = max(sizes[z], chars) if largest else sizes[z] + chars
     return ItemSlice(costs, _stream_tokens(conn, carried, largest))
 

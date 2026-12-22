@@ -180,3 +180,18 @@ def test_show_by_prints_each_rows_tokens(root, configure):
     found = json.loads(run("--by", "project", "--json"))
     assert [set(r) for r in found] == [{"project", "est_tokens", "cost", "requests", "share"}] * 2
     assert [r["est_tokens"] for r in found] == [2004, 1004]
+
+
+def test_the_reminders_types_are_rounded_together_as_in_the_report(tmp_path, root, service_for):
+    for n, length in enumerate(range(280, 294)):  # some length makes two rounded halves miss the whole
+        root.write_transcript("p", f"s{n}", [req(f"m{n}", _at(29, 1), write_5m=30_000)], extra_lines=[
+            reminder_line(_at(29, 0), "session_context", "a" * length),
+            reminder_line(_at(29, 0), "plan_mode", "b" * length)])
+    svc = service_for(root)
+    (row,) = svc.startup(WEEK).rows
+    split = svc.item_breakdown(WEEK, ("reminders", "reminders"), "session", noun="startup")
+    by_session = {r.value: r.est_tokens for r in split}
+    for n in range(14):
+        only = QueryService(store.connect(tmp_path / "store.sqlite"), "UTC", filters=SessionFilters(sessions=(f"s{n}",)))
+        assert by_session[f"s{n}"] == only.startup(WEEK).rows[0].tokens, n
+    assert row.kind == "reminders"
