@@ -80,6 +80,16 @@ def test_a_known_extension_with_nothing_is_empty_and_says_when_it_was_used(shop,
     assert (code, json.loads(out)) == (0, [])
 
 
+def test_a_skills_last_use_counts_its_invocations(root, configure):
+    # the Request is attributed to `p:tdd`; a later bare `tdd` call, with no Request after it, is its use too
+    root.write_transcript(
+        "-w-shop", "old", [req("o1", "2026-09-01T08:30:00Z", output=M, attribution_skill="p:tdd")],
+        extra_lines=[tool_use_line("2026-09-02T11:15:00Z", "t1", "Skill", {"skill": "tdd"})])
+    code, out, err = run(["extensions", "show", "p:tdd"], configure(root))
+    assert (code, out) == (0, "")
+    assert "claude-cost: skill/p:tdd not used in 2026-10-24 to 2026-10-30; last used 2026-09-02 11:15" in err
+
+
 @pytest.mark.parametrize("filters", MISSES)
 @pytest.mark.parametrize("noun", ("startup", "extensions"))
 def test_an_unknown_item_still_exits_1(shop, noun, filters):
@@ -119,7 +129,7 @@ def test_a_known_finding_the_period_leaves_empty(root, configure):
     assert (code, json.loads(out)) == (0, [])
     assert run(["drains", "show", "cold-resum", *period], env)[0] == 1
     code, out, err = run(["drains", "show", "cold-resume", "--until", "2026-10-15"], env)
-    assert (code, out) == (0, "") and "has no Requests in up to 2026-10-15; last active" in err
+    assert (code, out) == (0, "") and "has no Requests up to 2026-10-15; last active" in err
 
 
 def test_a_finding_that_never_covered_anything_still_prints(root, configure):

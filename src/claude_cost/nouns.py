@@ -1089,9 +1089,10 @@ def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = N
 
 def nothing_note(svc, scope: Scope, shown: str, lacks: str, verb: str, epoch: float) -> str:
     """Why a known item is empty: what it lacks under which Period and filters, and when it last did not."""
-    when = scope.period or (f"up to {scope.until.isoformat()}" if scope.until else "all time")
+    when = (f"in {scope.period}" if scope.period
+            else f"up to {scope.until.isoformat()}" if scope.until else "in all time")
     under = " under the Session filters" if scope.filters.narrows else ""
-    return f"{shown} {lacks} in {when}{under}; {verb} {_when(svc.local_time(epoch))}"
+    return f"{shown} {lacks} {when}{under}; {verb} {_when(svc.local_time(epoch))}"
 
 
 def _find_in_store(report: Report, item: str, svc, scope: Scope, open_service: Callable[[Any], Any],
