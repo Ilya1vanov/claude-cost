@@ -1609,13 +1609,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     cfg_set.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                          help=json_help)
     args = parser.parse_args(_mark_project_keys(list(sys.argv[1:] if argv is None else argv)))
+    if getattr(args, "drains_action", None) == "show" and (new := RENAMED_IDS.get(args.item)):
+        print(f"claude-cost: the finding id {args.item} is now {new}; run: claude-cost drains show {new}", file=err)
+        return 2
     if getattr(args, "include_none", False) and args.by not in args.none_by:
         wanted = " or ".join(f"--by {d}" for d in args.none_by)
         print(f"claude-cost: --include-none needs a split that can have a (none) row: add {wanted}, "
               "or drop --include-none", file=err)
-        return 2
-    if getattr(args, "drains_action", None) == "show" and (new := RENAMED_IDS.get(args.item)):
-        print(f"claude-cost: the finding id {args.item} is now {new}; run: claude-cost drains show {new}", file=err)
         return 2
     if args.command in ("extensions", "startup"):
         # `--kind` may come before and after the subcommand: both lists count, each kind once

@@ -368,7 +368,7 @@ NEW_ID = "unused-startup-item"
 
 
 @pytest.mark.parametrize("flags", [[], ["--json", "--session", "x"], ["--since", "soon", "--by", "model"],
-                                   ["--root", "nowhere"]])
+                                   ["--root", "nowhere"], ["--include-none"]])
 def test_drains_show_of_the_old_id_names_the_new_one_before_the_store_is_opened(root, configure, flags):
     env = configure(root)
     out, err = io.StringIO(), io.StringIO()
