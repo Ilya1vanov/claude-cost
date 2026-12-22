@@ -16,7 +16,7 @@ from test_startup_mcp_tools import _forget_names
 
 NOW = "2026-10-30T12:00:00+00:00"
 # what a reader writes where the skill leaves a blank
-FILL = {"<name>": "x", "<project>": "x"}
+FILL = {"<time>": "2026-10-28"}  # any other blank takes "x"
 PLACEHOLDER = re.compile(r"<[^<>\s]+>")
 
 
@@ -25,7 +25,7 @@ def test_command_is_accepted_by_the_cli(command, env, monkeypatch):
     """Parse with the real argparse parser; handlers are stubbed so nothing runs."""
     ran = []
     monkeypatch.setattr(cli, "_dispatch", lambda args, *a, **k: ran.append(args) or 0)
-    argv = shlex.split(PLACEHOLDER.sub(lambda m: FILL[m[0]], command))[1:]
+    argv = shlex.split(PLACEHOLDER.sub(lambda m: FILL.get(m[0], "x"), command))[1:]
     try:
         cli.main(argv, env=env)
     except SystemExit as e:
@@ -164,7 +164,7 @@ def test_a_rejected_listing_shows_the_cli_error(skill):
 
 
 def fill(skill, **override):
-    cells = {item: {"description": "d", "recommendation": "keep"}
+    cells = {item: {"used_for": "u", "description": "d", "recommendation": "keep"}
              for item in rows(skill.read("review.md"))}
     cells.update(override)
     (skill.folder / "cells.json").write_text(json.dumps(cells))
