@@ -1010,6 +1010,11 @@ def _removed_order_line(parser: argparse.ArgumentParser, argv: Sequence[str]) ->
     return None
 
 
+def _needless_include_none(args: argparse.Namespace) -> bool:
+    """`--include-none` with no split that can have a (none) row."""
+    return getattr(args, "include_none", False) and args.by not in args.none_by
+
+
 def _subcommand_at(group: argparse.ArgumentParser, argv: Sequence[str]) -> int | None:
     """Where the subcommand of the noun `argv[0]` is, or None. A word that is a flag's value is not it."""
     subs = _subparsers(group)
@@ -1019,8 +1024,8 @@ def _subcommand_at(group: argparse.ArgumentParser, argv: Sequence[str]) -> int |
 
 def _early_flags_line(parser: argparse.ArgumentParser, noun: str, sub: str, early: list[str],
                       after: list[str]) -> str:
-    """The line for flags written before the subcommand. It shows a command only when argparse takes
-    it, so what it suggests runs."""
+    """The line for flags written before the subcommand. It shows a command only when it parses;
+    what is checked only as the command runs, such as a Data root's name, is not looked at here."""
     moved = [noun, sub, *early, *after]
     if removed := _removed_order_line(parser, moved):
         return removed
@@ -1036,6 +1041,8 @@ def _early_flags_line(parser: argparse.ArgumentParser, noun: str, sub: str, earl
         with contextlib.redirect_stderr(io.StringIO()):  # argparse's own message would name the moved words
             args = parser.parse_args(_mark_project_keys(moved))
     except SystemExit:
+        args = None
+    if args is None or _needless_include_none(args):
         return f"claude-cost: put flags after the subcommand; see `claude-cost {noun} {sub} --help`"
     if getattr(args, "drains_action", None) == "show" and args.item in RENAMED_IDS:
         moved = [RENAMED_IDS.get(w, w) for w in moved]
@@ -1540,7 +1547,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     if getattr(args, "drains_action", None) == "show" and (new := RENAMED_IDS.get(args.item)):
         print(f"claude-cost: the finding id {args.item} is now {new}; run: claude-cost drains show {new}", file=err)
         return 2
-    if getattr(args, "include_none", False) and args.by not in args.none_by:
+    if _needless_include_none(args):
         wanted = " or ".join(f"--by {d}" for d in args.none_by)
         print(f"claude-cost: --include-none needs a split that can have a (none) row: add {wanted}, "
               "or drop --include-none", file=err)

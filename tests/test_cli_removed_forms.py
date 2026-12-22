@@ -84,6 +84,8 @@ def test_an_early_flag_the_subcommand_does_not_take_is_in_no_suggested_command(e
     (["extensions", "--by", "model", "list"], "extensions list"),
     (["drains", "--json", "show"], "drains show"),
     (["session", "--top", "x", "list"], "session list"),
+    (["startup", "--include-none", "list"], "startup list"),
+    (["drains", "--include-none", "show", "cold-resume"], "drains show"),
 ])
 def test_an_early_flag_suggests_no_command_that_would_not_run(env, tmp_path, argv, command):
     err = refused(argv, env, tmp_path)
