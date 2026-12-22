@@ -1336,7 +1336,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_drains_show = add_cmd(
         p_drains_sub, "show", "one Drain or Opportunity: its figures, formula, detail and rows. One that covers "
         "nothing in the Period but did in all time exits 0, prints no text (--json: zero figures) and says on "
-        "stderr when it was last active",
+        "stderr when it was last active. --session, --project and --started-since narrow its figures and leave out "
+        "the detail line and table",
         "claude-cost drains show cold-resume",
         "claude-cost drains show cold-resume --since 2026-10-01 --until 2026-10-31",
         "claude-cost drains show cold-resume --by project --json",
