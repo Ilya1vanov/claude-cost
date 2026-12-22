@@ -1082,11 +1082,14 @@ _DASHED = "\0"  # marks a value that starts with `-`; no real argument can hold 
 
 def _mark_project_keys(argv: list[str]) -> list[str]:
     """An encoded folder name (`-Users-me-app`) starts with a dash, so argparse would read it as an
-    option. Mark such an argument after `--project`, and those of `project show`; `_unmarked` takes
-    the mark off."""
-    show = argv[:2] == ["project", "show"]
-    return [_DASHED + a if len(a) > 2 and a[0] == "-" and a[1] != "-"
-            and (show and i >= 2 or i and argv[i - 1] == "--project") else a for i, a in enumerate(argv)]
+    option. Mark such a value of `--project` and such a `project show` argument, no other word;
+    `_unmarked` takes the mark off."""
+    at = {i for i, a in enumerate(argv) if i and argv[i - 1] == "--project"}
+    if argv[:2] == ["project", "show"]:  # its argument: the first word that is no option nor an option's value
+        at.add(next((i for i in range(2, len(argv)) if not argv[i].startswith("--")
+                     and argv[i - 1] not in ("--period", "--since", "--until", "--root", "--by")), -1))
+    return [_DASHED + a if i in at and len(a) > 2 and a[0] == "-" and a[1] != "-" else a
+            for i, a in enumerate(argv)]
 
 
 def _unmarked(value: str) -> str:

@@ -244,3 +244,13 @@ def test_a_session_is_shown_under_the_project_of_its_first_counted_request(moved
     assert project("--since", "2026-10-29T10:30") == "-w-lab"
     assert project("--since", "2026-10-29T12:00") == "app"  # nothing counted: the first ever
     assert js(["session", "list", "--since", "2026-10-29T10:30"], moved)[0]["project"] == "-w-lab"
+
+
+@pytest.mark.parametrize("argv, said", ((["--since", "-5d"], "'-5d'"), (["-json"], "-json")))
+def test_a_wrong_dashed_word_after_the_project_is_named_as_typed(shop, capsys, argv, said):
+    try:
+        code, out, err = run(["project", "show", "-w-shop", *argv], shop)
+    except SystemExit as e:  # argparse writes to the real stderr
+        code, out, err = e.code, "", capsys.readouterr().err
+    assert (code, out) == (2, "")
+    assert said in err and "\0" not in err and "x00" not in err
