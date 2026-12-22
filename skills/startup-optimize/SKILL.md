@@ -289,17 +289,17 @@ A `claude mcp` command changes config too: prefix it with `CLAUDE_CONFIG_DIR=<ro
 
 ### Show, then apply
 
-Check that each file to change is valid JSON, which prints none of its values:
+Check that each settings file to change, if it exists, is valid JSON; this prints none of its values:
 ```
 uv run --no-project python -m json.tool <file> /dev/null
 ```
-Leave a file that fails as it is, and tell the user.
+Leave a file that fails as it is, and tell the user. A missing one is created with only the new keys. Instruction files get diffs too, with no JSON check.
 
 In one reply, show every diff and command, grouped by file and numbered by the item's row. A diff holds only the keys you add, change or remove; other keys' values stay out of your replies. Ask the user to switch to Manual mode (`Shift+Tab`; from auto, one press), so Claude Code asks before each edit, and to say which numbers to accept or reject.
 
 A change for one project shows only in a Session started in that folder. Before applying, run step 2 in each folder and Data root an accepted change reaches that has no "before" Session yet.
 
-Then apply only the accepted ones, with one write per file. Merge: add keys to objects such as `skillOverrides`, append to lists such as `permissions.deny`, and keep everything else. Run the JSON check again after each write.
+Then apply only the accepted ones, with one write per file. Merge: add keys to objects such as `skillOverrides`, append to lists such as `permissions.deny`, and keep everything else. Run the JSON check again after each settings write.
 
 Done when every accepted change is applied, or reported to the user with why not.
 
@@ -347,6 +347,6 @@ Run it once per pair, naming everything the accepted changes should remove there
 ```
 uv run --no-project python <folder>/compare.py claude-cost <before uuid> <after uuid> "<kind/name>"
 ```
-A server that connects late can be missing from a one-prompt Session: when an item you did not change is `gone` or `new`, run that pair's "after" Session again, and compare once more.
+A server that connects late can be missing from a one-prompt Session: when an item or tool you did not name as removed is `gone` or `new`, the verdicts are not confirmed yet: run that pair's "after" Session again, and compare once more.
 
 Report each pair's before and after totals as Estimated figures (`~`), and the verdict on each removed item, saying plainly which are still there or not confirmed. Then suggest that the user runs `/doctor`, and `/doctor prompt-audit` if their Claude Code is 2.1.283 or later.
