@@ -178,7 +178,7 @@ def test_show_by_prints_each_rows_tokens(root, configure):
     assert header == ["project", "tokens", "cost", "requests", "share"]
     assert [r[:2] for r in rows] == [["long", "~2.0k"], ["short", "~1.0k"]]
     found = json.loads(run("--by", "project", "--json"))
-    assert [set(r) for r in found] == [{"project", "est_tokens", "cost", "requests", "share"}] * 2
+    assert [set(r) for r in found] == [{"project", "key", "est_tokens", "cost", "requests", "share"}] * 2
     assert [r["est_tokens"] for r in found] == [2004, 1004]
 
 

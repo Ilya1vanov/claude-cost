@@ -95,7 +95,7 @@ def test_a_list_left_empty_says_why(data):
 
 def test_by_splits_only_the_selected_requests(data):
     split = finding(data, "--session", "old", "--by", "project")
-    assert [(r["project"], r["requests"]) for r in split] == [("-w-shop", 1)]
+    assert [(r["project"], r["requests"]) for r in split] == [("shop", 1)]
     assert [r["session"] for r in finding(data, "--project", "lab", "--by", "session")] == ["new"]
 
 

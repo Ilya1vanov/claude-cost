@@ -118,7 +118,7 @@ def test_show_and_by_are_narrowed_and_combine_with_kind(shop):
     assert [r["session"] for r in rows] == ["other"]
     assert js(["startup", "show", "gamma", "--session", "other"], shop)["loaded"] == 1
     assert [r["project"] for r in js(["startup", "show", "gamma", "--session", "other", "--by", "project"], shop)] \
-        == ["-x-shop"]
+        == ["x/shop"]
     assert set(costs(["extensions", "list", "--session", "main-1", "--kind", "agent"], shop)) == {("agent", "Explore")}
 
 

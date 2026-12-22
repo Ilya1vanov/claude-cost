@@ -68,7 +68,7 @@ def test_show_and_by_are_narrowed(shop):
     one = js(["startup", "show", "s-new", "--started-since", T], shop)
     assert one["loaded"] == 1
     assert [r["project"] for r in js(["startup", "show", "s-new", "--started-since", T, "--by", "project"], shop)] \
-        == ["-w-lab"]
+        == ["lab"]
 
 
 @pytest.mark.parametrize("value, echoed", ((None, "any"), ("1d", "2026-10-29"), ("2026-10-29", "2026-10-29"),

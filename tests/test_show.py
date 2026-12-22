@@ -264,7 +264,8 @@ def startup_costs(env, *extra):
 def test_startup_by_slices_add_up_to_the_items_startup_cost(env, by):
     code, out, _ = run(["startup", "show", "system prompt", "--by", by, "--json"], env)
     rows = json.loads(out)
-    assert code == 0 and rows and all(set(r) == {by, "est_tokens", "cost", "requests", "share"} for r in rows)
+    fields = {by, "est_tokens", "cost", "requests", "share"} | ({"key"} if by == "project" else set())
+    assert code == 0 and rows and all(set(r) == fields for r in rows)
     assert sum(r["cost"] for r in rows) == pytest.approx(startup_costs(env), abs=1e-3)
     assert sum(r["share"] for r in rows) == pytest.approx(1, abs=1e-3)
 

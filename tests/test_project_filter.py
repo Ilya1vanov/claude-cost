@@ -239,7 +239,7 @@ def test_project_and_skill_names_are_the_same_under_a_filter(root, configure, fl
         assert [r["project"] for r in js(["session", "list", *flags], env)] == ["work/app"]
     assert ("skill", "p:tdd") in costs(["extensions", "list"], env)
     assert set(costs(["extensions", "list", *flags], env)) == {("skill", "p:tdd"), ("skill", "q:x")}
-    assert [r["project"] for r in js(["extensions", "show", "q:x", *flags, "--by", "project"], env)] == [TMP]  # keys until #250
+    assert [r["project"] for r in js(["extensions", "show", "q:x", *flags, "--by", "project"], env)] == ["work/app"]
 
 
 def test_an_idle_project_does_not_count_as_an_idle_session(apps):

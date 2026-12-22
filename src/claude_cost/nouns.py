@@ -1267,10 +1267,11 @@ def find_project(svc, text: str, home: Path, activity: Sequence | None = None) -
 
 
 def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = None,
-                      tokens: bool = False) -> tuple[Column, ...]:
+                      tokens: bool = False, printed: dict[str, str] | None = None) -> tuple[Column, ...]:
     """The columns of `show --by`: the split value, then cost, requests and share of the item's cost.
-    `names` (Sessions) adds the readable name after the id; `tokens` (a Startup item) adds its tokens."""
-    return (Column(by, "value", TEXT, lambda r: r.value),
+    `names` (Sessions) adds the readable name after the id; `tokens` (a Startup item) adds its tokens.
+    `printed` (Projects) is shown in place of the value."""
+    return (Column(by, "value", TEXT, lambda r: (printed or {}).get(r.value, r.value)),
             *((Column("name", "name", TEXT, lambda r: names.get(r.value, r.value)),) if names is not None else ()),
             *((Column("tokens", "est_tokens", NUMBER, lambda r: fmt_tokens(r.est_tokens), 7),) if tokens else ()),
             Column("cost", "cost", NUMBER, lambda r: f"{'~' if estimated else ''}${r.cost:.2f}", 10),
@@ -1358,6 +1359,7 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
                 if by:
                     split = () if empty else report.split(svc, scope, row, by, progress)
                     names = svc.session_labels() if by == "session" else None
+                    printed = svc.project_names() if by == "project" else {}
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
@@ -1385,13 +1387,15 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
             print(f"claude-cost: showing the top {explore.ROW_CAP} of {len(split)} sessions", file=err)
             split = split[:explore.ROW_CAP]
         if as_json:
-            print(json.dumps([{by: r.value, **({"name": names.get(r.value, r.value)} if names is not None else {}),
+            print(json.dumps([{by: printed.get(r.value, r.value),
+                               **({"key": r.value} if by == "project" else {}),
+                               **({"name": names.get(r.value, r.value)} if names is not None else {}),
                                **({"est_tokens": r.est_tokens} if report.split_has_tokens else {}),
                                "cost": round(r.cost, 4), "requests": r.requests,
                                "share": round(r.share, 4)} for r in split], indent=2), file=out)
         elif split:
-            print(format_table(breakdown_columns(by, estimated, names, tokens=report.split_has_tokens), split),
-                  file=out)
+            columns = breakdown_columns(by, estimated, names, report.split_has_tokens, printed)
+            print(format_table(columns, split), file=out)
         elif not empty and not hidden:
             when = scope.period or "the period"
             print(f"claude-cost: no spend for {shown} in {when}", file=err)
