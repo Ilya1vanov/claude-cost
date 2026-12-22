@@ -1285,8 +1285,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup_sub = p_startup.add_subparsers(dest="startup_action", title="subcommands")
     p_startup_list = add_cmd(
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
-        "claude-cost startup list", "claude-cost startup list --sort tokens --top 10",
-        "claude-cost startup list --by plugin --period month", "claude-cost startup list --by plugin --include-none --json",
+        "claude-cost startup list", "claude-cost startup list --by plugin --sort tokens --top 10",
         "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json",
         "claude-cost startup list --started-since 2026-10-01T21:00 --project . "
         "--session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
