@@ -18,6 +18,7 @@ import statistics
 from collections import defaultdict
 from dataclasses import dataclass
 
+from .session_filters import require_unfiltered
 from .sql import NOT_ADVISOR_SQL, SESSION_ID_SQL, SESSION_JOIN, context_tokens
 
 TTL_5M = 5 * 60
@@ -165,6 +166,7 @@ def median_first_context(conn: sqlite3.Connection, roots: tuple[str, ...] | None
     """Lifetime median context of the first request of every Session's main Stream (stored at
     ingest); None when the store has not stored it yet. `roots` (a root selection) learns it
     from the visible requests, once per selection, as the stored value spans every root."""
+    require_unfiltered(conn)
     if roots is not None:
         return float(scoped_meta(conn, roots, MEDIAN_FIRST_META, lambda: repr(_learn_median_first(conn))))
     row = conn.execute("SELECT value FROM meta WHERE key = ?", (MEDIAN_FIRST_META,)).fetchone()
@@ -202,6 +204,7 @@ def bare_subagent_context(conn: sqlite3.Connection,
     """The stored Bare subagent context (lifetime, all projects); None when no type qualifies or
     the store has not stored it yet. `roots` (a root selection) learns it from the visible
     requests, once per selection, as the stored value spans every root."""
+    require_unfiltered(conn)
     if roots is not None:
         learned = json.loads(scoped_meta(conn, roots, BARE_SUBAGENT_META,
                                          lambda: json.dumps(_learn_bare_subagent(conn))))

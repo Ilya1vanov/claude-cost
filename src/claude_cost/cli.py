@@ -36,6 +36,7 @@ from .startup import DEFAULT_TOP as STARTUP_TOP
 from .query import DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PeriodComparison, QueryService
 from .root_ops import RootManager
 from .roots import DataRootInfo, RootError, match_root, select_roots
+from .session_filters import SessionFilters
 from .spotlights import AmbiguousSpotlightError, SpotlightError, UnknownSessionError
 
 NO_DATA = "no data yet; run: claude-cost ingest"
@@ -55,10 +56,11 @@ def _now(config: Config) -> datetime:
     return datetime.now(ZoneInfo(config.timezone) if config.timezone else None).astimezone()
 
 
-def _open(config: Config, selected: Sequence[DataRootInfo] | None = None, schema: bool = False) -> QueryService:
+def _open(config: Config, selected: Sequence[DataRootInfo] | None = None, schema: bool = False,
+          filters: SessionFilters = SessionFilters()) -> QueryService:
     """A service on the store, scoped to the `selected` Data roots (None = all); callers ingest
     first (which creates the schema), or pass `schema=True` to migrate instead."""
-    return QueryService(store.connect(config.store_path, schema=schema), config.timezone,
+    return QueryService(store.connect(config.store_path, schema=schema), config.timezone, filters=filters,
                         roots=None if selected is None or len(selected) == len(config.roots)
                         else [r.path for r in selected],  # all roots: no scope
                         price_table=pricing.build_table(config.prices),
@@ -183,7 +185,8 @@ def _never_ingested(config: Config) -> bool:
         conn.close()
 
 
-def _service(config: Config, selected: Sequence[DataRootInfo] | None = None) -> QueryService:
+def _service(config: Config, selected: Sequence[DataRootInfo] | None = None,
+             filters: SessionFilters = SessionFilters()) -> QueryService:
     """A service on the store as the last ingest left it (ADR-0018): reads never ingest. A store that
     was never ingested, or that still needs its one re-read after an update, is not ready."""
     if not config.store_path.exists():  # connect would create it
@@ -196,7 +199,7 @@ def _service(config: Config, selected: Sequence[DataRootInfo] | None = None) -> 
             raise store.StoreError(NEEDS_REREAD)
     finally:
         conn.close()
-    return _open(config, selected)
+    return _open(config, selected, filters=filters)
 
 
 def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: list[Path] | None = None,
@@ -1122,6 +1125,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=json_help)
         p.add_argument("--root", action="append", default=argparse.SUPPRESS, help=root_help)
 
+    def add_session(p):
+        p.add_argument("--session", action="append", metavar="ID",
+                       help="only this Session, by its id or the id of any of its transcripts, with its Subagents "
+                            "but not its Side sessions or Forks (repeat for several; default: all)")
+
     def add_top(p, help, **kw):
         p.add_argument("--top", type=_positive_int, metavar="N", help=help, **kw)
 
@@ -1172,7 +1180,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_list = add_cmd(p_ext_sub, "list", ext_text,
                          "claude-cost extensions list", "claude-cost extensions list --sort invocations:asc --sort cost:desc --top 5",
                          "claude-cost extensions list --since 2026-10-01 --until 2026-10-31",
-                         "claude-cost extensions list --since 2026-10-01T21:00")
+                         "claude-cost extensions list --since 2026-10-01T21:00 --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     p_skills = add_cmd(sub, "skills", "deprecated: use `extensions list --kind skill`", "claude-cost skills --top 5")
     period_help = "the Period, as on the dashboard, or all for all time (default " + DEFAULT_PERIOD_MODE + ")"
     since_help = ("a custom Period from this date (2026-10-01), this time (2026-10-01T09:00[:SS], with an optional "
@@ -1198,13 +1206,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_list.add_argument("--json", action="store_true", default=keep, help=json_help)
     p_ext_list.add_argument("--root", action="append", default=keep, help=root_help)
     p_ext_list.add_argument("--kind", action="append", type=_kinds, dest="list_kind", metavar="KIND", help=kind_help)
+    add_session(p_ext_list)
     add_sort(p_ext_list, nouns.ExtensionsReport, "default cost", "; sorting happens before --top")
     p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations",
                          "claude-cost extensions show grilling",
                          "claude-cost extensions show grilling --by model --json",
-                         "claude-cost extensions show grilling --by session")
+                         "claude-cost extensions show grilling --by session",
+                         "claude-cost extensions show grilling --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_ext_show, "an Extension: its name, or kind/name (skill, agent, mcp) when the name alone "
                               "matches more than one kind")
+    add_session(p_ext_show)
     p_ext_show.add_argument("--by", choices=nouns.ExtensionsReport.by, metavar="DIM",
                             help="one row per value of a dimension, with cost, requests and share: "
                                  + ", ".join(nouns.ExtensionsReport.by))
@@ -1225,7 +1236,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
         "claude-cost startup list", "claude-cost startup list --sort tokens --top 10",
         "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json",
-        "claude-cost startup list --since 2026-10-01T21:00")
+        "claude-cost startup list --since 2026-10-01T21:00 --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     p_startup.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=DEFAULT_PERIOD_MODE,
                            help=period_help)
     p_startup.set_defaults(period=None)
@@ -1247,14 +1258,17 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     startup_list_rows.add_argument("--all", action="store_true", default=keep, help="every item, however many")
     p_startup_list.add_argument("--json", action="store_true", default=keep, help=json_help)
     p_startup_list.add_argument("--root", action="append", default=keep, help=root_help)
+    add_session(p_startup_list)
     add_sort(p_startup_list, nouns.StartupReport, "default cost", "; sorting happens before --top")
     p_startup_show = add_cmd(
         p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools",
         "claude-cost startup show 'system prompt'",
         "claude-cost startup show instructions//abs/path/CLAUDE.md --period month",
-        "claude-cost startup show mcp/gh --by project --json")
+        "claude-cost startup show mcp/gh --by project --json",
+        "claude-cost startup show mcp/gh --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
                                   "instructions, reminders) when the name alone matches more than one kind")
+    add_session(p_startup_show)
     p_startup_show.add_argument("--by", choices=nouns.StartupReport.by, metavar="DIM",
                                 help="one row per value of a dimension, with its Startup context cost, requests "
                                      "and share of the item's cost (a slow Breakdown shows progress): "
@@ -1583,16 +1597,16 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.startup_action == "show":
             return nouns.run_show(
-                nouns.StartupReport(), args.item, open_service=lambda progress: _service(config, selected),
+                nouns.StartupReport(), args.item, open_service=lambda progress, filters=SessionFilters(): _service(config, selected, filters),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
-                out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
+                out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until, sessions=args.session,
                 by=args.by)
         if args.startup_action == "list":
             return nouns.run_list(
-                nouns.StartupReport(), open_service=lambda progress: _service(config, selected),
+                nouns.StartupReport(), open_service=lambda progress, filters=SessionFilters(): _service(config, selected, filters),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
-                show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until)
+                show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until, sessions=args.session)
         print("claude-cost: `claude-cost startup` without a subcommand is deprecated; "
               "use `claude-cost startup list`. It will be removed in the next major release.", file=err)
         return cmd_startup(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.all, args.json,
@@ -1612,16 +1626,16 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.extensions_action == "show":
             return nouns.run_show(
-                nouns.ExtensionsReport(), args.item, open_service=lambda progress: _service(config, selected),
+                nouns.ExtensionsReport(), args.item, open_service=lambda progress, filters=SessionFilters(): _service(config, selected, filters),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
-                out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
+                out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until, sessions=args.session,
                 by=args.by)
         if args.extensions_action == "list":
             return nouns.run_list(
-                nouns.ExtensionsReport(), open_service=lambda progress: _service(config, selected),
+                nouns.ExtensionsReport(), open_service=lambda progress, filters=SessionFilters(): _service(config, selected, filters),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
-                reporting=lambda: _reporting(err, clock), since=args.since, until=args.until)
+                reporting=lambda: _reporting(err, clock), since=args.since, until=args.until, sessions=args.session)
         print("claude-cost: `claude-cost extensions` without a subcommand is deprecated; "
               "use `claude-cost extensions list`. It will be removed in the next major release.", file=err)
         return cmd_extensions(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.json,

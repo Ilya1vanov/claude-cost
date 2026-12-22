@@ -7,6 +7,8 @@ import sqlite3
 from collections import Counter
 from pathlib import PurePosixPath
 
+from .session_filters import unfiltered
+
 
 def _split(cwd: str) -> tuple[tuple[str, ...], str]:
     """(path parts that can name it, suffix) for a working directory. A worktree is the
@@ -41,7 +43,7 @@ def project_paths(conn: sqlite3.Connection) -> dict[str, str]:
         p, cwd = r["p"], r["cwd"] or ""
         if not cwds.get(p) or (_encode(cwd) == p and _encode(cwds[p]) != p):
             cwds[p] = cwd
-    for r in conn.execute("SELECT DISTINCT project FROM requests"):
+    for r in conn.execute(f"SELECT DISTINCT project FROM {unfiltered(conn)}"):
         cwds.setdefault(r["project"], "")
     return cwds
 

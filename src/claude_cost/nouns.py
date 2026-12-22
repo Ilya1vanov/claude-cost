@@ -23,6 +23,7 @@ from .localtime import ALL_TIME
 from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, Period, resolve_periods
 from .findings.core import DRAIN, OPPORTUNITY, format_avoidable
 from .roots import DataRootInfo
+from .session_filters import SessionFilters
 from .startup import DEFAULT_TOP as STARTUP_TOP
 from .startup import KINDS as STARTUP_KINDS
 from .startup import ItemRow
@@ -86,6 +87,8 @@ class Scope:
     today: date | None = None
     dated: bool = True              # False: no Period line (`prices` has no Period at all)
     until: date | None = None       # all time up to this day or moment (`drains --until` alone)
+    filters: SessionFilters = SessionFilters()
+    accepts: tuple[str, ...] = ()   # the Session filters the command takes (`SessionFilters` fields)
 
     @property
     def sort(self) -> str | None:
@@ -106,6 +109,7 @@ class Scope:
         lines = [] if not self.dated else [
             f"Period: {self.period} ({self.preset})" if self.period not in (None, ALL_TIME)
             else f"Period: up to {self.until.isoformat()} ({self.preset})" if self.until else "Period: all time"]
+        lines += self.filters.lines(self.accepts)
         if self.kinds is not None:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
         if self.sorts:
@@ -124,6 +128,7 @@ class Report:
     columns: tuple[Column, ...]
     default_sort: str
     kinds: tuple[str, ...] = ()     # () when the noun has none
+    session_filters: tuple[str, ...] = ()  # the Session filters `list` and `show` take
     by: tuple[str, ...] = ()        # the Breakdowns `show --by` accepts
     default_top: int | None = None  # rows `list` cuts to without `--top` or `--all`
     all_time = False                # no Period options at all (Spotlight totals, prices)
@@ -218,6 +223,7 @@ class SpotlightsReport(Report):
 class ExtensionsReport(Report):
     noun = "extensions"
     kinds = EXTENSION_KINDS
+    session_filters = ("sessions",)
     default_sort = "cost"
     by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
     columns = (
@@ -411,6 +417,7 @@ def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[
 class StartupReport(Report):
     noun = "startup"
     kinds = STARTUP_KINDS
+    session_filters = ("sessions",)
     default_sort = "cost"
     default_top = STARTUP_TOP
     table_when_empty = False        # an empty Period prints the note on stderr, not a bare header
@@ -456,7 +463,7 @@ class StartupReport(Report):
         return startup_json(all_rows.ledger, shown, scope.period,
                             lambda epoch: svc.local_time(epoch).date().isoformat(),
                             period_label=scope.preset, kinds=list(scope.kinds), sort=scope.sort, order=scope.order,
-                            data_roots=list(scope.roots))
+                            data_roots=list(scope.roots), **scope.filters.json(scope.accepts))
 
     def notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
         if not all_rows:
@@ -824,9 +831,12 @@ def open_ended(report: Report, preset: str | None, since: str | None) -> bool:
 def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], now: Callable[[], datetime],
                preset: str | None, since: str | None, until: str | None, kinds: tuple[str, ...] | None,
                sorts: tuple[SortKey, ...], selected: Sequence[DataRootInfo], err,
-               model: str = "all", verb: str = "list") -> tuple[Any, Scope]:
+               model: str = "all", verb: str = "list",
+               sessions: Sequence[str] | None = None) -> tuple[Any, Scope]:
     """The start `list` and `show` share: check the Period options, open the service, resolve the Period and
-    print the filter lines on stderr. Raises PeriodError before anything is read when an option is wrong."""
+    the Session filters, and print the filter lines on stderr. With filters the service returned is narrowed
+    by them: `open_service(progress, filters)`, after the values are looked up in the one without. Raises
+    PeriodError before anything is read when an option is wrong, UnknownValue for a value naming nothing."""
     if not report.all_time:
         check_period_options(report.noun, preset, since, until, verb, until_alone=report.all_time_default)
     svc = open_service(progress)
@@ -840,10 +850,20 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
         period, preset = resolve_period_options(preset, since, until, now(), svc.tz)
         if report.all_time_default and period == ALL_TIME:
             period = None  # as when no Period is chosen
+    filters, idle = SessionFilters(), []
+    if sessions:  # looked up, and their lifetime facts read, before anything is narrowed
+        activity = svc.activity(period)
+        found = find_sessions(svc, sessions, activity)
+        if isinstance(found, Miss):
+            raise UnknownValue(found)
+        filters, idle = SessionFilters(found), idle_notes(svc, found, period, activity)
+        svc.close()
+        svc = open_service(progress, filters)
     scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sorts,
                   tuple(r.name for r in selected) if report.roots else (), until=end,
+                  filters=filters, accepts=report.session_filters,
                   **({"model": model, "today": svc.today(now()), "dated": False} if report.has_model else {}))
-    for line in (*scope.header_lines(), last_ingest_line(svc)):
+    for line in (*scope.header_lines(), last_ingest_line(svc), *idle):
         print(line, file=err)
     return svc, scope
 
@@ -853,7 +873,8 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
              order: str | None, top: int | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
              show_all: bool = False,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
-             since: str | None = None, until: str | None = None) -> int:
+             since: str | None = None, until: str | None = None,
+             sessions: Sequence[str] | None = None) -> int:
     """`<noun> list`. A bad `--sort` or `--order` exits 2 before anything is read."""
     try:
         keys = parse_sort(report, sort or (), order)
@@ -868,11 +889,14 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
         with reporting() as progress:
             svc, scope = open_scope(report, progress, open_service=open_service, now=now, preset=preset,
                                     since=since, until=until, kinds=kinds, sorts=sorts,
-                                    selected=selected, err=err)
+                                    selected=selected, err=err, sessions=sessions)
             all_rows = report.rows(svc, scope, progress)
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
+    except UnknownValue as e:
+        print(f"claude-cost: {e}", file=err)
+        return e.miss.exit_code
     rows = all_rows
     for col, direction in reversed(keys):
         rows = sort_rows(rows, col, direction)
@@ -923,15 +947,42 @@ def resolve(text: str, candidates: Sequence[tuple[str, str]], kinds: Sequence[st
     return Miss(1, f"no item named {text!r}" + (f"; similar: {', '.join(near)}" if near else ""))
 
 
+def find_sessions(svc, texts: Sequence[str], activity: Sequence) -> tuple[str, ...] | Miss:
+    """The Sessions that `texts` name, each by its id or the id of any of its transcripts, without
+    repeats. A Session is known when `activity` (`svc.activity()`, `svc` without Session filters)
+    has it: a Request in the Data roots counted, whenever it was. A Miss names every unknown id."""
+    known = {a.session_id for a in activity}
+    unknown = [t for t in texts if svc.graph.session_of(t) not in known]
+    if unknown:
+        return Miss(1, f"no Session with id {' or '.join(map(repr, unknown))} as of the last ingest "
+                       f"{svc.local_time(svc.last_ingest_epoch()):%Y-%m-%d %H:%M}; "
+                       "if it is a new session, run: claude-cost ingest")
+    return tuple(sorted({svc.graph.session_of(t) for t in texts}))
+
+
 def find_session(svc, text: str) -> str | Miss:
-    """The Session that `text` names: its id, or the id of any of its transcripts. A Session is
-    known when it has a Request in the Data roots `svc` counts, whatever the filters."""
-    sid = svc.graph.session_of(text)
-    if any(a.session_id == sid for a in svc.activity()):
-        return sid
-    return Miss(1, f"no Session with id {text!r} as of the last ingest "
-                   f"{svc.local_time(svc.last_ingest_epoch()):%Y-%m-%d %H:%M}; "
-                   "if it is a new session, run: claude-cost ingest")
+    """The one Session that `text` names (see `find_sessions`)."""
+    found = find_sessions(svc, [text], svc.activity())
+    return found if isinstance(found, Miss) else found[0]
+
+
+def idle_notes(svc, sessions: Sequence[str], period: Period, activity: Sequence) -> list[str]:
+    """One note per selected Session without a Request in the Period: when it was last active."""
+    notes = []
+    for sid in sessions:
+        acts = [a for a in activity if a.session_id == sid]
+        if not any(a.requests for a in acts):
+            notes.append(f"claude-cost: no Requests of Session {sid} in {period}; "
+                         f"last active {_when(svc.local_time(max(a.last for a in acts)))}")
+    return notes
+
+
+class UnknownValue(Exception):
+    """A Session filter value that names nothing; carries the Miss to report."""
+
+    def __init__(self, miss: Miss):
+        super().__init__(miss.message)
+        self.miss = miss
 
 
 def _path_forms(path: str) -> set[str]:
@@ -977,14 +1028,15 @@ def breakdown_columns(by: str, estimated: bool, names: dict[str, str] | None = N
 def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], now: Callable[[], datetime],
              preset: str | None, as_json: bool, selected: Sequence[DataRootInfo], out, err,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
-             since: str | None = None, until: str | None = None, by: str | None = None) -> int:
+             since: str | None = None, until: str | None = None, by: str | None = None,
+             sessions: Sequence[str] | None = None) -> int:
     """`<noun> show <item>`: one item as a `field: value` block, plus the noun's detail, or one JSON object.
     With `by`, one row per value of that dimension instead (cost, requests, share)."""
     try:
         with reporting() as progress:
             svc, scope = open_scope(report, progress, open_service=open_service, now=now, preset=preset,
                                     since=since, until=until, kinds=None, sorts=(),
-                                    selected=selected, err=err, model=item, verb="show")
+                                    selected=selected, err=err, model=item, verb="show", sessions=sessions)
             rows = report.rows(svc, scope, progress)
             row = report.find(svc, item, rows)
             if not isinstance(row, Miss):
@@ -995,6 +1047,9 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
+    except UnknownValue as e:
+        print(f"claude-cost: {e}", file=err)
+        return e.miss.exit_code
     if isinstance(row, Miss):
         note = report.miss_note(svc, item) if row.exit_code == 1 else None
         print(f"claude-cost: {note or row.message}", file=err)

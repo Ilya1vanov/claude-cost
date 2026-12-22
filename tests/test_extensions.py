@@ -192,8 +192,8 @@ def test_list_echoes_its_filters_on_stderr_even_with_one_root(cenv):
     assert code == 0
     lines = err.splitlines()
     i = lines.index("Period: 2026-10-26 to 2026-10-30 (week)")
-    assert lines[i:i + 3] == ["Period: 2026-10-26 to 2026-10-30 (week)", "Kinds: all", "Sort: cost desc"]
-    assert lines[i + 3] == "Data roots: claude"
+    assert lines[i:i + 4] == ["Period: 2026-10-26 to 2026-10-30 (week)", "Session: all", "Kinds: all", "Sort: cost desc"]
+    assert lines[i + 4] == "Data roots: claude"
     assert "Period:" not in out
 
 

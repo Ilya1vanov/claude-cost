@@ -18,12 +18,13 @@ from . import compact as compact_mod
 from . import explore
 from . import startup as startup_ledger
 from . import findings as findings_mod
-from . import pricing, session_graph, spotlights, store
+from . import pricing, session_filters, session_graph, spotlights, store
 from . import timeline_rows as timeline_rows_mod
 from .findings import cold_resume as cold_resume_mod
 from .localtime import Period, local_day, today, zone_in_effect
 from .progress import quiet
 from .projects import project_display_names, project_paths
+from .session_filters import LearnedFigureError, SessionFilters
 from .sql import (COMPONENTS, CONTEXT_SQL, COST_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL,
                   SESSION_JOIN)
 
@@ -373,10 +374,10 @@ class SessionTimeline:
         return tuple(out + [("compaction", c) for c in pending])
 
 
-# stem-keyed tables a root selection narrows to the selected roots' transcripts, like `requests`
-STEM_TABLES = ("turns", "tool_uses", "compactions", "subagent_compactions",
-               "skill_commands", "startup_streams", "startup_segments",
-               "startup_request_rates")
+# the Subagent runs (`r`, `a`) with a counted Request in bounds: read whole, unfiltered, to find their first
+_RUN_IN_BOUNDS_SQL = ("(r.session_id, a.agent_id) IN (SELECT q.session_id, s.agent_id FROM requests q "
+                      "JOIN request_surface s ON s.message_id = q.message_id "
+                      "WHERE q.ts_epoch >= ? AND q.ts_epoch < ?)")
 CONCURRENCY_SLOT_SECONDS = 5 * 60  # the clock-aligned slot Concurrency is counted in
 PERIOD_MODES = ("last7", "week", "month")
 DEFAULT_PERIOD_MODE = PERIOD_MODES[0]
@@ -634,26 +635,28 @@ class QueryService:
                  price_table: dict | None = None, thresholds: dict[str, int] | None = None,
                  key_pattern: str | None = None,
                  compare_model: str = findings_mod.DEFAULT_COMPARE_MODEL,
-                 roots: Sequence[str | Path] | None = None):
-        """`roots` is the root selection: the Data root paths to count; None means all.
+                 roots: Sequence[str | Path] | None = None,
+                 filters: SessionFilters = SessionFilters()):
+        """`roots` is the root selection: the Data root paths to count; None means all. `filters`
+        are the Session filters, with logical Session ids.
 
-        The scope is fixed here: a selection shadows `requests` with a temp view of only those
-        roots' rows (and likewise the stem-keyed tables), so every query on this connection (spend,
-        Breakdowns, Comparison, findings, baselines) reads the selection and none can leave it out. The view lives as long as the connection.
+        Both are fixed here: they shadow `requests` with temp views of only the counted rows (and
+        likewise the stem-keyed tables), so every query on this connection (spend, Breakdowns,
+        Comparison) reads them and none can leave them out. The views live as long as the connection.
+        A root selection narrows the learned figures too; a service with Session filters raises
+        `LearnedFigureError` on reading one (ADR-0021).
         """
         self._conn = conn
         self._batch = False
         self._scoped = roots is not None
         self._roots = None if roots is None else tuple(sorted(str(r) for r in roots))
-        if roots is not None:
-            conn.execute("DROP VIEW IF EXISTS temp.requests")
-            quoted = ",".join("'" + str(r).replace("'", "''") + "'" for r in roots)  # views take no parameters
-            conn.execute(f"CREATE TEMP VIEW requests AS SELECT * FROM main.requests "
-                         f"WHERE data_root IN ({quoted})")
-            for table in STEM_TABLES:  # tables keyed by transcript stem, with no data_root of their own
-                conn.execute(f"DROP VIEW IF EXISTS temp.{table}")
-                conn.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} WHERE stem IN "
-                             f"(SELECT file_stem FROM main.ingest_files WHERE data_root IN ({quoted}))")
+        self._filters = filters
+        self._graph: session_graph.SessionGraph | None = None
+        stems = None
+        if filters.sessions is not None:  # a transcript merged into another Session stays out
+            stems = sorted({t for s in filters.sessions for t in self.graph.transcripts(s)
+                            if self.graph.session_of(t) == s})
+        session_filters.create_views(conn, roots, stems)
         self._compare_model = compare_model
         self._thresholds = thresholds or {}
         self._key_pattern = key_pattern
@@ -662,7 +665,6 @@ class QueryService:
         self._infos: dict[str, spotlights.SessionInfo] | None = None
         self._hits: dict[str, dict[str, list[spotlights.KeyHit]]] | None = None
         self._carriers: dict[str, list[tuple[str, spotlights.KeyHit]]] | None = None
-        self._graph: session_graph.SessionGraph | None = None
 
     @property
     def graph(self) -> session_graph.SessionGraph:
@@ -773,6 +775,7 @@ class QueryService:
         Read from what ingest stored (a root selection: from what was stored for that selection,
         analysed on first use); computed on the fly (and not stored) when the stored analysis was
         made with other prices or settings."""
+        session_filters.require_unfiltered(self._conn)
         min_sample, step = self._threshold("compact_min_sample"), self._threshold("compact_step")
         key = compact_mod.key(self._table, min_sample, step)
         if self._roots is not None:
@@ -784,7 +787,7 @@ class QueryService:
     def _computed(self, method: str, args: list, compute: Callable):
         """The computed result of this query, or `compute()` stored for the next one. The key holds
         what the figures depend on besides the data; Spotlights and `top_n` are not among it."""
-        inputs = {"roots": self._roots, "zone": zone_in_effect(self._tz),
+        inputs = {"roots": self._roots, "filters": dataclasses.asdict(self._filters), "zone": zone_in_effect(self._tz),
                   "prices": pricing.fingerprint(self._table), "compare": self._compare_model,
                   "thresholds": {n: self._threshold(n) for n in findings_mod.all_thresholds()}}
         return computed_results.fetch(self._conn, computed_results.key(method, args, inputs), compute)
@@ -1171,7 +1174,7 @@ class QueryService:
         and are not an attributed skill themselves. Only the root selection's Requests count."""
         skills = [r[0] for r in self._conn.execute(
             "SELECT DISTINCT a.skill FROM request_attribution a "
-            "JOIN requests r ON r.message_id = a.message_id")]
+            f"JOIN {session_filters.unfiltered(self._conn)} r ON r.message_id = a.message_id")]
         by_suffix: dict[str, list[str]] = {}
         for skill in skills:
             if ":" in skill:
@@ -1259,10 +1262,11 @@ class QueryService:
         runs = {r["agent"]: r["n"] for r in self._conn.execute(
             "SELECT agent_type AS agent, COUNT(*) AS n FROM ("
             "SELECT t.agent_type AS agent_type, MIN(r.ts_epoch) AS first_ts "
-            "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+            f"FROM {session_filters.unfiltered(self._conn)} r JOIN request_surface a ON a.message_id = r.message_id "
             f"JOIN ({types}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
+            f"WHERE {_RUN_IN_BOUNDS_SQL} "
             "GROUP BY t.stem, t.agent_id, t.agent_type) "
-            "WHERE first_ts >= ? AND first_ts < ? GROUP BY agent_type", (lo, hi))}
+            "WHERE first_ts >= ? AND first_ts < ? GROUP BY agent_type", (lo, hi, lo, hi))}
         names = {r["agent"] for r in rows} | runs.keys()
         spend = {r["agent"]: (r["cost"], r["n"]) for r in rows}
         return [(a, *spend.get(a, (0.0, 0)), runs.get(a, 0)) for a in names]
@@ -1288,11 +1292,9 @@ class QueryService:
         first: dict[tuple[str, str], tuple[str, float, str]] = {}
         for r in self._conn.execute(
                 "SELECT t.stem, t.agent_id, t.agent_type, r.ts_epoch, r.message_id "
-                "FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
+                f"FROM {session_filters.unfiltered(self._conn)} r JOIN request_surface a ON a.message_id = r.message_id "
                 f"JOIN ({explore.AGENT_TYPES_SQL}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
-                "WHERE (r.session_id, a.agent_id) IN (SELECT q.session_id, s.agent_id FROM requests q "
-                "JOIN request_surface s ON s.message_id = q.message_id "
-                "WHERE q.ts_epoch >= ? AND q.ts_epoch < ?) "
+                f"WHERE {_RUN_IN_BOUNDS_SQL} "
                 "ORDER BY r.ts_epoch, r.message_id", (lo, hi)):
             first.setdefault((r["stem"], r["agent_id"]), (r["agent_type"], r["ts_epoch"], r["message_id"]))
         return [explore.SkillInvocation(f"agent:{agent}", mid, ts)

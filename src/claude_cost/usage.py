@@ -11,6 +11,7 @@ import sqlite3
 from collections import defaultdict
 from functools import lru_cache
 
+from .session_filters import unfiltered
 from .sql import AGENT_TYPES_SQL
 
 KINDS = ("tool", "mcp", "skill", "agent")  # the Startup item kinds whose use can be seen
@@ -58,6 +59,7 @@ def session_links(conn: sqlite3.Connection) -> dict[str, str]:
 def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
     """The uses started in [lo, hi) and the Sessions with a use or a skill-attributed Request."""
     links = session_links(conn)
+    all_requests = unfiltered(conn)  # a Project and a run's start are worked out before the Session filters
     session = lambda stem: links.get(stem, stem)
     usage = Usage()
     for r in conn.execute("SELECT kind, name, stem, project, COUNT(*) AS n FROM tool_uses "
@@ -66,7 +68,7 @@ def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
         if r["kind"] == "skill":  # the Skill tool is a built-in tool, called once per skill
             usage.add("tool", "Skill", session(r["stem"]), r["n"], r["project"])
     # a typed command has no project of its own: it is the project of its transcript's Requests
-    for r in conn.execute("SELECT c.name, c.stem, COUNT(*) AS n, (SELECT MIN(project) FROM requests "
+    for r in conn.execute(f"SELECT c.name, c.stem, COUNT(*) AS n, (SELECT MIN(project) FROM {all_requests} "
                           "WHERE session_id = c.stem) AS project FROM skill_commands c WHERE c.confirmed = 1 "
                           "AND c.ts_epoch >= ? AND c.ts_epoch < ? GROUP BY c.name, c.stem", (lo, hi)):
         usage.add("skill", r["name"], session(r["stem"]), r["n"], r["project"])
@@ -78,12 +80,14 @@ def collect(conn: sqlite3.Connection, lo: float, hi: float) -> Usage:
         # can start in it; grouped once per such Session, not joined per Subagent (it would rescan the Session)
         "SELECT t.stem, t.agent_type, f.first_ts, f.project FROM ("
         "SELECT r.session_id AS stem, a.agent_id, MIN(r.ts_epoch) AS first_ts, MIN(r.project) AS project "
-        "FROM request_surface a JOIN requests r ON r.message_id = a.message_id "
+        f"FROM request_surface a JOIN {all_requests} r ON r.message_id = a.message_id "
         "WHERE a.agent_id IS NOT NULL AND r.is_advisor = 0 AND r.session_id IN ("
         "SELECT r.session_id FROM requests r JOIN request_surface a ON a.message_id = r.message_id "
         "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? AND a.agent_id IS NOT NULL AND r.is_advisor = 0) "
+        "AND (r.session_id, a.agent_id) IN (SELECT q.session_id, s.agent_id FROM requests q "  # a counted run
+        "JOIN request_surface s ON s.message_id = q.message_id WHERE q.ts_epoch >= ? AND q.ts_epoch < ?) "
         "GROUP BY r.session_id, a.agent_id) f "
-        f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = f.stem AND t.agent_id = f.agent_id", (lo, hi))
+        f"JOIN ({AGENT_TYPES_SQL}) t ON t.stem = f.stem AND t.agent_id = f.agent_id", (lo, hi, lo, hi))
     for r in started:
         if lo <= r["first_ts"] < hi:
             usage.add("agent", r["agent_type"], session(r["stem"]), 1, r["project"])
