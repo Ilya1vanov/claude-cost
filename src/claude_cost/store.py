@@ -446,7 +446,7 @@ V14 = """
 -- it out), unaccounted (what its start leaves unexplained) and its first prompt's length.
 -- startup_segments: the parts of one Stream and zone loaded and removed at the same moments
 -- (loaded_until is infinity while loaded); whole_rate is the cost per character of its Requests.
--- startup_segment_items: one row per part in a segment; sub names an MCP server's tool part.
+-- startup_segment_items: one row per part in a segment; sub names an MCP server's tool part or a reminder type.
 -- startup_request_rates: per Request in time order (ts_epoch, message_id): characters per zone, the
 -- rate (cost per character) per zone, the Stream's running sum of it, the tokens-per-character scale.
 -- (`_to_v16` adds the zone of deferred tool names.)

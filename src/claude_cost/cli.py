@@ -1262,7 +1262,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                  + ", ".join(nouns.ExtensionsReport.by))
     add_include_none(p_ext_show)
     startup_text = ("what each session and Subagent starts with: system prompt, tools, MCP servers (one row each, with its "
-        "tools in --json), skills, agents, instruction files and reminders, with tokens per start and "
+        "tools in --json), skills, agents, instruction files and reminders (with their types in --json), with tokens per start and "
         "Startup context cost, then the Unaccounted tokens no item explains. "
         "Per item: sessions that loaded it, sessions that used it and its uses in the Period (a dash, null in JSON, "
         "for the system prompt, reminders and instruction files, whose use cannot be seen). Token counts are estimates, so every figure "
