@@ -26,7 +26,7 @@ from .roots import DataRootInfo
 from .session_filters import Project, SessionFilters
 from .startup import DEFAULT_TOP as STARTUP_TOP
 from .startup import KINDS as STARTUP_KINDS
-from .startup import ItemRow
+from .startup import ItemRow, PluginRow
 
 NUMBER, TEXT = "desc", "asc"  # a column's natural order: numbers high to low, text A to Z
 DETECTOR_ORDER = "detector order"  # a `default_sort` that is no column: the order `rows` returns
@@ -575,6 +575,62 @@ class StartupReport(Report):
         if not shown:
             return []
         return [f"claude-cost: unaccounted tokens {fmt_tokens(all_rows.ledger.unaccounted_median)} per start"]
+
+
+@dataclass
+class PluginLine(PluginRow):
+    day: str = ""                   # `last_loaded` as a date in the configured timezone
+
+
+def plugin_json(r: PluginLine) -> dict:
+    return {"plugin": r.plugin, "items": r.items, "est_tokens": r.tokens, "est_cost": r.cost,
+            "est_main_cost": r.main_cost, "est_subagent_cost": r.subagent_cost, "loaded": r.loaded,
+            "used": r.used, "uses": r.uses, "last_loaded": r.day}
+
+
+class StartupPluginsReport(StartupReport):
+    """`startup list --by plugin`: one row per Plugin, and `(none)` for the items of no Plugin."""
+    columns = (
+        Column("plugin", "plugin", TEXT, lambda r: r.plugin),
+        Column("items", "items", NUMBER, lambda r: str(r.items), 5),
+        *(c for c in StartupReport.columns if c.key not in ("kind", "name")),
+    )
+
+    def __init__(self, include_none: bool = False):
+        self.include_none = include_none
+        self.hidden: list[str] = []  # the stderr lines about the row left out
+
+    def rows(self, svc, scope: Scope, progress) -> StartupRows:
+        ledger = svc.startup(scope.period, scope.kinds, progress, by="plugin")
+        every = [PluginLine(**{**dataclasses.asdict(r), "plugin": r.plugin or explore.NONE},
+                            day=svc.local_time(r.last_loaded).date().isoformat()) for r in ledger.rows]
+        shown, self.hidden = hide_none(every, self.include_none, value=lambda r: r.plugin,
+                                       count=lambda r: r.items, unit="item", estimated=True)
+        rows = StartupRows(shown)
+        rows.ledger = ledger
+        return rows
+
+    @staticmethod
+    def ident(r) -> tuple[str, str]:
+        return "", r.plugin
+
+    def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
+        ledger = all_rows.ledger  # its totals cover every item, a `(none)` row left out included
+        return json.dumps({
+            "period": {"start": scope.period.first, "end": scope.period.last}, "period_label": scope.preset,
+            "kinds": list(scope.kinds), "sort": scope.sort, "order": scope.order, "data_roots": list(scope.roots),
+            **scope.filters.json(scope.accepts),
+            "totals": {"est_cost": ledger.total_cost, "est_main_cost": ledger.main_cost,
+                       "est_subagent_cost": ledger.subagent_cost},
+            "est_unaccounted_tokens": ledger.unaccounted_median,
+            "plugins_total": len(all_rows), "plugins": [plugin_json(r) for r in shown]}, indent=2)
+
+    def notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
+        if not all_rows.ledger.rows:
+            return [f"claude-cost: no startup items in {scope.period}"]
+        cut = [f"claude-cost: showing {len(shown)} of {len(all_rows)} Plugins; "
+               "use --top N for more or --all for every one"] if len(shown) < len(all_rows) else []
+        return ["claude-cost: text a Plugin's hooks add at the start is not counted", *self.hidden, *cut]
 
 
 @dataclass

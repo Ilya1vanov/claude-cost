@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 
 from . import tokens
 from . import usage as usage_ledger
-from .startup_records import base_part, boundary_of, restarts, tool_of
+from .startup_records import base_part, boundary_of, restarts, server_key, tool_of
 from .session_filters import split_stems_sql, unfiltered
 from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL, compaction_times
 from .tokens import chars_per_token, estimate_tokens
@@ -92,9 +92,24 @@ class ItemRow:
     parts: tuple[PartRow, ...] = ()           # the reminders' types, the deny rules one of them
 
 
+@dataclass
+class PluginRow:
+    """The Startup items of one Plugin taken together."""
+    plugin: str | None     # None: the items of no Plugin
+    items: int             # items a Request of the Period carried
+    tokens: int            # estimated, median per start of their sum
+    cost: float
+    main_cost: float
+    subagent_cost: float
+    loaded: int            # Sessions that loaded any of them in the Period
+    used: int | None       # Sessions that used any of them; None where no item's use can be seen
+    uses: int | None       # their uses, added up; None as `used`
+    last_loaded: float
+
+
 @dataclass(frozen=True)
 class Report:
-    rows: list[ItemRow]
+    rows: list  # of `ItemRow`, or of `PluginRow` when grouped by Plugin
     unaccounted: tuple[int, ...] = ()  # per start: first Request's context no item or prompt explains
     main_starts: tuple[int, ...] = ()      # per main-session start: estimated tokens of all its items
     subagent_starts: tuple[int, ...] = ()  # per Subagent start: the same
@@ -294,9 +309,51 @@ def _median(counts: list[tuple[int, int]]) -> float:
     return (picked[0] + picked[1]) / 2 if picked[0] != picked[1] else picked[0]
 
 
-def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report:
+def plugin_of(kind: str, name: str, known: list[tuple[str, str]]) -> str | None:
+    """The Plugin that brings the item, by its name, or None. A skill or an agent is
+    `<plugin>:<name>`; a first part with a `/` is a skill scoped to a folder. An MCP server is
+    `plugin_<plugin>_<server>` as `server_key` writes it, which hides where the Plugin's name ends:
+    the longest `known` (key, name) that fits wins, and with none the whole server name is taken."""
+    if kind in ("skill", "agent"):
+        head, colon, _ = name.partition(":")
+        return head if head and colon and "/" not in head else None
+    if kind == "mcp" and name.startswith("plugin_"):
+        return next((plugin for key, plugin in known if name.startswith(f"plugin_{key}_")), name)
+    return None
+
+
+def _plugin_groups(names: dict[int, tuple[str, str]], kinds) -> dict[int, str | None]:
+    """Item id -> its Plugin, for the items of `kinds`. The known Plugins come from every skill and
+    agent in the store, so no filter changes which Plugin a server belongs to."""
+    plugins = {p for kind, name in names.values() if kind != "mcp" and (p := plugin_of(kind, name, []))}
+    known = sorted(((server_key(p), p) for p in plugins), key=lambda k: (-len(k[0]), k))
+    return {item: plugin_of(kind, name, known) for item, (kind, name) in names.items()
+            if kinds is None or kind in kinds}
+
+
+def _plugin_rows(groups: dict[int, str | None], names: dict, figures: list, tokens: list, carried: list,
+                 usage) -> list[PluginRow]:
+    """The rows of a report by Plugin, costliest first, from `_PLUGIN_SQL`'s results."""
+    counts: dict[str | None, list[tuple[int, int]]] = {}
+    for group, count, n in tokens:
+        counts.setdefault(group, []).append((count, n))
+    seen: dict[str | None, list[tuple[str, str]]] = {}  # group -> its items whose use can be seen
+    for item, in carried:
+        if item in groups and names[item][0] in usage_ledger.KINDS:
+            seen.setdefault(groups[item], []).append(names[item])
+    rows = []
+    for group, main, sub_cost, last, sessions, items in figures:
+        used, uses = usage.of_all(seen[group]) if group in seen else (None, None)
+        main, sub_cost = main or 0.0, sub_cost or 0.0
+        rows.append(PluginRow(group, items, round(_median(sorted(counts[group]))), main + sub_cost, main,
+                              sub_cost, sessions, used, uses, last))
+    return sorted(rows, key=lambda r: (-r.cost, r.plugin or ""))
+
+
+def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None, by: str = "item") -> Report:
     """The Startup items of the Streams that made a Request in [lo, hi), costliest first, read from
-    the segment tables. A part no Request of the Period carried is left out, tokens included."""
+    the segment tables. A part no Request of the Period carried is left out, tokens included.
+    With `by` "plugin" the rows are `PluginRow`s: one per Plugin, and one for the items of none."""
     bounds = {"lo": lo, "hi": hi}
     try:
         conn.execute(_CARRIED_SQL.format(split=split_stems_sql(conn, "g.stem")), bounds)
@@ -338,11 +395,22 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
         for stem, agent, count in conn.execute(_STARTS_SQL):
             starts[bool(agent)][stem, agent] = count
         unaccounted = [tuple(r) for r in conn.execute(_UNACCOUNTED_SQL, bounds)]
+        if by == "plugin":
+            groups = _plugin_groups(names, kinds)
+            # created, not inserted into: an INSERT would leave a transaction open
+            conn.execute("CREATE TEMP TABLE _report_groups AS SELECT CAST(json_extract(value, '$[0]') AS INTEGER) "
+                         "AS item, json_extract(value, '$[1]') AS grp FROM json_each(?)",
+                         (json.dumps(list(groups.items())),))
+            by_group = [conn.execute(sql).fetchall() for sql in _PLUGIN_SQL]
     finally:
         for table in _REPORT_TABLES:
             conn.execute(f"DROP TABLE IF EXISTS temp.{table}")
     unaccounted += [(*key, fact[3]) for key, fact in live.items() if lo <= fact[0] < hi and not fact[2]]
     usage = usage_ledger.collect(conn, lo, hi)
+    totals = (tuple(n for *_, n in sorted(unaccounted)),
+              tuple(starts[0][k] for k in sorted(starts[0])), tuple(starts[1][k] for k in sorted(starts[1])))
+    if by == "plugin":
+        return Report(_plugin_rows(groups, names, *by_group, usage), *totals)
     calls = usage_ledger.mcp_tools(conn, lo, hi)
     rows = []
     for item, main, sub_cost, seen, sessions in items:
@@ -361,9 +429,7 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
         main, sub_cost = main or 0.0, sub_cost or 0.0
         rows.append(ItemRow(kind, name, round(_median(counts)), counts[0][0], counts[-1][0],
                             main + sub_cost, main, sub_cost, seen, tools, instructions, sessions, used, uses, types))
-    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)),
-                  tuple(n for *_, n in sorted(unaccounted)),
-                  tuple(starts[0][k] for k in sorted(starts[0])), tuple(starts[1][k] for k in sorted(starts[1])))
+    return Report(sorted(rows, key=lambda r: (-r.cost, r.kind, r.name)), *totals)
 
 
 _COSTS = ("cost_input", "cost_cache_write_5m", "cost_cache_write_1h", "cost_cache_read")
@@ -768,7 +834,19 @@ WHERE st.multi_root = 0 AND st.skipped = 0 AND st.first_ts >= :lo AND st.first_t
               WHERE rr.stem = st.stem AND rr.agent_id = st.agent_id AND rr.ts_epoch = st.first_ts)"""
 
 
-_REPORT_TABLES = ("_report_segments", "_report_rated", "_report_cpt", "_report_live", "_report_parts")
+# by Plugin, over `_report_groups` (item -> Plugin, NULL for none): each group's figures, how many
+# Streams had each sum of its items' tokens, and the items a Request carried
+_PLUGIN_SQL = ("""
+SELECT g.grp, SUM(CASE WHEN p.agent_id = '' THEN p.cost END), SUM(CASE WHEN p.agent_id <> '' THEN p.cost END),
+       MAX(p.last), COUNT(DISTINCT COALESCE(sl.logical_session_id, p.stem)), COUNT(DISTINCT p.item)
+FROM _report_parts p JOIN _report_groups g ON g.item = p.item
+LEFT JOIN session_links sl ON sl.stem = p.stem GROUP BY g.grp""", """
+SELECT grp, tokens, COUNT(*) FROM (SELECT g.grp, SUM(p.tokens) AS tokens
+                                   FROM _report_parts p JOIN _report_groups g ON g.item = p.item
+                                   GROUP BY p.stem, p.agent_id, g.grp) GROUP BY grp, tokens""",
+               "SELECT DISTINCT item FROM _report_parts")
+_REPORT_TABLES = ("_report_segments", "_report_rated", "_report_cpt", "_report_live", "_report_parts",
+                  "_report_groups")
 _TEMP_TABLES = ("_charge_streams", "_charge_wanted", "_charge_segments", "_charge_rated", "_charge_plus")
 # a segment's wanted characters: its items that `_charge_wanted` holds, keyed project number * :n + item
 _MINE_SQL = ("(SELECT SUM(si.chars) FROM startup_segment_items si CROSS JOIN _charge_wanted w "

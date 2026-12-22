@@ -44,12 +44,16 @@ class Usage:
 
     def of(self, kind: str, name: str) -> tuple[int, int]:
         """(Sessions that used it, uses) of the item `name` of `kind`; zero when never used."""
-        names = {name, *_suffixes(name)} if kind == "skill" else {name}
+        return self.of_all([(kind, name)])
+
+    def of_all(self, items: list[tuple[str, str]]) -> tuple[int, int]:
+        """(Sessions that used any of the (kind, name) `items`, their uses added up)."""
         sessions: set[str] = set()
         uses = 0
-        for n in names:
-            sessions |= self._sessions.get((kind, n), set())
-            uses += self._uses.get((kind, n), 0)
+        for kind, name in items:
+            for n in {name, *_suffixes(name)} if kind == "skill" else {name}:
+                sessions |= self._sessions.get((kind, n), set())
+                uses += self._uses.get((kind, n), 0)
         return len(sessions), uses
 
 

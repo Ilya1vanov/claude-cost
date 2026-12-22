@@ -386,6 +386,14 @@ def _kinds_parser(allowed: tuple[str, ...], example: str = ""):
     return parse
 
 
+def _plugin_dim(text: str) -> str:
+    """`startup list --by`: a Plugin is the only group of items a list makes (ADR-0017)."""
+    if text != "plugin":
+        raise argparse.ArgumentTypeError(
+            f"a list splits by plugin only; for one item's Breakdown use `claude-cost startup show <item> --by {text}`")
+    return text
+
+
 _startup_kinds = _kinds_parser(STARTUP_KINDS, "claude-cost startup --kind tool,system")
 _kinds = _kinds_parser(EXTENSION_KINDS)
 
@@ -1145,8 +1153,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         the stderr line counts."""
         p.add_argument("--include-none", action="store_true",
                        help=f"with --by {'/'.join(by)}: print the (none) row too. It is left out by default "
-                            f"and stderr gives its cost and {unit}; shares stay shares of the full total, "
-                            "so without it they can add up to less than 100%%")
+                            f"and stderr gives its cost and {unit}; "
+                            + ("shares stay shares of the full total, so without it they can add up to less than 100%%"
+                               if unit == "requests" else "so without it the costs add up to less than those of all items"))
         p.set_defaults(none_by=by)
 
     def add_session(p):
@@ -1277,6 +1286,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup_list = add_cmd(
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
         "claude-cost startup list", "claude-cost startup list --sort tokens --top 10",
+        "claude-cost startup list --by plugin --period month", "claude-cost startup list --by plugin --include-none --json",
         "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json",
         "claude-cost startup list --started-since 2026-10-01T21:00 --project . "
         "--session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
@@ -1304,7 +1314,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_session(p_startup_list)
     add_project(p_startup_list)
     add_started_since(p_startup_list)
-    add_sort(p_startup_list, nouns.StartupReport, "default cost", "; sorting happens before --top")
+    add_sort(p_startup_list, nouns.StartupReport, "default cost",
+             "; sorting happens before --top. With --by plugin: "
+             + ", ".join(nouns.sort_keys(nouns.StartupPluginsReport)))
+    p_startup_list.add_argument("--by", type=_plugin_dim, metavar="plugin",
+                                help="one row per Plugin instead of one per item, with everything it loads: its "
+                                     "skills, agents and MCP servers. tokens is the median per start of their sum, "
+                                     "loaded and used count Sessions, and items of no Plugin are the (none) row. "
+                                     "A server whose Plugin has no skill or agent is shown under its whole name. "
+                                     "Text that a Plugin's hooks add at the start is not counted")
+    add_include_none(p_startup_list, by=("plugin",), unit="items")
     p_startup_show = add_cmd(
         p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools, each "
         "tool with its uses in the Period and its last use in all history. Uses of — (--json: null) are unknown: "
@@ -1682,7 +1701,8 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 filters=_filter_values(args, env), by=args.by, include_none=args.include_none)
         if args.startup_action == "list":
             return nouns.run_list(
-                nouns.StartupReport(), open_service=_opener(config, selected),
+                nouns.StartupPluginsReport(args.include_none) if args.by else nouns.StartupReport(),
+                open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,

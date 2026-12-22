@@ -1319,15 +1319,16 @@ class QueryService:
                 for agent, ts, mid in first.values() if lo <= ts < hi and mid in counted]
 
     def startup(self, p: Period, kinds: tuple[str, ...] | None = None,
-                progress: Callable[[str, float | None], None] = quiet) -> startup_ledger.Report:
+                progress: Callable[[str, float | None], None] = quiet, by: str = "item") -> startup_ledger.Report:
         """The Startup items of the Period's Streams, costliest first, with their estimated tokens
-        per start and Startup context cost (`kinds` narrows them; `None` means all)."""
+        per start and Startup context cost (`kinds` narrows them; `None` means all; `by` "plugin"
+        takes them together per Plugin)."""
         kinds = None if kinds is None or set(kinds) >= set(startup_ledger.KINDS) else sorted(set(kinds))
 
         def compute():
             progress("Working out Startup costs", None)
-            return startup_ledger.report(self._conn, *self._bounds(p), kinds)
-        return self._computed("startup", [*self._bounds(p), kinds], compute)
+            return startup_ledger.report(self._conn, *self._bounds(p), kinds, by)
+        return self._computed("startup", [*self._bounds(p), kinds, by], compute)
 
     def top_extensions(self, p: Period, kinds: tuple[str, ...] = EXTENSION_KINDS,
                        limit: int | None = None,
