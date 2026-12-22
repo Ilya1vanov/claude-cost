@@ -11,7 +11,7 @@ A segment's cost per character over a Period is then the running sum at the Peri
 
 Three things are worked out per load, because they depend on the Period or on filters:
 
-- the Prompt tier surcharge, which depends on which items are unused across the Period;
+- the Prompt tier surcharge, which depends on which items are unused over the Period, or over the 30 days up to its end when it is shorter (ADR-0003);
 - the Project a Stream is charged to, which is the Project of its first Request in the Period;
 - Explore's prices and those of `startup show --by` (`price_item`, one item's cost on each Request of a slice), which narrow each Request's cost by the filters and so compute rates from the stored characters per zone.
 
