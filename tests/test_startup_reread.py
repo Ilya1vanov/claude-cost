@@ -313,3 +313,18 @@ def test_an_update_ends_a_removed_definition_at_a_replayed_boundary(root, tmp_pa
     _path(root, lines)
     whole = _figures(_read(tmp_path / "whole.sqlite", root))[0]
     assert _updated(tmp_path, root, monkeypatch, lines, len(lines)) == whole
+
+
+def _listed_again_after_a_removed_name():
+    """A tool defined in full is removed, returns by name, and is announced again after a compaction."""
+    return [*_request(1, write_5m=30_000), _snapshot(1, _tool(MCP)), _listed(2, removed=(MCP,)),
+            _listed(4, MCP, uuid="back"), *_request(5, cache_read=30_000), _compacted(6),
+            _listed(6, MCP, uuid="again"), *_request(7, write_5m=30_000)]
+
+
+@pytest.mark.parametrize("cut", range(1, len(_listed_again_after_a_removed_name()) + 1))
+def test_an_update_agrees_with_a_fresh_read_on_a_name_listed_again_after_its_removal(root, tmp_path, monkeypatch, cut):
+    lines = _listed_again_after_a_removed_name()
+    _path(root, lines)
+    whole = _figures(_read(tmp_path / "whole.sqlite", root))[0]
+    assert _updated(tmp_path, root, monkeypatch, lines, cut) == whole

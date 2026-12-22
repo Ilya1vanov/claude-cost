@@ -234,3 +234,15 @@ def test_a_removed_server_that_returns_as_names_is_paid_beside_its_old_definitio
         _listed(4, MCP, uuid="back"), _compacted(6)])
     row = _row(root, service_for)  # instructions and definition to 10:05, the name's copy on 10:05
     assert (row.tokens, row.cost) == (2_000, _cost(reads=5, writes=2))
+
+
+@pytest.mark.parametrize("name, item", KINDS)
+@pytest.mark.parametrize("returns, compacted, reads", [(True, 6, 4), (False, 4, 3)],
+                         ids=["back-before-it", "back-after-it"])
+def test_only_a_return_before_the_compaction_is_a_second_copy(root, service_for, name, item, returns, compacted, reads):
+    back = [_listed(4, name, uuid="back")] if returns else []
+    root.write_transcript("p", "s1", _reqs(1, 3, 5, 7), extra_lines=[
+        _snapshot(1, _tool(name)), _listed(2, removed=(name,)), *back, _compacted(compacted),
+        _listed(compacted, name, uuid="again")])
+    row = _row(root, service_for)  # the definition on all four, and the return's copy on 10:05
+    assert (row.tokens, row.cost) == (1_000, _cost(reads))

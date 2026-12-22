@@ -171,7 +171,7 @@ def _live_parts(rows, compactions) -> tuple[list[dict], int]:
     """A Stream's parts that carry text, each with the times it starts counting and stops (`end`,
     infinity while it is loaded), and the length of its first prompt. A deferred name is not counted
     while a definition of the same tool is loaded, unless the tool was removed after that definition
-    and before the name: the name is then a second copy. The first prompt is no Startup item.
+    and the name returns before the next compaction: the name is then a second copy. The first prompt is no Startup item.
     `compactions()` gives the Stream's compaction times, which end removed parts; only a Stream with
     a removal asks for them. A boundary a resumed Stream replayed is stored there under one Stream
     only, so the ones noted in `rows` count too. The boundaries and snapshots noted in `rows` end the other parts that
@@ -222,7 +222,8 @@ def _live_parts(rows, compactions) -> tuple[list[dict], int]:
         kind, name, tool = item["kind"], item["name"], tool_of(item["part"])
         gone = removed.get((kind, name, None), []) + (removed.get((kind, name, tool), []) if tool else [])
         if not any(start < item["end"] and item["ts_epoch"] < end
-                   and not any(start < r <= item["ts_epoch"] for r in gone)
+                   and not any(start < r <= item["ts_epoch"] and not any(r < c <= item["ts_epoch"] for c in times)
+                               for r in gone)
                    for start, end in defined.get((kind, name, tool), ())):
             parts.append(item)
     return parts, prompt
