@@ -10,7 +10,7 @@ A removal is not always recorded: a server or tool can be missing after a compac
 
 - The boundary and what follows it are paired by their order in the transcript, not by time: an announcement is often stamped a fraction of a second before the boundary it follows. It counts from the boundary.
 - Instructions and deferred names end at the boundary even when nothing at all is announced after it. In the transcripts checked, what was not announced again was not sent.
-- Tool definitions are recorded only after the first Request that follows the boundary, and count from the boundary, so that Request pays for them. Until such a record is read, the earlier definitions keep counting: its absence does not show that anything is gone.
+- Tool definitions are recorded only after the first Request that follows the boundary, and count from the boundary, so that Request pays for them. Until such a record is read, the earlier definitions keep counting: its absence does not show that anything is gone. For the same reason the Stream's first such record counts from the Stream's start, even when a compaction came before it.
 - Announcing a name again without a compaction changes nothing.
 
 ## Considered Options

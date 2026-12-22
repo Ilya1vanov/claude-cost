@@ -208,3 +208,83 @@ def test_the_presence_markers_still_ask_for_a_reread(root, tmp_path):
     with conn:
         conn.execute("DELETE FROM meta WHERE key = 'tool_calls'")
     assert ingest.pending_reread(conn)
+
+
+# --- a store the build before removals and boundaries were read left (f39240f) ---
+
+def _old_build(db, root, monkeypatch, lines):
+    """Read `lines` as that build did: no deferred removals or lines, no compact boundary for Startup
+    items, so its rows are named after server removals alone and a first snapshot counts from the start."""
+    deferred = startup_records._deferred
+    _path(root, [line for line in lines if '"compact_boundary"' not in line])
+    with monkeypatch.context() as m:
+        m.setattr(startup_records, "_deferred", lambda att: deferred({**att, "removedNames": [], "addedLines": []}))
+        conn = _read(db, root)
+    with conn:
+        conn.execute("DELETE FROM startup_items WHERE kind IN ('boundary', 'snapshot')")
+        conn.execute("DELETE FROM meta WHERE key = 'transcripts_read'")
+    return conn
+
+
+def _updated(tmp_path, root, monkeypatch, lines, cut):
+    """The figures after that build read the first `cut` lines and this one read the rest in two parts."""
+    _old_build(tmp_path / "old.sqlite", root, monkeypatch, lines[:cut]).close()
+    _path(root, lines[:cut])
+    _read(tmp_path / "old.sqlite", root).close()  # the update reads again
+    _path(root, lines)
+    conn = _read(tmp_path / "old.sqlite", root)
+    first = _figures(conn)[0]
+    ingest.ingest(conn, [root.path], rebuild=True)
+    assert _figures(conn)[0] == first
+    return first
+
+
+def _two_removals(first):
+    """A server's instructions and deferred name removed 50 ms apart, `first` of the two before the
+    other, then both announced again."""
+    stamps = dict.fromkeys(("instructions", "name"), "2026-10-29T10:02:00.050Z")
+    stamps[first] = "2026-10-29T10:02:00.000Z"
+    removals = {"instructions": _instructed(2, "rm", removed=("Gone",), bodies={}, stamp=stamps["instructions"]),
+                "name": _listed(2, removed=(MCP,), uuid="rm", stamp=stamps["name"])}
+    return [_instructed(0), _listed(0, MCP), *_request(1, write_5m=30_000),
+            removals[first], removals["name" if first == "instructions" else "instructions"], *_request(3, cache_read=30_000),
+            _instructed(4, "back"), _listed(4, MCP, uuid="back"), *_request(5, write_5m=30_000),
+            # then the tool alone is removed and announced again
+            _listed(6, removed=(MCP,), uuid="alone"), _listed(7, MCP, uuid="third"), *_request(8, cache_read=30_000)]
+
+
+@pytest.mark.parametrize("cut", range(1, len(_two_removals("name")) + 1))
+@pytest.mark.parametrize("first", ["instructions", "name"])
+def test_an_update_charges_a_return_after_two_removals_as_a_fresh_read_does(root, tmp_path, monkeypatch, first, cut):
+    lines = _two_removals(first)
+    _path(root, lines)
+    whole = _figures(_read(tmp_path / "whole.sqlite", root))[0]
+    assert _updated(tmp_path, root, monkeypatch, lines, cut) == whole
+
+
+def _late_snapshot(compactions, first_tools=("mcp__Gone__up_front", "Read")):
+    """A Stream whose first tools snapshot follows its compaction (or compactions)."""
+    lines = [_instructed(0), _listed(0, MCP), *_request(1, write_5m=30_000)]
+    for minute in compactions:
+        lines += [_compacted(minute), _instructed(minute, "again"), _listed(minute, MCP, uuid="again"),
+                  *_request(minute + 1, write_5m=30_000)]
+    return lines + [_snapshot(8, *map(_tool, first_tools)), *_request(9, cache_read=30_000)]
+
+
+@pytest.mark.parametrize("compactions", [(2,), (2, 4)], ids=["one", "two"])
+def test_the_first_tools_snapshot_counts_from_the_streams_start_after_compactions_too(root, tmp_path, compactions):
+    lines = _late_snapshot(compactions)
+    snapshot = next(line for line in lines if '"prompt_snapshot"' in line)
+    with_snapshot_first = [snapshot, *(line for line in lines if line != snapshot)]
+    _path(root, lines)
+    late = _figures(_read(tmp_path / "late.sqlite", root))[0]
+    _path(root, with_snapshot_first)
+    assert late == _figures(_read(tmp_path / "first.sqlite", root))[0]
+
+
+@pytest.mark.parametrize("cut", range(1, len(_late_snapshot((2, 4))) + 1))
+def test_an_update_agrees_with_a_fresh_read_on_a_late_first_snapshot(root, tmp_path, monkeypatch, cut):
+    lines = _late_snapshot((2, 4))
+    _path(root, lines)
+    whole = _figures(_read(tmp_path / "whole.sqlite", root))[0]
+    assert _updated(tmp_path, root, monkeypatch, lines, cut) == whole

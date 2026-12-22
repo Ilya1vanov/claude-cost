@@ -71,9 +71,13 @@ def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[
                            "AND kind = 'boundary'", (stem, agent)).fetchone()[0] if resumed else None
     # the stretches whose snapshot was read before this batch (a store from before the snapshots
     # were noted shows it by its definitions)
-    seen = {startup_records.boundary_of(r[0]) for r in conn.execute(
+    defined_stretches = {startup_records.boundary_of(r[0]) for r in conn.execute(
         "SELECT part FROM startup_items WHERE stem = ? AND agent_id = ? "
         "AND (kind = 'snapshot' OR part LIKE 'definition%')", (stem, agent))}
+    # the Stream's first tools snapshot counts from its start, also when it follows a compaction: the
+    # boundary it follows when this batch holds it and it is the Stream's first, else None
+    first_snapshot_boundary = None if defined_stretches else next(
+        (carried if b is None else b for i, _, b in items if i.kind == "snapshot"), None)
     # A removed MCP server or deferred tool that is added again counts again from its return: a
     # part written after a removal is a new row (its part gets "#<removal time>"), and a later
     # removal is one too. A record that removes and adds one replaces it, so a part of the removal's
@@ -83,6 +87,11 @@ def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[
             "SELECT kind, name, part, ts_epoch FROM startup_items WHERE stem = ? AND agent_id = ? "
             "AND (part LIKE 'removed%')", (stem, agent)):
         removals.setdefault((kind, name, startup_records.tool_of(part)), []).append(ts)
+    # the parts stored from a time under whatever removal named them: a store that did not read deferred
+    # removals named a return after the server's removal, which must not be stored again after the tool's
+    announced = {(r[0], r[1], startup_records.base_part(r[2]), r[3]) for r in conn.execute(
+        "SELECT kind, name, part, ts_epoch FROM startup_items WHERE stem = ? AND agent_id = ? "
+        "AND part NOT LIKE '%@%'", (stem, agent))}
     for i, ts, _ in items:
         if i.part.startswith("removed"):
             removals.setdefault((i.kind, i.name, startup_records.tool_of(i.part)), []).append(ts)
@@ -96,9 +105,11 @@ def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[
             continue
         if part.startswith("definition"):
             stretch = float("-inf") if boundary is None else boundary
-            if (i.kind == "tool" and seen) or (i.kind == "mcp" and stretch in seen):
+            if (i.kind == "tool" and defined_stretches) or (i.kind == "mcp" and stretch in defined_stretches):
                 continue
             if boundary is not None and i.kind == "mcp":
+                if boundary == first_snapshot_boundary:  # from the start, until the boundary takes over
+                    rows.append((stem, agent, i.kind, i.name, part, i.zone, 0.0, i.chars))
                 ts = boundary  # recorded after the first Request that follows it, in the prompt from it
         if part.startswith("removed"):
             if ts > min(removals[i.kind, i.name, tool]):
@@ -107,6 +118,8 @@ def _store_startup(conn: sqlite3.Connection, stem: str, agent: str, items: list[
             earlier = [t for key in {(i.kind, i.name, None), (i.kind, i.name, tool)}
                        for t in removals.get(key, ()) if t <= ts]
             if earlier:
+                if boundary is None and (i.kind, i.name, i.part, ts) in announced:
+                    continue
                 part = f"{part}#{max(earlier)}"
             if boundary is not None and startup_records.restarts(i.kind, i.part):
                 part = f"{part}@{boundary}"
