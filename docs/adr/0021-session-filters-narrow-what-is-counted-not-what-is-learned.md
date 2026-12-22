@@ -16,5 +16,6 @@ A Data root selection does the opposite: it narrows the learned figures too (ADR
 
 ## Consequences
 
-- The temporary views that apply a Data root selection cannot carry these filters, because every query on the connection reads them, the learned ones included.
+- Reports that use nothing learned (`startup`, `extensions`, `session`, `project`) apply the filters with the temporary views that carry a Data root selection. `drains` finds everything first and then keeps the Requests the filters select.
+- A query service narrowed by these filters refuses to read or store a learned figure, so a filtered one is never kept as the baseline.
 - A finding's figures under a filter are the part of the unfiltered finding that falls on the selected Requests.
