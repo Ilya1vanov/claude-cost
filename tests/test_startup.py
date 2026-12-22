@@ -51,8 +51,8 @@ def test_a_built_in_tool_is_measured_by_its_whole_definition_once(root, service_
 def test_a_deferred_tool_counts_its_name_only_even_when_tool_search_later_surfaced_it(root, service_for):
     _start(root, extra=[deferred_tools_line(T.format(0), ("WebFetch", "Loaded"), surfaced=("Loaded",))])
     rows = _rows(service_for(root))
-    assert rows[("tool", "WebFetch")].tokens == round(len("WebFetch") / 2.8)
-    assert rows[("tool", "Loaded")].tokens == round(len("Loaded") / 2.8)
+    assert rows[("tool", "WebFetch")].tokens == round(len("WebFetch") / 1.7)
+    assert rows[("tool", "Loaded")].tokens == round(len("Loaded") / 1.7)
 
 
 def test_the_tool_snapshot_written_after_the_first_reply_applies_from_the_start(root, service_for):
@@ -198,7 +198,7 @@ def test_a_store_in_the_previous_shape_migrates_and_reingests_startup_items(root
     raw.commit()
     raw.close()
     conn = store.connect(db)  # migrates
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 15
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 16
     ingest.ingest(conn, [root.path])  # rebuilds by itself, once
     assert _rows(QueryService(conn, "UTC"))[("system", "system prompt")].tokens == 10_000
 
@@ -295,7 +295,7 @@ def test_an_mcp_server_is_one_row_of_its_instructions_definitions_and_deferred_n
     assert not [k for k in rows if k[1].startswith("mcp__")]  # no tool is a row of its own
     assert [t.name for t in row.tools] == ["list", "search"]
     assert row.instructions.tokens == round(len("## GitHub Tools\n" + "i" * 2_790) / 2.8)
-    assert row.tools[1].tokens == round(len("mcp__github_tools__search") / 2.8)
+    assert row.tools[1].tokens == round(len("mcp__github_tools__search") / 1.7)
     assert row.tokens == row.instructions.tokens + sum(t.tokens for t in row.tools)
     assert row.cost == pytest.approx(row.instructions.cost + sum(t.cost for t in row.tools))
     assert row.cost > 0 and row.tools[0].cost > row.tools[1].cost

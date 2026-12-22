@@ -449,6 +449,7 @@ V14 = """
 -- startup_segment_items: one row per part in a segment; sub names an MCP server's tool part.
 -- startup_request_rates: per Request in time order (ts_epoch, message_id): characters per zone, the
 -- rate (cost per character) per zone, the Stream's running sum of it, the tokens-per-character scale.
+-- (`_to_v16` adds the zone of deferred tool names.)
 CREATE TABLE IF NOT EXISTS startup_item_ids (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (kind, name)
 );
@@ -479,12 +480,10 @@ CREATE INDEX IF NOT EXISTS startup_request_rates_message ON startup_request_rate
 
 
 def _to_v14(conn: sqlite3.Connection) -> None:
-    """Segment tables (ADR-0019, #232), filled here for every Stream of an existing store; ingest
-    keeps them current. They are no rebuild marker: the fill needs no transcript."""
+    """Segment tables (ADR-0019, #232); ingest keeps them current. `_to_v16` fills them for an
+    existing store: the ledger writes the latest columns."""
     for statement in _statements(V14):
         conn.execute(statement)
-    from . import startup  # here: the ledger's module is no dependency of the store's
-    startup.refresh(conn)
 
 
 V15 = """
@@ -506,9 +505,23 @@ def _to_v15(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+def _to_v16(conn: sqlite3.Connection) -> None:
+    """Deferred tool names have a rate of their own (#262, ADR-0016): each Request keeps their
+    characters, rate and running sum apart. The segment tables are filled again for every Stream of an
+    existing store, and the computed results cleared. No rebuild marker: it needs no transcript."""
+    have = {r[1] for r in conn.execute("PRAGMA table_info(startup_request_rates)")}
+    for column, kind in (("chars_names", "INTEGER"), ("name_chars_per_token", "REAL"), ("rate_names", "REAL"),
+                         ("sum_names", "REAL")):
+        if column not in have:
+            conn.execute(f"ALTER TABLE startup_request_rates ADD COLUMN {column} {kind} NOT NULL DEFAULT 0")
+    from . import computed_results, startup  # here: neither is a dependency of the store's
+    startup.refresh(conn)
+    computed_results.clear(conn)
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape).
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12, _to_v13, _to_v14, _to_v15]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12, _to_v13, _to_v14, _to_v15, _to_v16]
 LATEST_VERSION = len(MIGRATIONS)
 
 

@@ -35,7 +35,7 @@ def test_one_line_per_item_costliest_first_with_estimates_marked(started):
     assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "subagent", "loaded", "used", "uses",
                                 "last", "loaded"]
     assert lines[1].split() == ["system", "system", "prompt", "~10.0k", "~$0.05", "~$0.05", "~$0.00", "1", "—", "—", "2026-10-29"]
-    assert lines[2].split()[:3] == ["tool", "WebFetch", "~3"]
+    assert lines[2].split()[:3] == ["tool", "WebFetch", "~5"]
     assert len(lines) == 3  # rows only: the note below the table is no row
     assert "claude-cost: unaccounted tokens ~2.0k per start\n" in err
 
@@ -47,7 +47,7 @@ def test_json_is_one_object_with_estimated_fields_named_as_such(started):
     assert data["period"] == {"start": "2026-10-24", "end": "2026-10-30"}
     assert data["items_total"] == 2
     assert set(data["totals"]) == {"est_cost", "est_main_cost", "est_subagent_cost"}
-    assert data["est_unaccounted_tokens"] == 1_997  # context 12_000 less 10_000 and the 3 tokens of "WebFetch"
+    assert data["est_unaccounted_tokens"] == 1_995  # context 12_000 less 10_000 and the 5 tokens of "WebFetch"
     item = data["items"][0]
     assert item["kind"] == "system" and item["name"] == "system prompt" and "tools" not in item
     assert item["est_tokens"] == 10_000 and item["est_tokens_min"] == item["est_tokens_max"] == 10_000

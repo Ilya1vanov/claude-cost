@@ -16,6 +16,8 @@ from claude_cost.tokens import estimate_tokens
     ("claude-opus-4-1", "result", 7_778),
     ("some-future-model", "startup", 10_000),  # unknown: newer rates
     ("some-future-model", "result", 11_200),
+    ("claude-opus-5-5", "name", 16_471),       # a deferred tool's name: 1.7, older 2.55
+    ("claude-opus-4-6", "name", 10_980),
     ("<synthetic>", "result", 11_200),
 ])
 def test_rate_follows_model_and_kind(model, kind, expected):

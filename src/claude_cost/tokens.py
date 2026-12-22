@@ -5,10 +5,11 @@ import re
 from functools import lru_cache
 from typing import Literal
 
-Kind = Literal["startup", "result"]
+Kind = Literal["startup", "result", "name"]
 
-NEWER_RATES = {"startup": 2.8, "result": 2.5}  # characters per token, Claude 4.7 and later
-OLDER_RATE = 3.6  # model versions below 4.7
+# characters per token; "name" is the name of a deferred tool, which breaks into shorter tokens
+NEWER_RATES = {"startup": 2.8, "result": 2.5, "name": 1.7}  # Claude 4.7 and later
+OLDER_RATES = {"startup": 3.6, "result": 3.6, "name": 2.55}  # model versions below 4.7
 
 _VERSION_AFTER_FAMILY = re.compile(r"claude-(?:opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?")
 _VERSION_BEFORE_FAMILY = re.compile(r"claude-(\d+)(?:-(\d{1,2}))?-(?:opus|sonnet|haiku)")
@@ -17,7 +18,7 @@ NEWER_FROM = (4, 7)
 
 def fingerprint() -> str:
     """Identifies the rates in effect: stored figures built on them (ADR-0019) are stale when it changes."""
-    return repr((sorted(NEWER_RATES.items()), OLDER_RATE, NEWER_FROM))
+    return repr((sorted(NEWER_RATES.items()), sorted(OLDER_RATES.items()), NEWER_FROM))
 
 
 def _version(model: str) -> tuple[int, int] | None:
@@ -32,7 +33,7 @@ def is_older(model: str) -> bool:
 
 
 def chars_per_token(model: str, kind: Kind) -> float:
-    return OLDER_RATE if is_older(model) else NEWER_RATES[kind]
+    return (OLDER_RATES if is_older(model) else NEWER_RATES)[kind]
 
 
 def estimate_tokens(chars: int, model: str, kind: Kind) -> int:

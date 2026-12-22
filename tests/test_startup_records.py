@@ -2,6 +2,8 @@
 formats (#201). It takes one transcript attachment and returns what it loads."""
 import json
 
+import pytest
+
 from claude_cost.startup_records import Item, read
 
 SNAPSHOT_TOOLS = [
@@ -36,11 +38,24 @@ def test_mcp_tools_are_not_built_in_tool_items_yet():
     assert [i.name for i in items if i.kind == "tool"] == ["Bash"]
 
 
-def test_a_deferred_built_in_tool_counts_only_its_name_from_the_record():
-    items = read({"type": "deferred_tools_delta",
-                  "addedNames": ["WebFetch", "mcp__fig__go"], "addedLines": ["WebFetch: long text", "x"]})
+def test_a_deferred_tool_is_its_name_and_the_rest_of_its_line_apart():
+    items = read({"type": "deferred_tools_delta", "addedNames": ["WebFetch", "mcp__fig__go", "Bare"],
+                  "addedLines": ["WebFetch: long text", "mcp__fig__go: d", "Bare"]})
     assert items == [Item("tool", "WebFetch", "deferred", "rest", len("WebFetch"), False),
-                     Item("mcp", "fig", "deferred:go", "rest", len("mcp__fig__go"), False)]
+                     Item("tool", "WebFetch", "deferred-line", "rest", len(": long text"), False),
+                     Item("mcp", "fig", "deferred:go", "rest", len("mcp__fig__go"), False),
+                     Item("mcp", "fig", "deferred-line:go", "rest", len(": d"), False),
+                     Item("tool", "Bare", "deferred", "rest", len("Bare"), False)]
+
+
+@pytest.mark.parametrize("lines", [None, [], ["WebFetch: text"], ["not the name", "Other: text"]])
+def test_without_a_line_of_its_own_a_deferred_tool_is_its_name_alone(lines):
+    att = {"type": "deferred_tools_delta", "addedNames": ["WebFetch", "Other"]}
+    if lines is not None:
+        att["addedLines"] = lines
+    items = read(att)
+    assert items[0] == Item("tool", "WebFetch", "deferred", "rest", len("WebFetch"), False)
+    assert [i.part for i in items if i.name == "WebFetch"] == ["deferred"]
 
 
 def test_a_tool_loaded_through_tool_search_still_counts_its_name():

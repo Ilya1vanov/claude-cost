@@ -5,6 +5,9 @@ Request's own tokens between the Stream's items at the front of the prompt (tool
 and the rest (reminders): the cache read covers the front first, what is written follows the read,
 the remainder was sent uncached. Output is never charged.
 
+The names of deferred tools take more tokens per character than other text (ADR-0016). They sit in
+the rest of the prompt but are counted and summed as a zone of their own, `names`.
+
 Ingest prices that once, for the Streams it changed (`refresh`), and stores it by segment: the
 items of one Stream and zone loaded and removed at the same moments share a segment, and each
 Request keeps its characters per zone and a running sum of the Stream's cost per character. The
@@ -29,7 +32,7 @@ from .tokens import chars_per_token, estimate_tokens
 
 KINDS = ("system", "tool", "mcp", "skill", "agent", "instructions", "reminders")
 DEFAULT_TOP = 30  # rows `claude-cost startup` shows unless told otherwise
-ZONES = ("front", "rest")
+ZONES = ("front", "rest", "names")  # `names` shares the place of `rest` in the cache split
 
 # each given Stream's first Request, whatever the Period: tokens per start use its model, and Unaccounted
 # tokens its context. One that called the advisor reports the sum of two executor passes (#127),
@@ -116,11 +119,23 @@ class Report:
         return sum(r.subagent_cost for r in self.rows)
 
 
-def _split(req, front: float, rest: float) -> tuple[float, float]:
-    """Cost of the front and rest zones of one Request, given their estimated tokens."""
+def _zone_tokens(chars, cpt: float, name_cpt: float) -> tuple[float, float, float]:
+    """Estimated tokens of each zone's characters, at a Request's rates."""
+    front, rest, names = chars
+    return front / cpt, rest / cpt, names / name_cpt
+
+
+def _rates(model: str) -> tuple[float, float]:
+    """Characters per token of a Startup item's text and of a deferred tool's name."""
+    return chars_per_token(model, "startup"), chars_per_token(model, "name")
+
+
+def _split(req, front: float, rest: float, names: float) -> tuple[float, float, float]:
+    """Cost of each zone of one Request, given their estimated tokens."""
+    rest += names  # one stretch of the prompt; its cost is shared by tokens below
     total = front + rest
     if total <= 0 or req["context"] <= 0:
-        return 0.0, 0.0
+        return 0.0, 0.0, 0.0
     scale = min(1.0, req["context"] / total)  # never charge more than the Request's context
     front, rest = front * scale, rest * scale
     reads, writes = req["cache_read_tokens"], req["cache_write_5m_tokens"] + req["cache_write_1h_tokens"]
@@ -134,7 +149,8 @@ def _split(req, front: float, rest: float) -> tuple[float, float]:
         write = min(writes, tokens - read)
         writes -= write
         costs.append(read * price_read + write * price_write + (tokens - read - write) * price_in)
-    return costs[0], costs[1]
+    named = costs[1] * (names * scale / rest) if names else 0.0
+    return costs[0], costs[1] - named, named
 
 
 def _live_parts(rows) -> tuple[list[dict], int]:
@@ -145,6 +161,8 @@ def _live_parts(rows) -> tuple[list[dict], int]:
     defined, loaded, prompt = set(), [], 0
     for kind, name, part, zone, ts, chars in rows:
         part = base_part(part)
+        if part.startswith("deferred") and not part.startswith("deferred-line"):
+            zone = "names"  # here, not in the reader: stored rows say "rest", transcript or no transcript
         if kind == "prompt":
             prompt = chars
         elif part == "removed":
@@ -173,7 +191,7 @@ def _sub(part: str) -> str | None:
 class _Spans:
     """One Stream's Requests priced span by span: a span lasts from one moment the item set changes
     to the next. `cum[z][j]` is the characters of zone z loaded in span j. `k[i]` is the span of
-    Request i (None before the first) and `costs[i]` its (front, rest) cost."""
+    Request i (None before the first) and `costs[i]` its cost per zone."""
 
     def __init__(self, parts, reqs):
         self.marks = marks = sorted({p["ts_epoch"] for p in parts}
@@ -181,13 +199,12 @@ class _Spans:
         self.index = {m: j for j, m in enumerate(marks)}
         self.cum = {z: self.live(parts, z) for z in ZONES}
         self.k: list[int | None] = [None] * len(reqs)
-        self.costs: list[tuple[float, float] | None] = [None] * len(reqs)
+        self.costs: list[tuple[float, float, float] | None] = [None] * len(reqs)
         for i, r in enumerate(reqs):
             k = self.k[i] = self.at(r["ts_epoch"])
             if k is None:
                 continue
-            cpt = chars_per_token(r["model"], "startup")
-            self.costs[i] = _split(r, self.cum["front"][k] / cpt, self.cum["rest"][k] / cpt)
+            self.costs[i] = _split(r, *_zone_tokens([self.cum[z][k] for z in ZONES], *_rates(r["model"])))
 
     def live(self, parts, zone: str) -> list[int]:
         """Characters of `parts` in `zone` that are loaded in each span: each part adds its
@@ -242,13 +259,14 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
         # (its first Request may be another root's): they are read as the selection sees them
         live = _live_facts(conn)
         models = {r[0] for r in conn.execute("SELECT DISTINCT model FROM _report_rated")} | {f[1] for f in live.values()}
-        for table, rows in (("_report_cpt", [(m, chars_per_token(m, "startup")) for m in models]),
-                            ("_report_live", [(*key, chars_per_token(f[1], "startup")) for key, f in live.items()])):
+        for table, rows in (("_report_cpt", [(m, *_rates(m)) for m in models]),
+                            ("_report_live", [(*key, *_rates(f[1])) for key, f in live.items()])):
             conn.execute(f"CREATE TEMP TABLE {table} AS SELECT "
-                         + ("CAST(json_extract(value, '$[0]') AS TEXT) AS model, CAST(json_extract(value, '$[1]') AS REAL) AS cpt"
+                         + ("CAST(json_extract(value, '$[0]') AS TEXT) AS model, CAST(json_extract(value, '$[1]') AS REAL) AS cpt, "
+                            "CAST(json_extract(value, '$[2]') AS REAL) AS name_cpt"
                             if table == "_report_cpt" else
                             "CAST(json_extract(value, '$[0]') AS TEXT) AS stem, CAST(json_extract(value, '$[1]') AS TEXT) AS agent, "
-                            "CAST(json_extract(value, '$[2]') AS REAL) AS cpt")
+                            "CAST(json_extract(value, '$[2]') AS REAL) AS cpt, CAST(json_extract(value, '$[3]') AS REAL) AS name_cpt")
                          + " FROM json_each(?)", (json.dumps(rows),))
         conn.execute("CREATE INDEX temp._report_live_stream ON _report_live (stem, agent)")
         conn.execute(_PARTS_SQL)
@@ -294,7 +312,8 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
 
 _COSTS = ("cost_input", "cost_cache_write_5m", "cost_cache_write_1h", "cost_cache_read")
 _SLICE_REQUESTS_SQL = f"""
-SELECT rr.stem, rr.agent_id, r.message_id, r.ts_epoch, rr.chars_front, rr.chars_rest, rr.chars_per_token,
+SELECT rr.stem, rr.agent_id, r.message_id, r.ts_epoch, rr.chars_front, rr.chars_rest, rr.chars_names,
+       rr.chars_per_token, rr.name_chars_per_token,
        r.input_tokens, r.cache_read_tokens, r.cache_write_5m_tokens, r.cache_write_1h_tokens,
        {CONTEXT_SQL} AS context
 FROM json_each(?) j JOIN requests r ON r.message_id = j.value
@@ -340,14 +359,15 @@ def price_slice(conn: sqlite3.Connection, slice_: dict[str, dict[str, float]]) -
     for stream, (key, reqs) in enumerate(requests.items()):
         times = [r[1] for r in reqs]
         prefix = {z: [0.0] for z in ZONES}  # prefix[z][i]: the zone's rates of the first i Requests, summed
-        for mid, _, front, rest, cpt, input_, read, write_5m, write_1h, context in reqs:
+        for mid, _, front, rest, names, cpt, name_cpt, input_, read, write_5m, write_1h, context in reqs:
+            chars = (front, rest, names)
             narrowed = {"input_tokens": input_, "cache_read_tokens": read, "cache_write_5m_tokens": write_5m,
                         "cache_write_1h_tokens": write_1h, "context": context,
                         **{c: slice_[mid].get(c, 0.0) for c in _COSTS}}
-            cost = _split(narrowed, front / cpt, rest / cpt)
+            cost = _split(narrowed, *_zone_tokens(chars, cpt, name_cpt))
             charged[mid] = sum(cost)
-            for z, c, chars in zip(ZONES, cost, (front, rest)):
-                prefix[z].append(prefix[z][-1] + (c / chars if chars else 0.0))
+            for z, c, n in zip(ZONES, cost, chars):
+                prefix[z].append(prefix[z][-1] + (c / n if n else 0.0))
         streams[key] = stream, times, prefix
     for seg, stem, agent, zone, start, end in conn.execute(
             _SLICE_SEGMENTS_SQL, (json.dumps(sorted({stem for stem, _ in requests})),)):
@@ -432,18 +452,20 @@ def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, s
     prefix = {z: [0.0] for z in ZONES}  # prefix[z][i]: the zone's rates of the first i Requests, summed
     out = []
     for r, k, cost in zip(reqs, spans.k, spans.costs):
-        chars, rate, scale = (0, 0), (0.0, 0.0), 1.0
-        cpt = chars_per_token(r["model"], "startup")
+        chars, rate, scale = (0, 0, 0), (0.0, 0.0, 0.0), 1.0
+        cpt, name_cpt = _rates(r["model"])
         if k is not None:
-            chars = (spans.cum["front"][k], spans.cum["rest"][k])
+            chars = tuple(spans.cum[z][k] for z in ZONES)
             rate = tuple(c / n if n else 0.0 for c, n in zip(cost, chars))
             if sum(chars):  # never charge more than the Request's context
-                scale = min(1.0, r["context"] / (sum(chars) / cpt))
+                scale = min(1.0, r["context"] / sum(_zone_tokens(chars, cpt, name_cpt)))
         for z, v in zip(ZONES, rate):
             prefix[z].append(prefix[z][-1] + v)
-        out.append((stem, agent, r["ts_epoch"], r["message_id"], *chars, cpt, scale, *rate,
-                    prefix["front"][-1], prefix["rest"][-1]))
-    conn.executemany("INSERT INTO startup_request_rates VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", out)
+        out.append((stem, agent, r["ts_epoch"], r["message_id"], *chars, cpt, name_cpt, scale, *rate,
+                    *(prefix[z][-1] for z in ZONES)))
+    conn.executemany("INSERT INTO startup_request_rates (stem, agent_id, ts_epoch, message_id, chars_front, "
+                     "chars_rest, chars_names, chars_per_token, name_chars_per_token, scale, rate_front, rate_rest, "
+                     "rate_names, sum_front, sum_rest, sum_names) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", out)
     segments: dict[tuple[str, float, float], list[dict]] = {}
     for p in parts:
         segments.setdefault((p["zone"], p["ts_epoch"], p["end"]), []).append(p)
@@ -481,11 +503,13 @@ def _facts(conn: sqlite3.Connection, keys, source: str = "requests") -> dict[tup
 def _unaccounted(conn: sqlite3.Connection, key: tuple[str, str], ts: float, model: str, context: int,
                  prompt: int) -> int:
     """The tokens of a Stream's first Request that no item and no first prompt explains."""
-    chars = conn.execute("SELECT COALESCE(SUM(si.chars), 0) FROM startup_segments g "
+    other, names = conn.execute("SELECT COALESCE(SUM(CASE WHEN g.zone <> 'names' THEN si.chars END), 0), "
+                         "COALESCE(SUM(CASE WHEN g.zone = 'names' THEN si.chars END), 0) FROM startup_segments g "
                          "JOIN startup_segment_items si ON si.segment = g.id "
                          "WHERE g.stem = ? AND g.agent_id = ? AND g.loaded_from <= ? AND ? < g.loaded_until",
-                         (*key, ts, ts)).fetchone()[0]
-    return max(0, context - estimate_tokens(chars, model, "startup") - estimate_tokens(prompt, model, "startup"))
+                         (*key, ts, ts)).fetchone()
+    cpt, name_cpt = _rates(model)
+    return max(0, context - round(other / cpt + names / name_cpt) - estimate_tokens(prompt, model, "startup"))
 
 
 def _live_facts(conn: sqlite3.Connection) -> dict[tuple[str, str], tuple]:
@@ -520,7 +544,7 @@ class Charges:
     items: dict[tuple[str, str, str], ItemCharge]     # (project, kind, name) -> charge
 
 
-_RUNNING_SUM = ("(SELECT CASE g.zone WHEN 'front' THEN rr.sum_front ELSE rr.sum_rest END "
+_RUNNING_SUM = ("(SELECT CASE g.zone WHEN 'front' THEN rr.sum_front WHEN 'rest' THEN rr.sum_rest ELSE rr.sum_names END "
                 "FROM startup_request_rates rr WHERE rr.stem = g.stem AND rr.agent_id = g.agent_id "
                 "AND rr.ts_epoch < {x} ORDER BY rr.ts_epoch DESC, rr.message_id DESC LIMIT 1)")
 # a segment's cost per character over [:lo, :hi): its stored total when the Period holds it all, the
@@ -528,7 +552,7 @@ _RUNNING_SUM = ("(SELECT CASE g.zone WHEN 'front' THEN rr.sum_front ELSE rr.sum_
 # summed when a Data root selection or a Project filter can hide some Requests of its Stream
 _SEGMENT_RATE_SQL = f"""
 CASE WHEN g.summed THEN COALESCE((
-       SELECT SUM(CASE g.zone WHEN 'front' THEN rr.rate_front ELSE rr.rate_rest END)
+       SELECT SUM(CASE g.zone WHEN 'front' THEN rr.rate_front WHEN 'rest' THEN rr.rate_rest ELSE rr.rate_names END)
        FROM startup_request_rates rr JOIN requests r ON r.message_id = rr.message_id
        WHERE rr.stem = g.stem AND rr.agent_id = g.agent_id
          AND rr.ts_epoch >= MAX(g.loaded_from, :lo) AND rr.ts_epoch < MIN(g.loaded_until, :hi)), 0.0)
@@ -560,21 +584,27 @@ FROM (SELECT g.*, st.multi_root OR {split} AS summed, st.first_model AS model FR
 _RATED_SQL = f"""
 CREATE TEMP TABLE _report_rated AS SELECT g.*, {_SEGMENT_RATE_SQL} AS rate FROM _report_segments g WHERE g.last >= g.start"""
 # one row per Stream, item and MCP part that a Request of the Period carried, with its tokens: a
-# server's part that was loaded again after a removal is one part of its largest size, paid for twice
+# server's part that was loaded again after a removal is one part of its largest size, paid for twice.
+# Names and other text are sized apart, each at its own rate, and rounded together
 _PARTS_SQL = """
 CREATE TEMP TABLE _report_parts AS
 SELECT stem, agent_id, item, kind, sub, cost, last,
-       CASE WHEN chars / cpt - CAST(chars / cpt AS INTEGER) = 0.5 AND CAST(chars / cpt AS INTEGER) % 2 = 0
-            THEN CAST(chars / cpt AS INTEGER) ELSE CAST(ROUND(chars / cpt) AS INTEGER) END AS tokens FROM (  -- half to even, as `round`
-  SELECT g.stem, g.agent_id, si.item, ids.kind, si.sub,
-         CASE WHEN ids.kind = 'mcp' THEN MAX(si.chars) ELSE SUM(si.chars) END AS chars,
-         SUM(si.chars * g.rate) AS cost, MAX(g.last) AS last, COALESCE(l.cpt, c.cpt) AS cpt
-  FROM _report_rated g
-  CROSS JOIN startup_segment_items si ON si.segment = g.id
-  CROSS JOIN startup_item_ids ids ON ids.id = si.item
-  JOIN _report_cpt c ON c.model = g.model
-  LEFT JOIN _report_live l ON l.stem = g.stem AND l.agent = g.agent_id
-  GROUP BY g.stem, g.agent_id, si.item, si.sub)"""
+       CASE WHEN exact - CAST(exact AS INTEGER) = 0.5 AND CAST(exact AS INTEGER) % 2 = 0
+            THEN CAST(exact AS INTEGER) ELSE CAST(ROUND(exact) AS INTEGER) END AS tokens FROM (  -- half to even, as `round`
+  SELECT stem, agent_id, item, kind, sub, SUM(cost) AS cost, MAX(last) AS last,
+         SUM(chars / CASE zone WHEN 'names' THEN name_cpt ELSE cpt END) AS exact
+  FROM (
+    SELECT g.stem, g.agent_id, si.item, ids.kind, si.sub, g.zone,
+           CASE WHEN ids.kind = 'mcp' THEN MAX(si.chars) ELSE SUM(si.chars) END AS chars,
+           SUM(si.chars * g.rate) AS cost, MAX(g.last) AS last,
+           COALESCE(l.cpt, c.cpt) AS cpt, COALESCE(l.name_cpt, c.name_cpt) AS name_cpt
+    FROM _report_rated g
+    CROSS JOIN startup_segment_items si ON si.segment = g.id
+    CROSS JOIN startup_item_ids ids ON ids.id = si.item
+    JOIN _report_cpt c ON c.model = g.model
+    LEFT JOIN _report_live l ON l.stem = g.stem AND l.agent = g.agent_id
+    GROUP BY g.stem, g.agent_id, si.item, si.sub, g.zone)
+  GROUP BY stem, agent_id, item, sub)"""
 _ITEMS_SQL = """
 SELECT p.item, SUM(CASE WHEN p.agent_id = '' THEN p.cost END), SUM(CASE WHEN p.agent_id <> '' THEN p.cost END),
        MAX(p.last), COUNT(DISTINCT COALESCE(sl.logical_session_id, p.stem))
@@ -609,7 +639,8 @@ WHERE g.loaded_until > :lo AND g.loaded_from < :hi"""
 _COVERAGE_SQL = """
 SELECT rr.message_id, rr.stem, rr.agent_id, rr.ts_epoch,
        SUM(CASE g.zone WHEN 'front' THEN g.mine ELSE 0 END), SUM(CASE g.zone WHEN 'rest' THEN g.mine ELSE 0 END),
-       rr.rate_front, rr.rate_rest, rr.chars_per_token, rr.scale
+       SUM(CASE g.zone WHEN 'names' THEN g.mine ELSE 0 END),
+       rr.rate_front, rr.rate_rest, rr.rate_names, rr.chars_per_token, rr.name_chars_per_token, rr.scale
 FROM startup_request_rates rr CROSS JOIN _charge_rated g ON g.stem = rr.stem
   AND g.agent_id = rr.agent_id AND rr.ts_epoch >= g.loaded_from AND rr.ts_epoch < g.loaded_until
 JOIN requests r ON r.message_id = rr.message_id
@@ -658,15 +689,19 @@ def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surchar
                      "FROM _charge_segments g WHERE g.mine > 0", {"lo": lo, "hi": hi})
         conn.execute("CREATE INDEX temp._charge_rated_stream ON _charge_rated (stem, agent_id)")
         plus_per_char: dict[int, float] = {}  # segment id -> surcharge per wanted character
-        for mid, stem, agent, ts, mf, mr, rf, rr, cpt, scale in conn.execute(_COVERAGE_SQL, {"lo": lo, "hi": hi}):
-            cost = rf * mf + rr * mr
-            tokens = (mf + mr) / cpt * scale
+        for mid, stem, agent, ts, mf, mr, mn, rf, rr, rn, cpt, name_cpt, scale in conn.execute(
+                _COVERAGE_SQL, {"lo": lo, "hi": hi}):
+            cost = rf * mf + rr * mr + rn * mn
+            weight = cpt / name_cpt  # tokens of a name character, in characters of other text
+            chars = mf + mr + mn * weight
+            tokens = chars / cpt * scale
             plus = surcharge(mid, tokens, cost) if surcharge else 0.0
             by_request[mid] = RequestCharge(tokens, cost, plus)
             if plus:
-                for (segment,) in conn.execute("SELECT id FROM _charge_rated WHERE stem = ? AND agent_id = ? "
-                                               "AND loaded_from <= ? AND ? < loaded_until", (stem, agent, ts, ts)):
-                    plus_per_char[segment] = plus_per_char.get(segment, 0.0) + plus / (mf + mr)
+                for segment, zone in conn.execute("SELECT id, zone FROM _charge_rated WHERE stem = ? AND agent_id = ? "
+                                                  "AND loaded_from <= ? AND ? < loaded_until", (stem, agent, ts, ts)):
+                    share = plus / chars * (weight if zone == "names" else 1.0)
+                    plus_per_char[segment] = plus_per_char.get(segment, 0.0) + share
         conn.execute("CREATE TEMP TABLE _charge_plus AS SELECT CAST(json_extract(value, '$[0]') AS INTEGER) AS segment, "
                      "CAST(json_extract(value, '$[1]') AS REAL) AS plus FROM json_each(?)", (json.dumps(list(plus_per_char.items())),))
         conn.execute("CREATE INDEX temp._charge_plus_segment ON _charge_plus (segment)")

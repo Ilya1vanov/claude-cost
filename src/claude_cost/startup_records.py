@@ -11,8 +11,10 @@ from dataclasses import dataclass
 class Item:
     kind: str      # system | tool | mcp | skill | agent | instructions | reminders (prompt: only for Unaccounted tokens)
     name: str
-    part: str      # what the characters are: text | definition | deferred | instructions | removed | <reminder type>;
-    #                an MCP server's tool parts are "definition:<tool>" / "deferred:<tool>"
+    # what the characters are: text | definition | deferred (a tool's name) | deferred-line (the rest
+    # of its line) | instructions | removed | <reminder type>; an MCP server's tool parts are
+    # "definition:<tool>" / "deferred:<tool>" / "deferred-line:<tool>"
+    part: str
     zone: str      # place in the prompt: "front" (tools, system prompt) or "rest" (the reminders after it)
     chars: int
     at_start: bool  # applies from the start of the Stream, not from the record's own time
@@ -64,16 +66,26 @@ def _snapshot(att: dict) -> list[Item]:
 def _deferred(att: dict) -> list[Item]:
     # a name loaded through tool search (`surfacedNames`) still counts: only its definition, which
     # arrives later and is a cost of use, is left out
+    names = att.get("addedNames") or []
+    lines = att.get("addedLines") or []  # what was sent: each name, or "name: description"
+    if len(lines) != len(names):
+        lines = names
     items = []
-    for n in att.get("addedNames") or []:
+    for n, line in zip(names, lines):
         if not isinstance(n, str):
             continue
+        # the name and the rest of its line break into tokens at different rates: a part each
+        more = len(line) - len(n) if isinstance(line, str) and line.startswith(n) else 0
         if n.startswith("mcp__"):
             server, short = _mcp_name(n)
-            if server and short:
-                items.append(Item("mcp", server, f"deferred:{short}", "rest", len(n), False))
+            if not server or not short:
+                continue
+            kind, name, tool = "mcp", server, f":{short}"
         else:
-            items.append(Item("tool", n, "deferred", "rest", len(n), False))
+            kind, name, tool = "tool", n, ""
+        items.append(Item(kind, name, f"deferred{tool}", "rest", len(n), False))
+        if more:
+            items.append(Item(kind, name, f"deferred-line{tool}", "rest", more, False))
     return items
 
 

@@ -179,6 +179,6 @@ def test_an_existing_store_migrates_and_rebuilds_once_by_itself(root, tmp_path):
     raw.commit()
     raw.close()
     conn = store.connect(db)  # migrates
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 15
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 16
     ingest.ingest(conn, [root.path])  # re-reads every transcript, by itself
     assert _rows(QueryService(conn, "UTC"))[("tool", "Bash")].uses == 1
