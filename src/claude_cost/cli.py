@@ -395,7 +395,7 @@ def _list_by(noun: str, report: type[nouns.Report], item: str = "<item>", only: 
         dim = value if value in report.by else "model"
         raise argparse.ArgumentTypeError(
             (f"a list splits by {only} only" if only else "a list has no --by")
-            + f"; for one {noun}'s Breakdown use `claude-cost {noun} show {item} --by {dim}`"
+            + f"; for one item's Breakdown use `claude-cost {noun} show {item} --by {dim}`"
             + ("" if value in report.by else f" (DIM: {', '.join(report.by)})"))
     return parse
 
