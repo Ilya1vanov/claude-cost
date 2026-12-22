@@ -400,6 +400,20 @@ def breakdowns() -> dict[str, Dimension]:
     return {k: d for k, d in DIMENSIONS.items() if d.groupable}
 
 
+def _days(values: tuple[str, ...]) -> tuple[date, date] | None:
+    """The first and last day Date filter values can keep; None for none or a malformed one."""
+    if not values:
+        return None
+    try:
+        bounds = [(lo, hi or lo) for lo, _, hi in (v.partition("..") for v in values)]
+        if any(date.fromisoformat(d).isoformat() != d for pair in bounds for d in pair):
+            return None  # only YYYY-MM-DD compares as the filter's text match does
+        return (date.fromisoformat(min(lo for lo, _ in bounds)),
+                date.fromisoformat(max(hi for _, hi in bounds)))
+    except ValueError:  # malformed: unbounded, as the other groupings treat it
+        return None
+
+
 @dataclass(frozen=True)
 class ExploreSpec:
     """A view: the group-by and the filters. `from_query`/`to_query` are the URL encoding
@@ -408,10 +422,12 @@ class ExploreSpec:
     filters: dict[str, tuple[str, ...]] = field(default_factory=dict)
     sort: str | None = None  # a column key, `-` in front for descending; None = the page default
     kinds: tuple[str, ...] = EXTENSION_KINDS  # the Extension kinds counted (`kind=` in the URL)
+    # Date filter values the findings are judged over (`judged=` in the URL); () follows the Date filter.
+    judged: tuple[str, ...] = ()
 
     @classmethod
     def from_query(cls, pairs) -> "ExploreSpec":
-        group, filters, sort, kinds = DEFAULT_GROUP, {}, None, ()
+        group, filters, sort, kinds, judged = DEFAULT_GROUP, {}, None, (), ()
         skills_only = False  # an old link to the retired Skill dimension: count skills alone
         groupable = breakdowns()
         for key, value in pairs:
@@ -425,6 +441,8 @@ class ExploreSpec:
                 if value not in groupable:
                     raise ValueError(f"group must be one of {', '.join(groupable)}")
                 group = value
+            elif key == "judged" and value:
+                judged += (value,)
             elif key == "sort":
                 sort = value or None  # validated against the page's columns when it runs
             elif key == "kind":
@@ -437,47 +455,50 @@ class ExploreSpec:
         chosen = tuple(k for k in EXTENSION_KINDS if k in kinds) or EXTENSION_KINDS
         if skills_only:
             chosen = ("skill",)
-        return cls(group, filters, sort, chosen)
+        return cls(group, filters, sort, chosen, judged)
 
     def to_query(self) -> list[tuple[str, str]]:
         return ([("group", self.group)] + [(k, v) for k in DIMENSIONS for v in self.filters.get(k, ())]
                 + ([("sort", self.sort)] if self.sort else [])
-                + ([("kind", k) for k in self.kinds] if self.kinds != EXTENSION_KINDS else []))
+                + ([("kind", k) for k in self.kinds] if self.kinds != EXTENSION_KINDS else [])
+                + [("judged", v) for v in self.judged])
 
     def resolved(self, today: date) -> "ExploreSpec":
         """The spec with Date presets turned into ranges, for running; the original keeps the tokens."""
-        if "date" not in self.filters:
-            return self
-        dates = tuple(resolve_date(v, today) for v in self.filters["date"])
-        return replace(self, filters={**self.filters, "date": dates})
+        run = lambda values: tuple(resolve_date(v, today) for v in values)
+        filters = {**self.filters, "date": run(self.filters["date"])} if "date" in self.filters else self.filters
+        return replace(self, filters=filters, judged=run(self.judged))
 
     def date_range(self) -> tuple[date, date] | None:
         """The first and last day the (resolved) Date filter can keep; None without one."""
-        if "date" not in self.filters:
-            return None
-        try:
-            bounds = [(lo, hi or lo) for lo, _, hi in (v.partition("..") for v in self.filters["date"])]
-            if any(date.fromisoformat(d).isoformat() != d for pair in bounds for d in pair):
-                return None  # only YYYY-MM-DD compares as the filter's text match does
-            return (date.fromisoformat(min(lo for lo, _ in bounds)),
-                    date.fromisoformat(max(hi for _, hi in bounds)))
-        except ValueError:  # malformed: unbounded, as the other groupings treat it
-            return None
+        return _days(self.filters.get("date", ()))
+
+    @property
+    def window(self) -> tuple[str, ...]:
+        """The Date filter values the findings are judged over; "all" is all time."""
+        return self.judged or self.filters.get("date") or ("all",)
+
+    def judged_range(self) -> tuple[date, date] | None:
+        """The first and last day of the (resolved) window; None for all time."""
+        return _days(self.window)
 
     def drill(self, dim: str, value: str) -> "ExploreSpec":
         """The filters plus `dim = value`: the slice behind one Breakdown row, listed on Sessions."""
-        return ExploreSpec(DEFAULT_GROUP, {**self.filters, dim: (value,)}, kinds=self.kinds)
+        # a link that narrows the Date filter keeps the window the row was judged over
+        finds = not {"drain", "opportunity"}.isdisjoint(self.filters)
+        judged = self.window if finds and dim == "date" else self.judged
+        return ExploreSpec(DEFAULT_GROUP, {**self.filters, dim: (value,)}, kinds=self.kinds, judged=judged)
 
     def without_dim(self, dim: str) -> "ExploreSpec":
         return ExploreSpec(self.group, {k: v for k, v in self.filters.items() if k != dim}, self.sort,
-                           self.kinds)
+                           self.kinds, () if dim == "date" else self.judged)
 
     def without(self, dim: str, value: str) -> "ExploreSpec":
         rest = tuple(v for v in self.filters.get(dim, ()) if v != value)
         filters = {k: v for k, v in self.filters.items() if k != dim}
         if rest:
             filters[dim] = rest
-        return ExploreSpec(self.group, filters, self.sort, self.kinds)
+        return ExploreSpec(self.group, filters, self.sort, self.kinds, () if dim == "date" else self.judged)
 
 
 def avg_per_invocation(cost: float, invocations: int) -> float | None:
@@ -600,7 +621,7 @@ def _slice(conn, tz, spec: ExploreSpec, extra: tuple[str, ...] = (), findings=No
     read; `lookup` adds Requests to look up wherever they are, which are never among the items."""
     used = {spec.group, *spec.filters, *extra}
     if findings is not None:  # several finding dimensions share one pipeline run
-        days = spec.date_range()  # "unused" is judged over the Date filter's first to last day (#272)
+        days = spec.judged_range()  # "unused" is judged over the window's first to last day (#272)
         findings = functools.cache(functools.partial(findings, *days) if days else findings)
     bounds = span(tz, spec, period)
     selected = _items(conn, tz, bounds, only)
@@ -787,7 +808,7 @@ def _session_name_options(conn, tz, spec, q, session_labels, findings, limit):
     keep) whose label or id contains `q` (the Spotlight session search's match), costliest
     first. The value is the label, to be filled in."""
     narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != "session_name"},
-                           kinds=spec.kinds)
+                           kinds=spec.kinds, judged=spec.judged)
     items, data, _ = _slice(conn, tz, narrowed, extra=("session",), findings=findings,
                             labels=session_labels)
     cost: dict[str, float] = {}
@@ -816,7 +837,8 @@ def filter_options(conn, tz, spec: ExploreSpec, key: str, q: str = "",
         return _session_name_options(conn, tz, spec, q, session_labels, findings, limit)
     labels = value_names(key)
     selected = spec.filters.get(key, ())
-    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != key}, kinds=spec.kinds)
+    narrowed = ExploreSpec(DEFAULT_GROUP, {k: v for k, v in spec.filters.items() if k != key}, kinds=spec.kinds,
+                           judged=spec.window)  # the Date options drop the Date filter, not the window
     items, data, _ = _slice(conn, tz, narrowed, extra=(key, "session"), findings=findings,
                             labels=session_labels)
     sessions: dict[str, set[str]] = {}

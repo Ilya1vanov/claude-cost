@@ -246,6 +246,7 @@
   function apply() {
     var params = new URLSearchParams(window.location.search);
     params.delete(st.dim.key);
+    if (st.dim.key === "date") params.delete("judged");  // a date chosen by hand is also what findings are judged over
     st.draft.forEach(function (v) { params.append(st.dim.key, v); });
     window.location.search = params.toString();
   }
