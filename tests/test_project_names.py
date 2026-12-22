@@ -61,3 +61,14 @@ def test_dashboard_top_projects_show_display_name(root, configure):
     html = create_app(factory, lambda: NOW).test_client().get("/?period=last7").get_data(as_text=True)
     top = html[html.index("Top projects"):]
     assert "<td>shop</td>" in top and "-Users-me-code-shop" not in top
+
+
+def test_a_project_takes_the_folder_its_key_encodes_over_an_earlier_cwd(root, service_for):
+    """A transcript filed under a worktree can start in the main repo."""
+    for n, (key, stem, cwd) in enumerate([("-w-repo", "s1", "/w/repo"),
+                                          ("-w-repo--claude-worktrees-fix", "s2", "/w/repo"),
+                                          ("-w-repo--claude-worktrees-fix", "s3", "/w/repo/.claude/worktrees/fix")]):
+        root.write_transcript(key, stem, [req(f"m{n}", "2026-10-30T01:00:00Z", output=1)], cwd=cwd)
+    svc = service_for(root)
+    assert svc.project_names() == {"-w-repo": "repo", "-w-repo--claude-worktrees-fix": "repo (fix)"}
+    assert svc.project_paths()["-w-repo--claude-worktrees-fix"] == "/w/repo/.claude/worktrees/fix"

@@ -2,6 +2,7 @@
 Code groups transcripts under) to a readable name, from the working directories sessions recorded."""
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections import Counter
 from pathlib import PurePosixPath
@@ -25,16 +26,21 @@ def short_names(cwd: str) -> list[str]:
     return [str(PurePosixPath(*parts[-depth:])) + suffix for depth in range(1, len(parts) + 1)]
 
 
+def _encode(cwd: str) -> str:
+    """The folder name Claude Code groups a working directory's transcripts under."""
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+
+
 def project_paths(conn: sqlite3.Connection) -> dict[str, str]:
-    """Project key -> the working directory recorded for it, "" when there is none."""
+    """Project key -> the working directory recorded for it, "" when there is none. The one the key
+    encodes wins (a transcript can start outside its Project's folder), else the first by path."""
     cwds: dict[str, str] = {}
     for r in conn.execute(
             "SELECT f.project AS p, m.cwd AS cwd FROM ingest_files f "
             "LEFT JOIN session_meta m ON m.stem = f.file_stem ORDER BY f.path"):
-        if r["cwd"] and not cwds.get(r["p"]):
-            cwds[r["p"]] = r["cwd"]
-        else:
-            cwds.setdefault(r["p"], "")
+        p, cwd = r["p"], r["cwd"] or ""
+        if not cwds.get(p) or (_encode(cwd) == p and _encode(cwds[p]) != p):
+            cwds[p] = cwd
     for r in conn.execute("SELECT DISTINCT project FROM requests"):
         cwds.setdefault(r["project"], "")
     return cwds
