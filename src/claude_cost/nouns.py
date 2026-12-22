@@ -145,6 +145,7 @@ class Report:
     show_takes_filters = True       # False: `show` takes none of `session_filters`
     judges_by_history = False       # True: the service is not narrowed; `Scope.selection` is (drains)
     by: tuple[str, ...] = ()        # the Breakdowns `show --by` accepts
+    split_has_tokens = False        # True: each `show --by` row has the item's estimated tokens
     default_top: int | None = None  # rows `list` cuts to without `--top` or `--all`
     all_time = False                # no Period options at all (Spotlight totals, prices)
     all_time_default = False        # all time unless `--period` or `--since` says otherwise (drains)
@@ -501,6 +502,7 @@ class StartupReport(Report):
     default_top = STARTUP_TOP
     table_when_empty = False        # an empty Period prints the note on stderr, not a bare header
     by = tuple(explore.ITEM_BREAKDOWNS)  # Session included: a split loads its Requests once
+    split_has_tokens = True
     columns = (
         Column("kind", "kind", TEXT, lambda r: r.kind, 12),
         Column("name", "name", TEXT, lambda r: r.name),
@@ -1362,7 +1364,7 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
         print(omitted, file=err)
     if by:
         shown = f"{found[0]}/{found[1]}" if found[0] else found[1]
-        estimated = report.noun == "startup" or found[0] == "mcp"
+        estimated = report.split_has_tokens or found[0] == "mcp"
         hidden = []
         if by in NONE_BREAKDOWNS:
             split, hidden = hide_none(split, include_none, value=lambda r: r.value,
@@ -1374,11 +1376,11 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
             split = split[:explore.ROW_CAP]
         if as_json:
             print(json.dumps([{by: r.value, **({"name": names.get(r.value, r.value)} if names is not None else {}),
-                               **({"est_tokens": r.est_tokens} if report.noun == "startup" else {}),
+                               **({"est_tokens": r.est_tokens} if report.split_has_tokens else {}),
                                "cost": round(r.cost, 4), "requests": r.requests,
                                "share": round(r.share, 4)} for r in split], indent=2), file=out)
         elif split:
-            print(format_table(breakdown_columns(by, estimated, names, tokens=report.noun == "startup"), split),
+            print(format_table(breakdown_columns(by, estimated, names, tokens=report.split_has_tokens), split),
                   file=out)
         elif not empty and not hidden:
             when = scope.period or "the period"
