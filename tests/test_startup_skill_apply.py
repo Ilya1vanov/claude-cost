@@ -29,7 +29,7 @@ def skill(tmp_path, root, configure):
 
 
 def compare(skill, *removed, before=BEFORE, after=AFTER):
-    done = skill.run("compare.py", skill.cost, before, after, *removed)
+    done = skill.run("compare.py", skill.cli, before, after, *removed)
     return done.returncode, done.stdout, done.stderr
 
 
@@ -41,7 +41,7 @@ def test_totals_are_the_sum_of_each_sessions_items(skill):
     code, out, err = compare(skill)
     assert code == 0, err
     assert total(out, 1) > total(out, 2) > 0
-    assert f"({total(out, 2) - total(out, 1):+d})" in out
+    assert f"(~{total(out, 2) - total(out, 1):+d})" in out
     assert re.search(r"^gone: skill/dropped ~\d+$", out, re.M)
     assert "skill/kept" not in out and "instructions/" not in out  # unchanged
     assert re.search(r"^changed: mcp/gh ~\d+ -> ~\d+$", out, re.M)

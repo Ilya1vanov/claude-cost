@@ -81,7 +81,7 @@ def skill(tmp_path, store):
 
 @pytest.fixture
 def listed(skill):
-    done = skill.run("rows.py", skill.cost, skill.folder, "30d")
+    done = skill.run("rows.py", skill.cli, skill.folder, "30d")
     assert done.returncode == 0, done.stderr
     return done.stdout
 
@@ -127,7 +127,7 @@ def test_what_the_model_reads_is_compact(skill, listed):
 
 def test_unknown_use_is_never_shown_as_unused(skill):
     _forget_names(skill.env, "s1")  # as when the transcript with the calls is gone
-    done = skill.run("rows.py", skill.cost, skill.folder, "30d")
+    done = skill.run("rows.py", skill.cli, skill.folder, "30d")
     assert done.returncode == 0, done.stderr
     assert "(+3 tools unknown)" in rows(skill.read("review.md"))["mcp/git_hub"][3]
     assert "list_issues unknown" in done.stdout
@@ -143,15 +143,32 @@ def test_a_plugin_known_by_its_server_alone_keeps_its_unknown_use(skill, root):
     now = datetime.fromisoformat(NOW)
     assert ingested_main(["ingest"], env=skill.env, now=now) == 0
     _forget_names(skill.env, "old")
-    done = skill.run("rows.py", skill.cost, skill.folder, "30d")
+    done = skill.run("rows.py", skill.cli, skill.folder, "30d")
     assert done.returncode == 0, done.stderr
     found = rows(skill.read("review.md"))
     assert found["mcp/plugin_ghost_srv"][3] == "unknown"
     assert found["plugin/plugin_ghost_srv"][3] == "unknown"
 
 
+def test_a_standalone_server_does_not_taint_a_plugin_of_the_same_name(skill, root):
+    lines = [skill_listing_line("2026-10-28T10:00:00Z", {"srv:thing": "Does a thing."}),
+             mcp_listing_line("2026-10-28T10:00:00Z", {"srv": "Use it."}),
+             deferred_tools_line("2026-10-28T10:00:00Z", ("mcp__srv__go",))]
+    call = tool_use_line("2026-09-01T10:00:01Z", "t3", "mcp__srv__go")
+    for sid, at, extra in (("old", "2026-09-01T10:00:05Z", [call]), ("new", "2026-10-28T11:00:00Z", [])):
+        root.write_transcript("-w-app", sid, [Req(f"m-{sid}", at, write_5m=20_000)],
+                              extra_lines=[*lines, *extra])
+    assert ingested_main(["ingest"], env=skill.env, now=datetime.fromisoformat(NOW)) == 0
+    _forget_names(skill.env, "old")
+    done = skill.run("rows.py", skill.cli, skill.folder, "30d")
+    assert done.returncode == 0, done.stderr
+    found = rows(skill.read("review.md"))
+    assert found["mcp/srv"][3] == "unknown"
+    assert found["plugin/srv"][3] == "0"
+
+
 def test_the_started_since_filter_reaches_every_listing(skill):
-    done = skill.run("rows.py", skill.cost, skill.folder, "30d", "--started-since", "2026-10-29")
+    done = skill.run("rows.py", skill.cli, skill.folder, "30d", "--started-since", "2026-10-29")
     assert done.returncode == 0, done.stderr
     found = rows(skill.read("review.md"))
     assert found["skill/skill-00"][3:5] == ["0", "none in Period"]
@@ -159,7 +176,7 @@ def test_the_started_since_filter_reaches_every_listing(skill):
 
 
 def test_a_rejected_listing_shows_the_cli_error(skill):
-    done = skill.run("rows.py", skill.cost, skill.folder, "30d", "--root", "nope")
+    done = skill.run("rows.py", skill.cli, skill.folder, "30d", "--root", "nope")
     assert done.returncode != 0 and "nope" in done.stderr
 
 

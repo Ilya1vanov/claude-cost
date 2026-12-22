@@ -27,18 +27,18 @@ def script(marker: str) -> str:
 
 class Skill:
     """The skill's scripts saved in `folder`, run against the real CLI at the time `now`.
-    `cost` stands in for the installed command, to pass where a script takes it."""
+    `cli` stands in for the installed command, to pass where a script takes it."""
 
     def __init__(self, folder: Path, env: dict[str, str], now: str):
         self.folder = folder
         folder.mkdir(exist_ok=True)
         self.env = {**os.environ, **env, "CLAUDE_COST_UPDATE_CHECK": "0"}
-        self.cost = folder / "claude-cost"
-        self.cost.write_text(
+        self.cli = folder / "claude-cost"
+        self.cli.write_text(
             f"#!{sys.executable}\n"
             "import os, sys\nfrom datetime import datetime\nfrom claude_cost import cli\n"
             f"sys.exit(cli.main(sys.argv[1:], env=os.environ, now=datetime.fromisoformat({now!r})))\n")
-        self.cost.chmod(0o755)
+        self.cli.chmod(0o755)
 
     def run(self, marker: str, *args) -> subprocess.CompletedProcess:
         path = self.folder / marker

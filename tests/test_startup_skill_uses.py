@@ -63,7 +63,7 @@ def skill(tmp_path, store):
 def run(skill, *filters):
     """Steps 3 and 4: the rows, then the lookups. -> (stdout, item -> its snippets)."""
     for marker in ("rows.py", "uses.py"):
-        done = skill.run(marker, skill.cost, skill.folder, "30d", *filters)
+        done = skill.run(marker, skill.cli, skill.folder, "30d", *filters)
         assert done.returncode == 0, done.stderr
     batches = "".join(p.read_text() for p in sorted(skill.folder.glob("batch-*.txt")))
     parts = re.split(r"^## (.+)\n", batches, flags=re.M)
@@ -131,7 +131,7 @@ def test_check_names_a_used_item_with_no_used_for(skill):
         written = {k: {n: v for n, v in c.items() if not (n == "used_for" and k in missing)}
                    for k, c in cells.items()}
         (skill.folder / "cells.json").write_text(json.dumps(written))
-        assert skill.run("rows.py", skill.cost, skill.folder, "30d").returncode == 0
+        assert skill.run("rows.py", skill.cli, skill.folder, "30d").returncode == 0
         assert skill.run("merge.py", skill.folder).returncode == 0
         done = skill.run("check.py", skill.folder)
         assert done.returncode == code, done.stdout + done.stderr
@@ -152,3 +152,46 @@ def test_a_line_separator_inside_a_call_does_not_lose_it(skill, root):
     text = path.read_text().replace("draft 4", "draft\u20284")
     path.write_text(text, encoding="utf-8")
     assert "draft 4" in run(skill)[1]["skill/notes"]
+
+
+GONE_NOTE = "newest transcripts gone"
+
+
+def test_newest_transcripts_gone_is_said_when_older_ones_stand_in(skill, root):
+    (root.path / "projects" / "-w-app" / "s4.jsonl").unlink()
+    out, snippets = run(skill)
+    assert "draft 2" in snippets["skill/notes"] and GONE_NOTE in snippets["skill/notes"]
+    assert f"skill/notes: {GONE_NOTE}" in out
+    assert GONE_NOTE not in snippets["tool/WebFetch"]  # s4 did not use it
+
+
+def test_an_older_transcript_gone_is_not_mentioned(skill, root):
+    (root.path / "projects" / "-w-app" / "s1.jsonl").unlink()
+    out, snippets = run(skill)
+    assert GONE_NOTE not in out + "".join(snippets.values())
+
+
+def test_newest_transcripts_gone_is_said_for_a_built_in_tool(skill, root, store):
+    write(root, "s6", "2026-10-27", deferred_tools_line("2026-10-27T10:00:00Z", ("WebFetch",)),
+          tool_use_line("2026-10-27T10:00:01Z", "t6", "WebFetch", {"url": "https://example.com/newer"}))
+    assert ingested_main(["ingest"], env=store, now=datetime.fromisoformat(NOW)) == 0
+    (root.path / "projects" / "-w-app" / "s6.jsonl").unlink()
+    out, snippets = run(skill)
+    assert GONE_NOTE in snippets["tool/WebFetch"]
+    assert GONE_NOTE not in snippets["skill/notes"]
+
+
+def test_each_copied_record_is_shown_under_its_own_session(skill, root, store):
+    # copies without usage do not make claude-cost join the two Sessions
+    def call(sid, day, n):
+        line = json.loads(tool_use_line(f"{day}T10:00:01Z", f"c{n}", "Skill", {"skill": "notes", "args": n}))
+        return json.dumps({**line, "sessionId": sid})
+
+    for sid, day, extra in (("old", "2026-10-27", []),
+                            ("new", "2026-10-28", [call("old", "2026-10-27", "copied"),
+                                                   call("new", "2026-10-28", "fresh")])):
+        root.write_transcript("-w-app", sid, [Req(f"m-{sid}", f"{day}T10:00:30Z", write_5m=20_000)],
+                              extra_lines=[LISTING, *extra], title=f"{sid} work")
+    assert ingested_main(["ingest"], env=store, now=datetime.fromisoformat(NOW)) == 0
+    shown = dict(re.findall(r'^Session "(.+)" in .+:\n- .*args=(\w+)', run(skill)[1]["skill/notes"], re.M))
+    assert shown["new work"] == "fresh" and shown["old work"] == "copied"
