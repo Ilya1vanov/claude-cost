@@ -202,6 +202,11 @@ def _service(config: Config, selected: Sequence[DataRootInfo] | None = None,
     return _open(config, selected, filters=filters)
 
 
+def _opener(config: Config, selected: Sequence[DataRootInfo]):
+    """The `open_service` of a noun that takes Session filters (see `nouns.open_scope`)."""
+    return lambda progress, filters=SessionFilters(): _service(config, selected, filters)
+
+
 def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: list[Path] | None = None,
                clock=None, as_json: bool = False) -> int:
     total = _ingest(config, now, err, rebuild, roots, clock=clock)
@@ -1597,16 +1602,17 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.startup_action == "show":
             return nouns.run_show(
-                nouns.StartupReport(), args.item, open_service=lambda progress, filters=SessionFilters(): _service(config, selected, filters),
+                nouns.StartupReport(), args.item, open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
-                out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until, sessions=args.session,
-                by=args.by)
+                out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
+                sessions=args.session, by=args.by)
         if args.startup_action == "list":
             return nouns.run_list(
-                nouns.StartupReport(), open_service=lambda progress, filters=SessionFilters(): _service(config, selected, filters),
+                nouns.StartupReport(), open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
-                show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until, sessions=args.session)
+                show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
+                sessions=args.session)
         print("claude-cost: `claude-cost startup` without a subcommand is deprecated; "
               "use `claude-cost startup list`. It will be removed in the next major release.", file=err)
         return cmd_startup(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.all, args.json,
@@ -1626,16 +1632,17 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.extensions_action == "show":
             return nouns.run_show(
-                nouns.ExtensionsReport(), args.item, open_service=lambda progress, filters=SessionFilters(): _service(config, selected, filters),
+                nouns.ExtensionsReport(), args.item, open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
-                out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until, sessions=args.session,
-                by=args.by)
+                out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
+                sessions=args.session, by=args.by)
         if args.extensions_action == "list":
             return nouns.run_list(
-                nouns.ExtensionsReport(), open_service=lambda progress, filters=SessionFilters(): _service(config, selected, filters),
+                nouns.ExtensionsReport(), open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
-                reporting=lambda: _reporting(err, clock), since=args.since, until=args.until, sessions=args.session)
+                reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
+                sessions=args.session)
         print("claude-cost: `claude-cost extensions` without a subcommand is deprecated; "
               "use `claude-cost extensions list`. It will be removed in the next major release.", file=err)
         return cmd_extensions(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.json,

@@ -218,3 +218,12 @@ def test_a_filter_matching_no_session_selects_nothing(service_for, data, tmp_pat
     service_for(data).close()
     empty = QueryService(store.connect(tmp_path / "store.sqlite"), "UTC", filters=SessionFilters(()))
     assert empty.top_extensions(narrowed_period(empty)) == ()
+
+
+def test_session_combines_with_exact_times_and_all_time(shop):
+    late = costs(["extensions", "list", "--session", "main-1", "--since", "2026-10-29T10:30"], shop)
+    assert late[("agent", "Explore")] == pytest.approx(20.0)
+    assert js(["startup", "list", "--session", "old", "--period", "all"], shop)["sessions"] == ["old"]
+    code, _, err = run(["startup", "list", "--session", "main-1", "--since", "2026-10-30T11:00"], shop)
+    assert code == 0
+    assert "no Requests of Session main-1 in 2026-10-30T11:00:00+00:00 to " in err
