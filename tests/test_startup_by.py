@@ -62,10 +62,9 @@ def seed(tmp_path) -> tuple[DataRoot, DataRoot]:
         req("a2", _at(28, 4), model=HAIKU, cache_read=28_000, input=30, output=40)],
         meta={"agentType": "review"}, extra_lines=_context(_at(28, 2)))
     # one Session whose Requests are filed under two Projects, and in both Data roots
-    two.write_transcript("p", "s2", [req("n1", _at(29, 2), write_5m=31_000, output=30)],
+    two.write_transcript("p", "s2", [req("n1", _at(29, 2), model=HAIKU, write_5m=31_000, output=30)],
                          extra_lines=_context(_at(29, 0)))
-    one.write_transcript("q", "s2", [req("n1", _at(29, 2), write_5m=31_000, output=30),
-                                     req("n2", _at(30, 2), cache_read=31_000, input=10, output=30)])
+    one.write_transcript("q", "s2", [req("n2", _at(30, 2), cache_read=31_000, input=10, output=30)])
     one.write_transcript("q", "s3", [req("o1", _at(30, 3), input=500, output=30)])  # no Startup records
     return one, two
 
@@ -111,6 +110,12 @@ def test_the_fixture_has_every_kind_and_the_none_values(services):
     assert {k for k, _ in _items(plain)} == {"system", "tool", "mcp", "skill", "agent", "instructions", "reminders"}
     values = {r.value for dim in ("git_branch", "surface") for r in plain.explore(ExploreSpec(dim)).rows}
     assert "(none)" in values
+    # s2 is one Stream filed under two Data roots and two Projects
+    system = ("system", "system prompt")
+    split = lambda svc, by: {r.value: r.requests for r in svc.item_breakdown(WEEK, system, by, noun="startup")}
+    assert len(split(plain, "root")) == 2
+    assert {"p", "q"} <= set(split(plain, "project"))
+    assert split(services[1]["project"], "session") == {"s2": 1}
 
 
 @pytest.mark.parametrize("narrowed", [*FILTERS, "root"])
