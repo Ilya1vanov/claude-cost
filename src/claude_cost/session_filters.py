@@ -11,13 +11,14 @@ import json
 import sqlite3
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, NamedTuple, Sequence
 
 # stem-keyed tables that are narrowed to the counted transcripts, like `requests`
 STEM_TABLES = ("turns", "tool_uses", "compactions", "subagent_compactions",
                "skill_commands", "startup_streams", "startup_segments",
                "startup_request_rates")
 _UNFILTERED = "unfiltered_requests"
+_SPLIT = "_filter_split_stems"  # transcripts with Requests under several Projects, some of them hidden
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,17 @@ class _Format:
     json: Callable[[Any], Any] = list          # the `--json` value of a given one
 
 
-_FORMATS = {"sessions": _Format("Session")}
+class Project(NamedTuple):
+    key: str   # the encoded folder name, which `requests.project` holds
+    name: str  # as printed
+
+
+def _names(projects: Sequence[Project]) -> list[str]:
+    return [p.name for p in projects]
+
+
+_FORMATS = {"sessions": _Format("Session"),
+            "projects": _Format("Project", text=lambda v: ", ".join(_names(v)), json=_names)}
 
 
 @dataclass(frozen=True)
@@ -37,6 +48,7 @@ class SessionFilters:
     """A field is None when its filter is not given; an empty one selects nothing. Each field is
     named after its `--json` key."""
     sessions: tuple[str, ...] | None = None  # logical Session ids
+    projects: tuple[Project, ...] | None = None
 
     @property
     def narrows(self) -> bool:
@@ -57,30 +69,60 @@ class LearnedFigureError(RuntimeError):
 
 
 def create_views(conn: sqlite3.Connection, roots: Sequence[str | Path] | None,
-                 stems: Sequence[str] | None) -> None:
-    """Shadow `requests` and the stem-keyed tables with those of the `roots` (Data root paths) and
-    the transcript `stems`; None does not narrow. Leaves no transaction open (the table is made by
-    CREATE, not INSERT), so an ingest can still write."""
+                 stems: Sequence[str] | None, projects: Sequence[str] | None = None) -> None:
+    """Shadow `requests` and the stem-keyed tables with those of the `roots` (Data root paths), the
+    transcript `stems` and the Project keys `projects`; None does not narrow. Leaves no transaction
+    open (the tables are made by CREATE, not INSERT), so an ingest can still write."""
     where, stem_where = [], []
     if roots is not None:
         quoted = ",".join("'" + str(r).replace("'", "''") + "'" for r in roots)  # views take no parameters
         where.append(f"data_root IN ({quoted})")
         stem_where.append(f"stem IN (SELECT file_stem FROM main.ingest_files WHERE data_root IN ({quoted}))")
     source = "main.requests"
-    if stems is not None:
-        conn.execute("CREATE TEMP TABLE _filter_stems AS SELECT CAST(value AS TEXT) AS stem FROM json_each(?)",
-                     (json.dumps(list(stems)),))
+    if stems is not None or projects is not None:
         conn.execute(f"CREATE TEMP VIEW {_UNFILTERED} AS SELECT * FROM main.requests"
                      + (f" WHERE {where[0]}" if where else ""))
-        source, where = _UNFILTERED, ["session_id IN (SELECT stem FROM temp._filter_stems)"]
+        source, where = _UNFILTERED, []
+    if stems is not None:
+        _value_table(conn, "_filter_stems", "stem", stems)
+        where.append("session_id IN (SELECT stem FROM temp._filter_stems)")
         stem_where.append("stem IN (SELECT stem FROM temp._filter_stems)")
+    if projects is not None:
+        _value_table(conn, "_filter_projects", "project", projects)
+        in_projects = "IN (SELECT project FROM temp._filter_projects)"
+        where.append(f"project {in_projects}")
+        conn.execute(f"CREATE TEMP TABLE _filter_project_stems AS SELECT DISTINCT session_id AS stem "
+                     f"FROM {_UNFILTERED} WHERE project {in_projects}")
+        conn.execute(f"CREATE TEMP TABLE {_SPLIT} AS SELECT session_id AS stem FROM {_UNFILTERED} "
+                     "WHERE session_id IN (SELECT stem FROM temp._filter_project_stems) "
+                     "GROUP BY session_id HAVING COUNT(DISTINCT project) > 1")
+        stem_where.append("stem IN (SELECT stem FROM temp._filter_project_stems)")
     if not where:
         return
     conn.execute("DROP VIEW IF EXISTS temp.requests")
-    conn.execute(f"CREATE TEMP VIEW requests AS SELECT * FROM {source} WHERE {where[0]}")
+    conn.execute(f"CREATE TEMP VIEW requests AS SELECT * FROM {source} WHERE {' AND '.join(where)}")
     for table in STEM_TABLES:  # tables keyed by transcript stem, with no data_root of their own
+        narrowed = list(stem_where)
+        if projects is not None and table == "tool_uses":  # a transcript may hold several Projects' calls
+            narrowed.append(f"project {in_projects}")
+        if projects is not None and table == "skill_commands":  # a typed command's Project (see usage.py)
+            narrowed.append(f"(SELECT MIN(project) FROM {_UNFILTERED} r "
+                            f"WHERE r.session_id = skill_commands.stem) {in_projects}")
         conn.execute(f"DROP VIEW IF EXISTS temp.{table}")
-        conn.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} WHERE {' AND '.join(stem_where)}")
+        conn.execute(f"CREATE TEMP VIEW {table} AS SELECT * FROM main.{table} AS {table} "
+                     f"WHERE {' AND '.join(narrowed)}")
+
+
+def _value_table(conn: sqlite3.Connection, table: str, column: str, values: Sequence[str]) -> None:
+    conn.execute(f"CREATE TEMP TABLE {table} AS SELECT CAST(value AS TEXT) AS {column} FROM json_each(?)",
+                 (json.dumps(list(values)),))
+
+
+def split_stems_sql(conn: sqlite3.Connection, column: str) -> str:
+    """SQL that is true where `column` is a transcript stem with Requests that a Project filter hides,
+    so that the sums stored for its whole Stream do not hold."""
+    narrowed = conn.execute("SELECT 1 FROM temp.sqlite_master WHERE name = ?", (_SPLIT,)).fetchone()
+    return f"{column} IN (SELECT stem FROM temp.{_SPLIT})" if narrowed else "0"
 
 
 def _filtered(conn: sqlite3.Connection) -> bool:

@@ -11,7 +11,7 @@ import json
 import os
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -23,7 +23,7 @@ from .localtime import ALL_TIME
 from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, Period, resolve_periods
 from .findings.core import DRAIN, OPPORTUNITY, format_avoidable
 from .roots import DataRootInfo
-from .session_filters import SessionFilters
+from .session_filters import Project, SessionFilters
 from .startup import DEFAULT_TOP as STARTUP_TOP
 from .startup import KINDS as STARTUP_KINDS
 from .startup import ItemRow
@@ -78,6 +78,8 @@ class FilterValues:
     """The Session filter values as the command line gave them; a field is None when its flag was not
     given. `open_scope` looks them up and turns them into `SessionFilters`."""
     sessions: Sequence[str] | None = None
+    projects: Sequence[str] | None = None
+    home: Path | None = field(default=None, compare=False)  # what `~` in a Project's path means
 
 
 @dataclass(frozen=True)
@@ -242,7 +244,7 @@ class SpotlightsReport(Report):
 class ExtensionsReport(Report):
     noun = "extensions"
     kinds = EXTENSION_KINDS
-    session_filters = ("sessions",)
+    session_filters = ("sessions", "projects")
     default_sort = "cost"
     by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
     columns = (
@@ -453,7 +455,7 @@ def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[
 class StartupReport(Report):
     noun = "startup"
     kinds = STARTUP_KINDS
-    session_filters = ("sessions",)
+    session_filters = ("sessions", "projects")
     default_sort = "cost"
     default_top = STARTUP_TOP
     table_when_empty = False        # an empty Period prints the note on stderr, not a bare header
@@ -564,6 +566,7 @@ def _when(t: datetime) -> str:
 class ActivityReport(Report):
     """What `session` and `project` share: rows built from `QueryService.activity`, found by lookup."""
     plural: str
+    session_filters = ("projects",)
     show_takes_filters = False
     default_sort = "cost"
     default_top = 30
@@ -916,7 +919,15 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
             if isinstance(found, Miss):
                 raise UnknownValue(found)
             given["sessions"] = found
-            idle += idle_notes(svc, found, period, lifetime)
+            idle += idle_notes(svc, "Session", {s: s for s in found}, period, lifetime)
+        if values.projects:
+            keys = [find_project(svc, text, values.home, activity=lifetime) for text in values.projects]
+            if miss := next((k for k in keys if isinstance(k, Miss)), None):
+                raise UnknownValue(miss)
+            names = svc.project_names()
+            given["projects"] = tuple(sorted((Project(k, names.get(k, k)) for k in set(keys)),
+                                             key=lambda p: p.name))
+            idle += idle_notes(svc, "Project", dict(given["projects"]), period, lifetime)
         filters = SessionFilters(**given)
         svc.close()
         svc = open_service(progress, filters)
@@ -1028,13 +1039,15 @@ def find_session(svc, text: str) -> str | Miss:
     return found if isinstance(found, Miss) else found[0]
 
 
-def idle_notes(svc, sessions: Sequence[str], period: Period, activity: Sequence) -> list[str]:
-    """One note per selected Session without a Request in the Period: when it was last active."""
+def idle_notes(svc, noun: str, named: dict[str, str], period: Period, activity: Sequence) -> list[str]:
+    """One note per selected Session or Project (`noun`; `named` maps each id or key to what to
+    call it) without a Request in the Period: when it was last active."""
+    field_name = {"Session": "session_id", "Project": "project"}[noun]
     notes = []
-    for sid in sessions:
-        acts = [a for a in activity if a.session_id == sid]
+    for ident, name in named.items():
+        acts = [a for a in activity if getattr(a, field_name) == ident]
         if not any(a.requests for a in acts):
-            notes.append(f"claude-cost: no Requests of Session {sid} in {period}; "
+            notes.append(f"claude-cost: no Requests of {noun} {name} in {period}; "
                          f"last active {_when(svc.local_time(max(a.last for a in acts)))}")
     return notes
 
@@ -1051,11 +1064,12 @@ def _path_forms(path: str) -> set[str]:
     return {os.path.abspath(path), os.path.realpath(path)}
 
 
-def find_project(svc, text: str, home: Path, cwd: str | None = None) -> str | Miss:
+def find_project(svc, text: str, home: Path, cwd: str | None = None,
+                 activity: Sequence | None = None) -> str | Miss:
     """The key of the Project that `text` names: its printed name, then its folder's path
     (absolute, `~`, or relative starting `.`, from `cwd`), then the encoded folder name. Known
-    as in `find_session`."""
-    known = list(dict.fromkeys(a.project for a in svc.activity()))
+    as in `find_session`; `activity` is `svc.activity()` when the caller has it."""
+    known = list(dict.fromkeys(a.project for a in (svc.activity() if activity is None else activity)))
     names, paths = svc.project_names(), svc.project_paths()
     hits = [k for k in known if names.get(k, k) == text]
     if not hits and (text in ("~", ".", "..") or text.startswith(("/", "~/", "./", "../"))):

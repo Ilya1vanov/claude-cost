@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from . import tokens
 from . import usage as usage_ledger
 from .startup_records import base_part
+from .session_filters import split_stems_sql, unfiltered
 from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL
 from .tokens import chars_per_token, estimate_tokens
 
@@ -46,13 +47,13 @@ WITH inherited AS MATERIALIZED (
   WHERE sf.is_fork = 1 AND f.file_stem IN (SELECT stem FROM _fact_keys))
 SELECT stem, agent, model, ts_epoch, context,
        (stem, agent) IN (SELECT stem, agent FROM inherited)
-       OR EXISTS (SELECT 1 FROM requests a WHERE a.is_advisor = 1
+       OR EXISTS (SELECT 1 FROM {{source}} a WHERE a.is_advisor = 1
                   AND a.message_id >= q.message_id || '#advisor-'
                   AND a.message_id < q.message_id || '#advisor.') AS skipped
 FROM (
   SELECT k.stem, k.agent, r.message_id, r.model, r.ts_epoch, {CONTEXT_SQL} AS context,
          ROW_NUMBER() OVER (PARTITION BY k.stem, k.agent ORDER BY r.ts_epoch, r.message_id) AS n
-  FROM _fact_keys k CROSS JOIN requests r ON r.session_id = k.stem
+  FROM _fact_keys k CROSS JOIN {{source}} r ON r.session_id = k.stem
   LEFT JOIN request_surface s ON s.message_id = r.message_id
   WHERE {NOT_ADVISOR_SQL} AND COALESCE(s.agent_id, '') = k.agent) q WHERE n = 1"""
 
@@ -235,7 +236,7 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
     the segment tables. A part no Request of the Period carried is left out, tokens included."""
     bounds = {"lo": lo, "hi": hi}
     try:
-        conn.execute(_CARRIED_SQL, bounds)
+        conn.execute(_CARRIED_SQL.format(split=split_stems_sql(conn, "g.stem")), bounds)
         conn.execute(_RATED_SQL, bounds)
         # a Stream filed under more than one Data root has facts that a root selection changes
         # (its first Request may be another root's): they are read as the selection sees them
@@ -461,14 +462,18 @@ def _refresh_stream(conn: sqlite3.Connection, key: tuple[str, str], ids: dict, s
     return int(len({r["data_root"] for r in reqs}) > 1), prompt
 
 
-def _facts(conn: sqlite3.Connection, keys) -> dict[tuple[str, str], tuple]:
+def _facts(conn: sqlite3.Connection, keys, source: str = "requests") -> dict[tuple[str, str], tuple]:
     """(first Request's time, model and context, skipped) of each Stream in `keys` that has Requests,
-    as the Requests visible on `conn` show them."""
+    as the Requests of `source` show them. A Stream whose first Request there `conn` does not count
+    (a Project filter hides it) has none."""
     conn.execute("CREATE TEMP TABLE _fact_keys AS SELECT CAST(json_extract(value, '$[0]') AS TEXT) AS stem, "
                  "CAST(json_extract(value, '$[1]') AS TEXT) AS agent FROM json_each(?)", (json.dumps(sorted(keys)),))
     try:
         conn.execute("CREATE UNIQUE INDEX temp._fact_keys_stream ON _fact_keys (stem, agent)")
-        return {(r[0], r[1]): (r[3], r[2], r[4], bool(r[5])) for r in conn.execute(_FACTS_SQL)}
+        sql = _FACTS_SQL.format(source=source)
+        if source != "requests":
+            sql += " AND message_id IN (SELECT message_id FROM requests)"
+        return {(r[0], r[1]): (r[3], r[2], r[4], bool(r[5])) for r in conn.execute(sql)}
     finally:
         conn.execute("DROP TABLE temp._fact_keys")
 
@@ -485,12 +490,12 @@ def _unaccounted(conn: sqlite3.Connection, key: tuple[str, str], ts: float, mode
 
 def _live_facts(conn: sqlite3.Connection) -> dict[tuple[str, str], tuple]:
     """(first Request's time, model, skipped, unaccounted) of the Streams filed under more than one
-    Data root, worked out from the Requests `conn` shows, which a root selection narrows."""
+    Data root, worked out from the Requests of the selected roots, whatever the Session filters."""
     keys = [(r[0], r[1]) for r in conn.execute("SELECT stem, agent_id FROM startup_streams WHERE multi_root = 1")]
     prompts = {(r[0], r[1]): r[2] for r in conn.execute(
         "SELECT stem, agent_id, prompt_chars FROM startup_streams WHERE multi_root = 1")}
     return {key: (ts, model, skipped, _unaccounted(conn, key, ts, model, context, prompts[key]))
-            for key, (ts, model, context, skipped) in _facts(conn, keys).items()}
+            for key, (ts, model, context, skipped) in _facts(conn, keys, unfiltered(conn)).items()}
 
 
 # --- what given items cost on each Request (the Unused startup item Drain, #207) -------------------
@@ -520,9 +525,9 @@ _RUNNING_SUM = ("(SELECT CASE g.zone WHEN 'front' THEN rr.sum_front ELSE rr.sum_
                 "AND rr.ts_epoch < {x} ORDER BY rr.ts_epoch DESC, rr.message_id DESC LIMIT 1)")
 # a segment's cost per character over [:lo, :hi): its stored total when the Period holds it all, the
 # difference of two running sums when a Period edge cuts it, and the visible Requests' own rates
-# summed when a Data root selection can hide some Requests of its Stream
+# summed when a Data root selection or a Project filter can hide some Requests of its Stream
 _SEGMENT_RATE_SQL = f"""
-CASE WHEN g.multi_root THEN COALESCE((
+CASE WHEN g.summed THEN COALESCE((
        SELECT SUM(CASE g.zone WHEN 'front' THEN rr.rate_front ELSE rr.rate_rest END)
        FROM startup_request_rates rr JOIN requests r ON r.message_id = rr.message_id
        WHERE rr.stem = g.stem AND rr.agent_id = g.agent_id
@@ -539,9 +544,9 @@ SELECT stem, agent_id, project FROM (
     ORDER BY rr.ts_epoch, rr.message_id LIMIT 1) AS project FROM startup_streams st) WHERE project IS NOT NULL"""
 _CARRIED_SQL = """
 CREATE TEMP TABLE _report_segments AS
-SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, g.whole_rate, g.multi_root, g.model,
+SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, g.whole_rate, g.summed, g.model,
        MAX(g.loaded_from, :lo) AS start,
-       CASE g.multi_root WHEN 1 THEN (
+       CASE g.summed WHEN 1 THEN (
               SELECT MAX(rr.ts_epoch) FROM startup_request_rates rr JOIN requests r ON r.message_id = rr.message_id
               WHERE rr.stem = g.stem AND rr.agent_id = g.agent_id
                 AND rr.ts_epoch >= MAX(g.loaded_from, :lo) AND rr.ts_epoch < MIN(g.loaded_until, :hi))
@@ -549,7 +554,7 @@ SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, g.whole_
               SELECT CASE WHEN EXISTS (SELECT 1 FROM requests r WHERE r.message_id = t.message_id) THEN t.ts_epoch END
               FROM startup_request_rates t WHERE t.stem = g.stem AND t.agent_id = g.agent_id
                 AND t.ts_epoch < MIN(g.loaded_until, :hi) ORDER BY t.ts_epoch DESC, t.message_id DESC LIMIT 1) END AS last
-FROM (SELECT g.*, st.multi_root, st.first_model AS model FROM startup_segments g
+FROM (SELECT g.*, st.multi_root OR {split} AS summed, st.first_model AS model FROM startup_segments g
       JOIN startup_streams st ON st.stem = g.stem AND st.agent_id = g.agent_id
       WHERE g.loaded_until > :lo AND g.loaded_from < :hi) g"""
 _RATED_SQL = f"""
@@ -595,7 +600,7 @@ _MINE_SQL = ("(SELECT SUM(si.chars) FROM startup_segment_items si CROSS JOIN _ch
              "ON w.k = cs.pid * :n + si.item WHERE si.segment = g.id)")
 _SEGMENTS_SQL = f"""
 CREATE TEMP TABLE _charge_segments AS
-SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, g.whole_rate, st.multi_root, cs.pid, cs.sid,
+SELECT g.id, g.stem, g.agent_id, g.zone, g.loaded_from, g.loaded_until, g.whole_rate, st.multi_root OR {{split}} AS summed, cs.pid, cs.sid,
        {_MINE_SQL} AS mine
 FROM _charge_streams cs CROSS JOIN startup_segments g ON g.stem = cs.stem AND g.agent_id = cs.agent_id
 JOIN startup_streams st ON st.stem = g.stem AND st.agent_id = g.agent_id
@@ -648,7 +653,7 @@ def charge_items(conn: sqlite3.Connection, lo: float, hi: float, wanted, surchar
                      (json.dumps(list(want)),))
         conn.execute("CREATE UNIQUE INDEX temp._charge_wanted_key ON _charge_wanted (k)")
         # the segments the Period reaches that hold wanted parts, with their cost per character
-        conn.execute(_SEGMENTS_SQL, {"lo": lo, "hi": hi, "n": n})
+        conn.execute(_SEGMENTS_SQL.format(split=split_stems_sql(conn, "g.stem")), {"lo": lo, "hi": hi, "n": n})
         conn.execute(f"CREATE TEMP TABLE _charge_rated AS SELECT g.*, {_SEGMENT_RATE_SQL} AS rate "
                      "FROM _charge_segments g WHERE g.mine > 0", {"lo": lo, "hi": hi})
         conn.execute("CREATE INDEX temp._charge_rated_stream ON _charge_rated (stem, agent_id)")

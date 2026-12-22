@@ -4,6 +4,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import dataclasses
+import json
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
@@ -638,7 +639,7 @@ class QueryService:
                  roots: Sequence[str | Path] | None = None,
                  filters: SessionFilters = SessionFilters()):
         """`roots` is the root selection: the Data root paths to count; None means all. `filters`
-        are the Session filters, with logical Session ids.
+        are the Session filters, with logical Session ids and Project keys.
 
         Both are fixed here: they shadow `requests` with temp views of only the counted rows (and
         likewise the stem-keyed tables), so every query on this connection (spend, Breakdowns,
@@ -656,7 +657,8 @@ class QueryService:
         if filters.sessions is not None:  # a transcript merged into another Session stays out
             stems = sorted({t for s in filters.sessions for t in self.graph.transcripts(s)
                             if self.graph.session_of(t) == s})
-        session_filters.create_views(conn, roots, stems)
+        projects = None if filters.projects is None else [p.key for p in filters.projects]
+        session_filters.create_views(conn, roots, stems, projects)
         self._compare_model = compare_model
         self._thresholds = thresholds or {}
         self._key_pattern = key_pattern
@@ -1261,12 +1263,13 @@ class QueryService:
             "WHERE r.ts_epoch >= ? AND r.ts_epoch < ? GROUP BY t.agent_type", (lo, hi)).fetchall()
         runs = {r["agent"]: r["n"] for r in self._conn.execute(
             "SELECT agent_type AS agent, COUNT(*) AS n FROM ("
-            "SELECT t.agent_type AS agent_type, MIN(r.ts_epoch) AS first_ts "
+            "SELECT t.agent_type AS agent_type, MIN(r.ts_epoch) AS first_ts, r.message_id AS first_id "
             f"FROM {session_filters.unfiltered(self._conn)} r JOIN request_surface a ON a.message_id = r.message_id "
             f"JOIN ({types}) t ON t.stem = r.session_id AND t.agent_id = a.agent_id "
             f"WHERE {_RUN_IN_BOUNDS_SQL} "
             "GROUP BY t.stem, t.agent_id, t.agent_type) "
-            "WHERE first_ts >= ? AND first_ts < ? GROUP BY agent_type", (lo, hi, lo, hi))}
+            "WHERE first_ts >= ? AND first_ts < ? AND first_id IN (SELECT message_id FROM requests) "
+            "GROUP BY agent_type", (lo, hi, lo, hi))}
         names = {r["agent"] for r in rows} | runs.keys()
         spend = {r["agent"]: (r["cost"], r["n"]) for r in rows}
         return [(a, *spend.get(a, (0.0, 0)), runs.get(a, 0)) for a in names]
@@ -1297,8 +1300,11 @@ class QueryService:
                 f"WHERE {_RUN_IN_BOUNDS_SQL} "
                 "ORDER BY r.ts_epoch, r.message_id", (lo, hi)):
             first.setdefault((r["stem"], r["agent_id"]), (r["agent_type"], r["ts_epoch"], r["message_id"]))
+        counted = {r[0] for r in self._conn.execute(  # a Project filter may hide a run's first Request
+            "SELECT message_id FROM requests WHERE message_id IN (SELECT value FROM json_each(?))",
+            (json.dumps([mid for _, _, mid in first.values()]),))}
         return [explore.SkillInvocation(f"agent:{agent}", mid, ts)
-                for agent, ts, mid in first.values() if lo <= ts < hi]
+                for agent, ts, mid in first.values() if lo <= ts < hi and mid in counted]
 
     def startup(self, p: Period, kinds: tuple[str, ...] | None = None,
                 progress: Callable[[str, float | None], None] = quiet) -> startup_ledger.Report:

@@ -207,9 +207,10 @@ def _opener(config: Config, selected: Sequence[DataRootInfo]):
     return lambda progress, filters=SessionFilters(): _service(config, selected, filters)
 
 
-def _filter_values(args) -> nouns.FilterValues:
+def _filter_values(args, env: Mapping[str, str]) -> nouns.FilterValues:
     """The Session filter flags as given; a command without one of them leaves it None."""
-    return nouns.FilterValues(sessions=getattr(args, "session", None))
+    return nouns.FilterValues(sessions=getattr(args, "session", None), projects=getattr(args, "project", None),
+                              home=config_mod.home(env))
 
 
 def cmd_ingest(config: Config, now: datetime, out, err, rebuild: bool, roots: list[Path] | None = None,
@@ -1081,10 +1082,11 @@ _DASHED = "\0"  # marks a value that starts with `-`; no real argument can hold 
 
 def _mark_project_keys(argv: list[str]) -> list[str]:
     """An encoded folder name (`-Users-me-app`) starts with a dash, so argparse would read it as an
-    option. Mark such arguments of `project show`; `_unmarked` takes the mark off."""
-    if argv[:2] != ["project", "show"]:
-        return argv
-    return argv[:2] + [_DASHED + a if len(a) > 2 and a[0] == "-" and a[1] != "-" else a for a in argv[2:]]
+    option. Mark such an argument after `--project`, and those of `project show`; `_unmarked` takes
+    the mark off."""
+    show = argv[:2] == ["project", "show"]
+    return [_DASHED + a if len(a) > 2 and a[0] == "-" and a[1] != "-"
+            and (show and i >= 2 or i and argv[i - 1] == "--project") else a for i, a in enumerate(argv)]
 
 
 def _unmarked(value: str) -> str:
@@ -1108,7 +1110,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     parser = argparse.ArgumentParser(
         prog="claude-cost",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Multi-value flags (--root, --session, --include, --kind, --sort) repeat the flag: --root a --root b.\n"
+        epilog="Multi-value flags (--root, --session, --project, --include, --kind, --sort) repeat the flag: --root a --root b.\n"
                "Only --kind, which has a fixed list of values, also takes commas: --kind skill,mcp.\n\n"
                "Examples:\n  claude-cost today\n  claude-cost extensions list --top 5\n"
                "  claude-cost spotlight list\n  claude-cost serve")
@@ -1139,6 +1141,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p.add_argument("--session", action="append", metavar="ID",
                        help="only this Session, by its id or the id of any of its transcripts, with its Subagents "
                             "but not its Side sessions or Forks (repeat for several; default: all)")
+
+    def add_project(p):
+        p.add_argument("--project", action="append", type=_unmarked,
+                       help="only Requests filed under this Project: the name `project list` prints, its folder's "
+                            "path (absolute, ~ or ./), or the folder name Claude Code encodes it as "
+                            "(repeat for several; default: all)")
 
     def add_top(p, help, **kw):
         p.add_argument("--top", type=_positive_int, metavar="N", help=help, **kw)
@@ -1217,17 +1225,19 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_ext_list.add_argument("--root", action="append", default=keep, help=root_help)
     p_ext_list.add_argument("--kind", action="append", type=_kinds, dest="list_kind", metavar="KIND", help=kind_help)
     add_session(p_ext_list)
+    add_project(p_ext_list)
     add_sort(p_ext_list, nouns.ExtensionsReport, "default cost", "; sorting happens before --top")
     p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations. A known one with nothing "
         "under the Period and filters exits 0, prints no text (--json: zero figures) and says on stderr "
         "when it was last used; an unknown name exits 1",
                          "claude-cost extensions show grilling",
                          "claude-cost extensions show grilling --by model --json",
-                         "claude-cost extensions show grilling --by session",
+                         "claude-cost extensions show grilling --by session --project ~/code/app",
                          "claude-cost extensions show grilling --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_ext_show, "an Extension: its name, or kind/name (skill, agent, mcp) when the name alone "
                               "matches more than one kind")
     add_session(p_ext_show)
+    add_project(p_ext_show)
     p_ext_show.add_argument("--by", choices=nouns.ExtensionsReport.by, metavar="DIM",
                             help="one row per value of a dimension, with cost, requests and share: "
                                  + ", ".join(nouns.ExtensionsReport.by))
@@ -1248,7 +1258,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
         "claude-cost startup list", "claude-cost startup list --sort tokens --top 10",
         "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json",
-        "claude-cost startup list --since 2026-10-01T21:00 --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
+        "claude-cost startup list --since 2026-10-01T21:00 --project . "
+        "--session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     p_startup.add_argument("--period", choices=nouns.PERIOD_CHOICES, default=DEFAULT_PERIOD_MODE,
                            help=period_help)
     p_startup.set_defaults(period=None)
@@ -1271,6 +1282,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup_list.add_argument("--json", action="store_true", default=keep, help=json_help)
     p_startup_list.add_argument("--root", action="append", default=keep, help=root_help)
     add_session(p_startup_list)
+    add_project(p_startup_list)
     add_sort(p_startup_list, nouns.StartupReport, "default cost", "; sorting happens before --top")
     p_startup_show = add_cmd(
         p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools. "
@@ -1278,11 +1290,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "and says on stderr when it was last loaded; an unknown name exits 1",
         "claude-cost startup show 'system prompt'",
         "claude-cost startup show instructions//abs/path/CLAUDE.md --period month",
-        "claude-cost startup show mcp/gh --by project --json",
+        "claude-cost startup show mcp/gh --by project --project app --project lib --json",
         "claude-cost startup show mcp/gh --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05")
     add_show_args(p_startup_show, "a Startup item: its name, or kind/name (system, tool, mcp, skill, agent, "
                                   "instructions, reminders) when the name alone matches more than one kind")
     add_session(p_startup_show)
+    add_project(p_startup_show)
     p_startup_show.add_argument("--by", choices=nouns.StartupReport.by, metavar="DIM",
                                 help="one row per value of a dimension, with its Startup context cost, requests "
                                      "and share of the item's cost (a slow Breakdown shows progress): "
@@ -1322,7 +1335,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
              "Sessions with their cost, Requests and share of the Period's spend. A Session's figures include "
              "its Subagents, not its Side sessions or Forks, which are Sessions of their own",
              ("claude-cost session list", "claude-cost session list --since 30d --sort last_activity --top 5 --json",
-              "claude-cost session list --sort project --sort cost:asc"),
+              "claude-cost session list --sort project --sort cost:asc",
+              "claude-cost session list --project ~/code/app"),
              ("claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
               "claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05 --by model --json"),
              "the full id of a Session or of any of its transcripts, as `session list` prints it (no prefixes, "
@@ -1331,7 +1345,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
              "Projects with their cost, Requests, Sessions and share of the Period's spend; a worktree is a "
              "Project of its own",
              ("claude-cost project list", "claude-cost project list --period month --sort sessions --json",
-              "claude-cost project list --sort sessions --sort cost:asc"),
+              "claude-cost project list --sort sessions --sort cost:asc",
+              "claude-cost project list --project app --project lib"),
              ("claude-cost project show .", "claude-cost project show ~/code/app --by session",
               "claude-cost project show app --since 30d --json"),
              "a Project: the name `project list` prints, its folder's path (absolute, ~ or ./), or the folder "
@@ -1348,6 +1363,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         add_top(rows_cut, f"only the first N rows, after sorting (default {report.default_top})")
         rows_cut.add_argument("--all", action="store_true", help="every row, however many")
         p_list.add_argument("--json", action="store_true", help=json_help)
+        add_project(p_list)
         add_root(p_list)
         add_sort(p_list, report, "default cost", "; sorting happens before --top")
         p_show = add_cmd(group_sub, "show", f"one {noun.title()}: the fields of its `{noun} list` row. A known one "
@@ -1616,14 +1632,14 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 nouns.StartupReport(), args.item, open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                filters=_filter_values(args), by=args.by)
+                filters=_filter_values(args, env), by=args.by)
         if args.startup_action == "list":
             return nouns.run_list(
                 nouns.StartupReport(), open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                filters=_filter_values(args))
+                filters=_filter_values(args, env))
         print("claude-cost: `claude-cost startup` without a subcommand is deprecated; "
               "use `claude-cost startup list`. It will be removed in the next major release.", file=err)
         return cmd_startup(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.all, args.json,
@@ -1631,7 +1647,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command in ("session", "project"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         report = nouns.SessionsReport() if args.command == "session" else nouns.ProjectsReport(config_mod.home(env))
-        common = dict(open_service=_opener(config, selected), filters=_filter_values(args),
+        common = dict(open_service=_opener(config, selected), filters=_filter_values(args, env),
                       now=now_fn, preset=args.period, since=args.since, until=args.until,
                       as_json=args.json, selected=selected, out=out, err=err,
                       reporting=lambda: _reporting(err, clock))
@@ -1646,14 +1662,14 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 nouns.ExtensionsReport(), args.item, open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, as_json=args.json, selected=selected,
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                filters=_filter_values(args), by=args.by)
+                filters=_filter_values(args, env), by=args.by)
         if args.extensions_action == "list":
             return nouns.run_list(
                 nouns.ExtensionsReport(), open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 order=args.order, top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                filters=_filter_values(args))
+                filters=_filter_values(args, env))
         print("claude-cost: `claude-cost extensions` without a subcommand is deprecated; "
               "use `claude-cost extensions list`. It will be removed in the next major release.", file=err)
         return cmd_extensions(config, now_fn(), out, err, args.period or DEFAULT_PERIOD_MODE, args.top, args.json,

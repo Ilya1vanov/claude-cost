@@ -3,6 +3,7 @@
 - `claude-cost session list` and `claude-cost project list` show your Sessions and Projects with their cost, costliest first (last 7 days, 30 rows; `--top`, `--all`, `--sort`, `--json`). `session show <session>` takes the full id of a Session or of any of its transcripts, and `project show <project>` the printed name, the folder's path or the folder name Claude Code encodes it as. `show --by` splits one of them as on the other nouns.
 - `--session <id>` on `list` and `show` of `startup` and `extensions` narrows the report to one or more Sessions, given by id or the id of any of their transcripts, with their Subagents but not their Side sessions or Forks. stderr echoes `Session:`, and `startup list --json` gains `sessions`.
 - `show` of `startup`, `extensions` and `drains` tells a known item with nothing in the Period or Session from a name it does not know: it exits 0 with an empty result (`--json`: zero figures) and says on stderr when the item was last loaded, used or active.
+- `--project <project>` on `list` and `show` of `startup` and `extensions`, and on `session list` and `project list`, narrows the report to the Requests filed under one or more Projects, given as to `project show`; a worktree is a Project of its own. stderr echoes `Project:`, and `startup list --json` gains `projects`.
 
 ### Changed
 - `startup list --json` gives `period.start` and `period.end` as a time with its offset when you give one, and as null with `--period all`.
