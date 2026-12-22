@@ -166,7 +166,7 @@ def _cli(argv, env):
     return code, out.getvalue(), err.getvalue()
 
 
-@pytest.mark.parametrize("stored, pending", [(None, True), ("0", True), ("1", False), ("2", False), ("10", False)])
+@pytest.mark.parametrize("stored, pending", [(None, True), ("0", True), ("1", True), ("2", False), ("10", False)])
 def test_the_marker_is_a_number_compared_by_value(root, configure, stored, pending):
     _path(root, _story())
     env = configure(root)

@@ -51,7 +51,7 @@ def server_key(name: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in name).lower()
 
 
-def _mcp_name(name: str) -> tuple[str, str]:
+def mcp_name(name: str) -> tuple[str, str]:
     """(server key, tool) of an `mcp__<server>__<tool>` name."""
     _, server, tool = (name.split("__", 2) + ["", ""])[:3]
     return server_key(server), tool
@@ -72,7 +72,7 @@ def _snapshot(att: dict) -> list[Item]:
         if not isinstance(name, str):
             continue
         if name.startswith("mcp__"):  # a tool of an MCP server's Startup item
-            server, short = _mcp_name(name)
+            server, short = mcp_name(name)
             if server and short:
                 items.append(Item("mcp", server, f"definition:{short}", "front",
                                   _compact(tool.get("schema") or {}), True))
@@ -96,7 +96,7 @@ def _deferred(att: dict) -> list[Item]:
         # the name and the rest of its line break into tokens at different rates: a part each
         more = len(line) - len(n) if isinstance(line, str) and line.startswith(n) else 0
         if n.startswith("mcp__"):
-            server, short = _mcp_name(n)
+            server, short = mcp_name(n)
             if not server or not short:
                 continue
             kind, name, tool = "mcp", server, f":{short}"
@@ -110,7 +110,7 @@ def _deferred(att: dict) -> list[Item]:
         if not isinstance(n, str):
             continue
         if n.startswith("mcp__"):
-            server, short = _mcp_name(n)
+            server, short = mcp_name(n)
             if server and short:
                 items.append(Item("mcp", server, f"removed:{short}", "rest", 0, False))
         else:

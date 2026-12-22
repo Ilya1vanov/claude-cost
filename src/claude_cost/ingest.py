@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Callable
 
 from . import cache, compact, computed_results, ownership, pricing, sources, spotlight_migration, startup, startup_records
-from .startup_records import server_key
 from .localtime import price_day
 from .spotlights import PROMPT_LIMIT
 from .sql import COMPONENTS, CONTEXT_SQL, NOT_ADVISOR_SQL, compaction_times
@@ -40,7 +39,7 @@ REBUILD_MARKERS = ("explore_dims", "turns", "subagent_compactions_v2", "advisor_
                    "skill_body_link", "mcp_results", "mcp_result_chars", "startup_items", "tool_calls")
 # The number of the latest change that needs transcripts read again, kept in `meta`: raise it for the
 # next one, instead of adding a marker above. A store with none or a lower one re-reads once.
-REREAD = 1
+REREAD = 2
 _REREAD_KEY = "transcripts_read"
 
 RETENTION_DAYS = 60
@@ -139,6 +138,8 @@ def _tool_results(rec: dict, ts: float, is_mcp: Callable[[str], bool]) -> list[t
 
 
 def _tool_uses(rec: dict, ts: float) -> list[tuple]:
+    """(tool_use_id, kind, name, ts, tool) of each call in an assistant record; `tool` is an MCP
+    call's tool, None for the other kinds."""
     content = (rec.get("message") or {}).get("content")
     out = []
     for blk in content if isinstance(content, list) else []:
@@ -148,11 +149,12 @@ def _tool_uses(rec: dict, ts: float) -> list[tuple]:
         if name == "Skill":
             skill = (blk.get("input") or {}).get("skill")
             if isinstance(skill, str) and skill:
-                out.append((str(blk["id"]), "skill", skill, ts))
+                out.append((str(blk["id"]), "skill", skill, ts, None))
         elif isinstance(name, str) and name.startswith("mcp__") and name.count("__") >= 2:
-            out.append((str(blk["id"]), "mcp", server_key(name[5:].split("__")[0]), ts))
+            server, tool = startup_records.mcp_name(name)
+            out.append((str(blk["id"]), "mcp", server, ts, tool or None))
         elif isinstance(name, str) and name and not name.startswith("mcp__"):  # a built-in tool: one use per distinct call id
-            out.append((str(blk["id"]), "tool", name, ts))
+            out.append((str(blk["id"]), "tool", name, ts, None))
     return out
 
 _SURFACES = {"cli": "CLI", "claude-desktop": "Desktop", "sdk-cli": "SDK"}
@@ -178,7 +180,7 @@ class Parsed:
     startup: list[tuple] = field(default_factory=list)  # (startup_records.Item, ts); ts 0 = from the Stream's start
     tools_seen: bool = False  # a full tool snapshot was read since the last boundary: a later one is ignored
     builtins_seen: bool = False  # one was read at all: later ones add no built-in tools
-    uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts)
+    uses: list[tuple] = field(default_factory=list)  # (tool_use_id, kind, name, ts, tool)
     results: list[tuple] = field(default_factory=list)  # (tool_use_id, ts, characters) of MCP tool_results
     commands: list[tuple] = field(default_factory=list)  # (uuid, ts, name): typed slash commands
     skill_bodies: set[str] = field(default_factory=set)  # parentUuids of isMeta records: a typed command's skill body
@@ -1102,9 +1104,12 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                 _store_startup(conn, stem, agent, parsed.startup + (
                     [(startup_records.Item("prompt", "first prompt", "text", "rest", parsed.prompt_chars, False), 0.0, None)]
                     if parsed.prompt_chars else []), [c[1] for c in parsed.compactions], offset > 0)
-                conn.executemany("INSERT OR IGNORE INTO tool_uses VALUES (?,?,?,?,?,?,?)",
-                                 [(uid, stem, agent, project, k, n, ts)
-                                  for uid, k, n, ts in parsed.uses])
+                conn.executemany(  # a call stored without its tool gets it; the rest of the row stays
+                    "INSERT INTO tool_uses (tool_use_id, stem, agent_id, project, kind, name, ts_epoch, tool) "
+                    "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tool_use_id) DO UPDATE SET tool = excluded.tool "
+                    "WHERE tool_uses.tool IS NULL",
+                    [(uid, stem, agent, project, k, n, ts, tool)
+                     for uid, k, n, ts, tool in parsed.uses])
                 stored_mcp.update(u[0] for u in parsed.uses if u[1] == "mcp")
                 conn.executemany(  # results of MCP calls only: the call is in this batch or stored
                     "INSERT OR REPLACE INTO mcp_results SELECT ?, ?, ?, ?, ? WHERE EXISTS ("

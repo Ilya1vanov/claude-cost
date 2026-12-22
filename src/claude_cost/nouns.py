@@ -468,12 +468,14 @@ class StartupRows(list):
 
 def startup_item_json(r: ItemRow, day: Callable[[float], str]) -> dict:
     part = lambda p: {"name": p.name, "est_tokens": p.tokens, "est_cost": p.cost}
+    tool = lambda p: {**part(p), "uses": p.uses,
+                      "last_used": None if p.last_used is None else day(p.last_used)}
     return {"kind": r.kind, "name": r.name, "est_tokens": r.tokens, "est_tokens_min": r.tokens_min,
             "est_tokens_max": r.tokens_max, "est_cost": r.cost, "est_main_cost": r.main_cost,
             "est_subagent_cost": r.subagent_cost, "loaded": r.loaded, "used": r.used,
             "uses": r.uses, "last_loaded": day(r.last_loaded),
             **({"instructions": part(r.instructions) if r.instructions else None,
-                "tools": [part(t) for t in r.tools]} if r.kind == "mcp" else {})}
+                "tools": [tool(t) for t in r.tools]} if r.kind == "mcp" else {})}
 
 
 def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[[float], str],
@@ -546,7 +548,10 @@ class StartupReport(Report):
         if r.kind != "mcp":
             return []
         parts = ([r.instructions] if r.instructions else []) + list(r.tools)
-        return ["", format_table(PART_COLUMNS, parts)]
+        last_used = lambda p: "—" if p.last_used is None else svc.local_time(p.last_used).date().isoformat()
+        columns = (*PART_COLUMNS, Column("uses", "uses", NUMBER, lambda p: fmt_count(p.uses), 5),
+                   Column("last used", "last_used", NUMBER, last_used, left=True))
+        return ["", format_table(columns, parts)]
 
     def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
         return startup_json(all_rows.ledger, shown, scope.period,

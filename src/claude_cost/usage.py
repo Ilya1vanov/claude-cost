@@ -4,7 +4,9 @@ A use is a Skill tool call or a typed slash command for a skill; a started Subag
 an agent; a call to any of an MCP server's tools; a call for a built-in tool. A Request that only ran
 under a skill (`attributionSkill`) marks the skill's Session as using it but adds no use. A Session
 is the logical Session, so uses in its Subagents count toward it. Calls are counted by distinct tool
-call id. A skill matches with or without its plugin prefix."""
+call id. A skill matches with or without its plugin prefix.
+
+An MCP server's tools are also counted one by one (`mcp_tools`, #265)."""
 from __future__ import annotations
 
 import sqlite3
@@ -49,6 +51,28 @@ class Usage:
             sessions |= self._sessions.get((kind, n), set())
             uses += self._uses.get((kind, n), 0)
         return len(sessions), uses
+
+
+def mcp_tools(conn: sqlite3.Connection, lo: float, hi: float) -> dict[str, dict[str | None, tuple[int, float]]]:
+    """Per MCP server, per tool: (its calls started in [lo, hi), its latest call ever). The tool None
+    holds the calls without a tool name, whose transcript was gone when the name was first stored
+    (#265). Session filters and a root selection narrow all of it."""
+    servers: dict = defaultdict(dict)
+    for r in conn.execute("SELECT name, tool, SUM(ts_epoch >= ? AND ts_epoch < ?) AS n, MAX(ts_epoch) AS last "
+                          "FROM tool_uses WHERE kind = 'mcp' GROUP BY name, tool", (lo, hi)):
+        servers[r["name"]][r["tool"]] = r["n"], r["last"]
+    return servers
+
+
+def tool_use(calls: dict[str | None, tuple[int, float]], tool: str) -> tuple[int | None, float | None]:
+    """(uses, last use) of one tool, from its server's `mcp_tools`. The uses are None, not 0, where a
+    call without a tool name may be one: there is one in the Period, or no use of the tool is known
+    and there is one at all."""
+    uses, last = calls.get(tool, (0, None))
+    unnamed = calls.get(None)
+    if not uses and unnamed and (unnamed[0] or last is None):
+        return None, last
+    return uses, last
 
 
 def session_links(conn: sqlite3.Connection) -> dict[str, str]:

@@ -67,6 +67,8 @@ class PartRow:
     name: str
     tokens: int            # estimated, median per start that loaded it
     cost: float
+    uses: int | None = None          # a tool's calls in the Period; None where unknown, and on the instructions
+    last_used: float | None = None   # epoch of a tool's latest known call, over all time
 
 
 @dataclass
@@ -330,16 +332,17 @@ def report(conn: sqlite3.Connection, lo: float, hi: float, kinds=None) -> Report
             conn.execute(f"DROP TABLE IF EXISTS temp.{table}")
     unaccounted += [(*key, fact[3]) for key, fact in live.items() if lo <= fact[0] < hi and not fact[2]]
     usage = usage_ledger.collect(conn, lo, hi)
+    calls = usage_ledger.mcp_tools(conn, lo, hi)
     rows = []
     for item, main, sub_cost, seen, sessions in items:
         kind, name = names[item]
         if kinds is not None and kind not in kinds:
             continue
         counts = sorted(tokens[item])
-        def part(sub, entry):
-            return PartRow(sub, round(_median(sorted(entry[0]))), entry[1])
+        def part(sub, entry, use=(None, None)):
+            return PartRow(sub, round(_median(sorted(entry[0]))), entry[1], *use)
         parts = mcp.get(item, {})
-        tools = tuple(part(sub, e) for sub, e in sorted(parts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
+        tools = tuple(part(sub, e, usage_ledger.tool_use(calls.get(name, {}), sub)) for sub, e in sorted(parts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
                       if sub is not None)
         instructions = part("instructions", parts[None]) if None in parts else None
         used, uses = usage.of(kind, name) if kind in usage_ledger.KINDS else (None, None)

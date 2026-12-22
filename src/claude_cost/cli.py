@@ -1296,7 +1296,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_started_since(p_startup_list)
     add_sort(p_startup_list, nouns.StartupReport, "default cost", "; sorting happens before --top")
     p_startup_show = add_cmd(
-        p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools. "
+        p_startup_sub, "show", "one Startup item: tokens, cost and use; an MCP server adds its instructions and tools, each "
+        "tool with its uses in the Period and its last use in all history. Uses of — (--json: null) are unknown: "
+        "some calls of the server have no tool name, as their transcript is gone. "
         "A known one with nothing under the Period and filters exits 0, prints no text (--json: zero figures) "
         "and says on stderr when it was last loaded; an unknown name exits 1",
         "claude-cost startup show 'system prompt'",
