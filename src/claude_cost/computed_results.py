@@ -106,9 +106,10 @@ def _read(path: Path, keys: list[str]) -> tuple[int | None, dict[str, Any]]:
                 except Exception:  # unreadable: a miss, and the computed result replaces it
                     pass
             try:
-                for key in found:
+                if found:  # one statement, so one commit however many were read
                     conn.execute("UPDATE computed_results SET last_used = "
-                                 "(SELECT COALESCE(MAX(last_used), 0) + 1 FROM computed_results) WHERE key = ?", (key,))
+                                 "(SELECT COALESCE(MAX(last_used), 0) + 1 FROM computed_results) "
+                                 "WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(list(found)),))
             except sqlite3.Error:  # locked by an ingest: the results are served anyway
                 pass
             return stamp, found

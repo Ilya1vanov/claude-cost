@@ -345,6 +345,22 @@ def test_a_root_selection_has_results_of_its_own(root, db, ran, tmp_path):
     assert service(db, roots=[root.path]).findings() == one
 
 
+def test_reading_a_kept_list_writes_the_store_once(root, db, monkeypatch):
+    _seed(root)
+    ingest_into(db, root)
+    first = service(db).findings()
+    writes = []
+    real = computed_results._open
+
+    def traced(path):
+        conn = real(path)
+        conn.set_trace_callback(lambda sql: sql.startswith("SELECT") or writes.append(sql))
+        return conn
+    monkeypatch.setattr(computed_results, "_open", traced)
+    assert service(db).findings() == first
+    assert len(writes) == 1
+
+
 # --- the stale write ---
 
 def test_a_result_computed_before_an_ingest_is_never_stored_as_current(root, db, monkeypatch):
