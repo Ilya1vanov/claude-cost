@@ -274,6 +274,8 @@ def test_the_limits_choose_what_is_printed_and_the_file_keeps_the_rest(skill, ro
     assert "plugin/kit" in out and "kit:part-0" not in out  # small parts, large together
     for item in ("skill/big-busy", "skill/small", "skill/kit:part-0"):
         assert item not in out and found[item][7] == "outside the limits"
+    assert "Limits used: more than 100 tokens, fewer than 3 uses" in out
+    assert "more than 100 tokens, fewer than 3 uses" in skill.read("review.md")
     assert "big-busy" in select(skill, 100, 4)[0]
     assert "big-idle" not in select(skill, 5000, 4)[0]
 
@@ -318,7 +320,8 @@ def test_a_session_that_loaded_another_roots_config_is_skipped(skill, root, tmp_
           mcp_listing_line("2026-10-29T14:00:00Z", {"theirsrv": "x" * 900}),
           instructions_line("2026-10-29T14:00:00Z", {f"{other.path}/CLAUDE.md": "Theirs."}))
     out, found = select(skill, *ALL, "--root", "claude")
-    assert "theirsrv" not in out  # nor named as left out
+    assert "theirsrv" not in out + skill.read("review.md")  # nor named as left out
+    assert "skill/foreign" not in skill.read("review.md")
     assert "skill/skill-00" in found
     assert not {"skill/foreign", "skill/theirs", f"instructions/{other.path}/CLAUDE.md"} & set(found)
     assert "skill/theirs" in select(skill, *ALL)[1]  # both roots

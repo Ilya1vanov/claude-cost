@@ -9,7 +9,6 @@ disable-model-invocation: true
 The Startup context is what Claude Code loads into every Session before any use. Find the items that are large and little used, recommend what to do with each, and let the user decide.
 
 Copy this checklist into your reply and tick each step when it is done. Do the steps in order.
-
 - [ ] 1. Set up
 - [ ] 2. Start the "before" Session
 - [ ] 3. List the items and select those within the limits
@@ -46,9 +45,7 @@ Read no Data root before the user has picked it: another one may be a different 
 | Last change to the Claude Code config (skills, Plugins, MCP servers, settings, instruction files): a date or time | none: skip |
 | Usual permission mode (`manual`, `auto`, `acceptEdits` or `plan`) | the one this session is in; the cost of deny rules depends on it |
 
-Say too that both limits must hold, that an item whose use can't be seen, such as an instruction file, only has to pass the first, and that the rest stays in a file.
-
-**The root filter** is `--root <name>`, unless the user picked all. Add it to every `ingest`, `startup` and `extensions` command below. Done when the user has answered and you know the folder.
+Say too that both limits must hold, that an item whose use can't be seen, such as an instruction file, only has to pass the first, and that the rest stays in a file. **The root filter** is `--root <name>`, unless the user picked all. Add it to every `ingest`, `startup` and `extensions` command below. Done when the user has answered and you know the folder.
 
 ## 2. Start the "before" Session
 
@@ -132,7 +129,9 @@ for key in VIEWS:
         uses = {t["name"]: t["uses"] for t in whole.get("tools", [])}
         for tool in row.get("tools", []):
             tool["uses"] = uses[tool["name"]]
-    gone += period.values()
+    alien = listing(key, "--since", since, *(a for s in mixed for a in ("--session", s)))[key] if mixed else []
+    alien = {ident(r): r["loaded"] for r in alien}  # its Sessions among the mixed ones: when all are, it is not the user's
+    gone += [r for r in period.values() if alien.get(ident(r)) != r["loaded"]]
     days.update(last_uses(key))
 items, plugins = found["items"], found["plugins"]
 # MCP tools: those whose use is unknown, per server and per Plugin, and groups by name prefix
@@ -178,7 +177,8 @@ for row in every:
 rest = [r for r in every if not r["selected"]]
 for key in VIEWS:
     (folder / f"{key}.json").write_text(json.dumps(found[key]))
-lines = [f"# Startup items, {items['period']['start'][:10]} to {items['period']['end'][:10]}"]
+limits = f"more than {min_tokens} tokens, fewer than {max_uses} uses"
+lines = [f"# Startup items, {items['period']['start'][:10]} to {items['period']['end'][:10]}, limits: {limits}"]
 number = 0
 for kind in KINDS:
     group = [r for r in every if ident(r).split("/", 1)[0] == kind]
@@ -210,16 +210,15 @@ for item in items["items"]:  # tool groups, for wildcard rules; and what the den
 print(f"\nUnaccounted tokens, in no item: ~{items['est_unaccounted_tokens']} per start")
 print(f"Outside the limits: {len(rest)} rows, ~{size(r for r in rest if 'plugin' not in r)} tokens in items")
 week_ago = str(date.fromisoformat(items["period"]["end"][:10]) - timedelta(days=7))
-recent = [r["name"] for r in gone if r.get("kind") == "mcp" and r["est_tokens"] > min_tokens and r["last_loaded"] >= week_ago
-          and {s["session"] for s in ask("startup", "show", ident(r), "--by", "session", "--since", since, *filters)} - mixed]
+recent = [r["name"] for r in gone if r.get("kind") == "mcp" and r["est_tokens"] > min_tokens and r["last_loaded"] >= week_ago]
 print(f"Left out, no longer loaded: {len(gone)} rows; large MCP servers among them that "
       f"a Session loaded in the last 7 days: {', '.join(recent) or 'none'}")
-print(f"{len(every) - len(rest)} of {len(every)} rows selected; review file: {folder / 'review.md'}")
+print(f"Limits used: {limits}\n{len(every) - len(rest)} of {len(every)} rows selected; review file: {folder / 'review.md'}")
 ```
 
 Run `uv run --no-project python <folder>/rows.py claude-cost <folder> 30d <tokens> <uses>`, then the root filter and, when the user gave the time of a config change, `--started-since <time>`. It runs one listing per day to date the last uses, which can take several minutes: give it your longest timeout, or run it in the background.
 
-It lists what the newest Session of each Project loads, so items the user has removed drop out, as do instruction files no longer on disk, and counts use over the whole Period. `<folder>/review.md` gets every row; it prints only the **selected** ones, those within the limits, and steps 4 to 6 cover only these. Read what it prints; leave the files out of your context.
+It lists what the newest Session of each Project loads, so items the user has removed drop out, as do instruction files no longer on disk, and counts use over the whole Period. `<folder>/review.md` gets every row; it prints only the **selected** ones, those within the limits, and steps 4 to 6 cover only these. Read what it prints; leave the files out of your context. When `Limits used` is not what the user chose, run it again with the right numbers.
 A one-prompt Session can miss an MCP server that connects late. When it names a left-out server that the user still has (`claude mcp list`, with the prefix of step 2), start the "before" Session once more, `ingest` and run it again. A server still left out is off by default: name it in step 6. Done when it prints the review file's path.
 
 ## 4. Find out what each selected item was used for
