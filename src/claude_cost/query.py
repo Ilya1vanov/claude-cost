@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass, field
 import calendar
-from typing import Callable, Iterable, NamedTuple, Sequence
+from typing import Callable, Collection, Iterable, NamedTuple, Sequence
 from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -797,12 +797,19 @@ class QueryService:
         return compact_mod.stored(self._conn, key) or compact_mod.analyze(self._conn, self._table, min_sample, step)
 
     def _computed(self, method: str, args: list, compute: Callable):
-        """The computed result of this query, or `compute()` stored for the next one. The key holds
-        what the figures depend on besides the data; Spotlights and `top_n` are not among it."""
+        """The computed result of this query, or `compute()` stored for the next one."""
+        return computed_results.fetch(self._conn, self._computed_key(method, args), compute)
+
+    def _computed_key(self, method: str, args: list, inputs: dict | None = None) -> str:
+        return computed_results.key(method, args, inputs or self._computed_inputs())
+
+    def _computed_inputs(self) -> dict:
+        """What a computed result depends on besides the data and its own arguments, for its key;
+        Spotlights and `top_n` are not among it."""
         inputs = {"roots": self._roots, "filters": dataclasses.asdict(self._filters), "zone": zone_in_effect(self._tz),
                   "prices": pricing.fingerprint(self._table), "compare": self._compare_model,
                   "thresholds": {n: self._threshold(n) for n in findings_mod.all_thresholds()}}
-        return computed_results.fetch(self._conn, computed_results.key(method, args, inputs), compute)
+        return inputs
 
     def _threshold(self, name: str) -> int:
         return self._thresholds.get(name, findings_mod.all_thresholds()[name].default)
@@ -1500,19 +1507,26 @@ class QueryService:
 
     def findings(self, since: date | None = None, until: date | None = None,
                  progress: Callable[[str, float | None], None] = quiet,
-                 within: QueryService | None = None) -> list[findings_mod.Finding]:
-        """Every Drain, then every Opportunity, over requests from `since` up to `until` (all history
+                 within: QueryService | None = None,
+                 only: Collection[str] | None = None) -> list[findings_mod.Finding]:
+        """Every Drain, then every Opportunity (`only`: those with these ids), over requests from `since` up to `until` (all history
         when None). Each is a local day, counted whole, or a `datetime`, an exact moment that is
         left out at the end. Findings overlap: never sum their avoidable figures.
 
         `within` is a service on the same Data roots narrowed by Session filters. The detectors still
         read everything here, so nothing learned or judged by history is filtered (ADR-0021); each
-        finding then covers only the Requests `within` counts, and has no detail or table."""
+        finding then covers only the Requests `within` counts, and has no detail or table.
+
+        Each finding is a computed result of its own, and only the detectors with none run."""
         lo, hi = self._finding_bounds(since, until)
         window = [lo, hi, findings_mod.LOOK_BACK_DAYS]
-        args = window if within is None else [*window, dataclasses.asdict(within._filters)]
-        return self._computed("findings", args, lambda: self._detect(
-            findings_mod.all_findings(), lo, hi, progress, None if within is None else within.request_ids()))
+        if within is not None:
+            window.append(dataclasses.asdict(within._filters))
+        inputs = self._computed_inputs()  # the same for every detector
+        defs = {self._computed_key("finding", [d.id, *window], inputs): d
+                for d in findings_mod.all_findings() if only is None or d.id in only}
+        return computed_results.fetch_many(self._conn, list(defs), lambda missing: self._detect(
+            [defs[k] for k in missing], lo, hi, progress, None if within is None else within.request_ids()))
 
     def _finding_bounds(self, since: date | None, until: date | None) -> tuple[float | None, float | None]:
         """`findings`' epoch range; None on a side that is all history."""
@@ -1528,13 +1542,14 @@ class QueryService:
                 only: frozenset[str] | None = None) -> list[findings_mod.Finding]:
         """The findings of `defs` alone: no other detector runs. `only` keeps the covered Requests
         among these ids."""
+        session_filters.require_unfiltered(self._conn)  # a detector may read no learned figure
         progress("Finding Drains and Opportunities", 0.0)
         rows = findings_mod.load_rows(self._conn, self._tz, lo, hi)
         by_id = {r.message_id: r for r in rows}
         ctx = findings_mod.FindingContext(rows, self._thresholds, findings_mod.all_thresholds(),
                                           self._table, self._conn,
-                                          self.compact_thresholds(), self._compare_model,
-                                          median_first_context=cache.median_first_context(self._conn, self._roots),
+                                          self.compact_thresholds, self._compare_model,
+                                          median_first_context=lambda: cache.median_first_context(self._conn, self._roots),
                                           graph=self.graph,
                                           period_start=lo, period_end=hi, roots=self._roots, tz=self._tz)
         found = []
@@ -1558,10 +1573,8 @@ class QueryService:
 
     def finding(self, finding_id: str, since: date | None = None,
                 until: date | None = None) -> findings_mod.Finding:
-        for d in findings_mod.all_findings():
-            if d.id == finding_id:
-                lo, hi = self._finding_bounds(since, until)
-                return self._computed("finding", [finding_id, lo, hi, findings_mod.LOOK_BACK_DAYS], lambda: self._detect([d], lo, hi)[0])
+        for f in self.findings(since, until, only=(finding_id,)):
+            return f
         raise KeyError(finding_id)
 
     def first_request_day(self) -> date | None:

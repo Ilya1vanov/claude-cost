@@ -250,6 +250,13 @@ class FindingDimension(Dimension):
     def titles(self) -> list[str]:
         return [d.title for d in all_findings() if d.kind == self.kind]
 
+    def needs(self, spec: ExploreSpec, every: bool) -> set[str]:
+        """The ids of the findings to load: of this kind, those the filter selects, or all of them
+        for `every` (grouped by, or listing the options) and for a filter on "(none)"."""
+        selected = spec.filters.get(self.key, ())
+        every = every or self.missing in selected
+        return {d.id for d in all_findings() if d.kind == self.kind and (every or d.title in selected)}
+
     def load_with(self, conn, findings, labels, ids=None):
         out: dict[str, list[str]] = {}
         for f in findings() if findings else []:
@@ -621,8 +628,10 @@ def _slice(conn, tz, spec: ExploreSpec, extra: tuple[str, ...] = (), findings=No
     read; `lookup` adds Requests to look up wherever they are, which are never among the items."""
     used = {spec.group, *spec.filters, *extra}
     if findings is not None:  # several finding dimensions share one pipeline run
-        days = spec.judged_range()  # "unused" is judged over the window's first to last day (#272)
-        findings = functools.cache(functools.partial(findings, *days) if days else findings)
+        days = spec.judged_range() or ()  # "unused" is judged over the window's first to last day (#272)
+        judged = frozenset().union(*(DIMENSIONS[k].needs(spec, k == spec.group or k in extra) for k in used
+                                   if isinstance(DIMENSIONS[k], FindingDimension)))
+        findings = functools.cache(functools.partial(findings, *days, only=judged))
     bounds = span(tz, spec, period)
     selected = _items(conn, tz, bounds, only)
     by_id = {i.message_id: i for i in selected}
@@ -750,7 +759,7 @@ def finding_breakdown(conn, tz, finding, roots, by: str,
     filters = {finding.kind: (finding.title,)}
     if roots is not None:
         filters["data_root"] = tuple(str(r) for r in roots)
-    return _split(conn, tz, filters, by, lambda: [finding],
+    return _split(conn, tz, filters, by, lambda **_: [finding],
                   only=[r.message_id for r in finding.requests])
 
 
@@ -786,7 +795,8 @@ def _startup_item_breakdown(conn, tz, period, dim, filters, item) -> tuple[Explo
 
 def requests(conn, tz, spec: ExploreSpec, findings=None, labels=None, period: Period | None = None,
              only: list[str] | None = None) -> list[ExploreRequest]:
-    items, data, _ = _slice(conn, tz, spec, extra=("session", "project", "model"),
+    # a listing of Requests has no group-by: loading one could run detectors for nothing
+    items, data, _ = _slice(conn, tz, replace(spec, group=DEFAULT_GROUP), extra=("session", "project", "model"),
                             findings=findings, labels=labels, period=period, only=only)
     one = lambda key, item: (data[key].get(item.message_id) or [NONE])[0]  # noqa: E731
     return [ExploreRequest(i.message_id, i.ts_epoch, i.day, one("session", i), one("project", i),

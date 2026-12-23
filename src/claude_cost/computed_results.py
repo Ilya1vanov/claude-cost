@@ -28,7 +28,6 @@ LIMIT_BYTES = 64 * 1024 * 1024  # of stored results; the least recently used go 
 LOCK_WAIT_SECONDS = 0.05  # the longest a read waits on a lock held by an ingest
 
 T = TypeVar("T")
-_MISS = object()  # no stored value: none, or one that cannot be read
 
 
 def clear(conn: sqlite3.Connection) -> None:
@@ -51,16 +50,24 @@ def fetch(conn: sqlite3.Connection, key: str, compute: Callable[[], T]) -> T:
     """The stored result for `key`, else `compute()`, which is then stored. `conn` is any connection
     to the store; it is only used to find the file, and is never written. Inside a transaction of
     `conn` its snapshot may be older than the stamp read here, so the result is computed and not kept."""
+    return fetch_many(conn, [key], lambda _: [compute()])[0]
+
+
+def fetch_many(conn: sqlite3.Connection, keys: list[str], compute: Callable[[list[str]], list]) -> list:
+    """`fetch` for several results that share work: the result of each of `keys`, in their order.
+    `compute(missing)` gives those not stored, in the order of `missing`, so that what they share is
+    loaded once. The one stamp is read before any of that, and each is stored only under it."""
     path = _path(conn)
     if path is None or conn.in_transaction:
-        return compute()
-    stamp, stored = _read(path, key)
-    if stored is not _MISS:
-        return stored
-    value = compute()
-    if stamp is not None:
-        _save(path, key, stamp, value)
-    return value
+        return compute(keys) if keys else []
+    stamp, found = _read(path, keys)
+    missing = [k for k in keys if k not in found]
+    if missing:
+        computed = dict(zip(missing, compute(missing)))
+        found |= computed
+        if stamp is not None:
+            _save(path, stamp, computed)
+    return [found[k] for k in keys]
 
 
 def _path(conn: sqlite3.Connection) -> Path | None:
@@ -75,39 +82,46 @@ def _open(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path, timeout=LOCK_WAIT_SECONDS, isolation_level=None)
 
 
-def _read(path: Path, key: str) -> tuple[int | None, Any]:
-    """(stamp, stored value): the stamp to compute under and the value if one is stored and current,
-    else `_MISS`. The stamp is None when the store cannot be read now (then nothing is saved either)."""
+def _read(path: Path, keys: list[str]) -> tuple[int | None, dict[str, Any]]:
+    """(stamp, stored values by key): the stamp to compute under and the values of `keys` that are
+    stored and current. The stamp is None when the store cannot be read now (then nothing is saved either)."""
     try:
         conn = _open(path)
         try:
             stamp = conn.execute("SELECT stamp FROM computed_results_stamp").fetchone()[0]
-            row = conn.execute("SELECT value FROM computed_results WHERE key = ? AND stamp = ?",
-                               (key, stamp)).fetchone()
-            if row is None:
-                return stamp, _MISS
+            found = {}
+            for key in keys:
+                row = conn.execute("SELECT value FROM computed_results WHERE key = ? AND stamp = ?",
+                                   (key, stamp)).fetchone()
+                if row is None:
+                    continue
+                try:
+                    found[key] = decode(row[0])
+                except Exception:  # unreadable: a miss, and the computed result replaces it
+                    pass
             try:
-                value = decode(row[0])
-            except Exception:  # unreadable: a miss, and the computed result replaces it
-                return stamp, _MISS
-            try:
-                conn.execute("UPDATE computed_results SET last_used = "
-                             "(SELECT COALESCE(MAX(last_used), 0) + 1 FROM computed_results) WHERE key = ?", (key,))
-            except sqlite3.Error:  # locked by an ingest: the result is served anyway
+                for key in found:
+                    conn.execute("UPDATE computed_results SET last_used = "
+                                 "(SELECT COALESCE(MAX(last_used), 0) + 1 FROM computed_results) WHERE key = ?", (key,))
+            except sqlite3.Error:  # locked by an ingest: the results are served anyway
                 pass
-            return stamp, value
+            return stamp, found
         finally:
             conn.close()
     except sqlite3.Error:
-        return None, _MISS
+        return None, {}
 
 
-def _save(path: Path, key: str, stamp: int, value: object) -> None:
-    try:
-        blob = encode(value)
-    except Exception:  # a type this module does not store
-        return
-    if len(blob) > LIMIT_BYTES:
+def _save(path: Path, stamp: int, values: dict[str, object]) -> None:
+    blobs = []
+    for key, value in values.items():
+        try:
+            blob = encode(value)
+        except Exception:  # a type this module does not store
+            continue
+        if len(blob) <= LIMIT_BYTES:
+            blobs.append((key, blob))
+    if not blobs:
         return
     try:
         conn = _open(path)
@@ -119,9 +133,10 @@ def _save(path: Path, key: str, stamp: int, value: object) -> None:
         if now != stamp:  # an ingest changed the data since the stamp was read
             conn.execute("ROLLBACK")
             return
-        conn.execute("INSERT OR REPLACE INTO computed_results VALUES (?, ?, ?, ?, "
-                     "(SELECT COALESCE(MAX(last_used), 0) + 1 FROM computed_results))",
-                     (key, stamp, blob, len(blob)))
+        for key, blob in blobs:
+            conn.execute("INSERT OR REPLACE INTO computed_results VALUES (?, ?, ?, ?, "
+                         "(SELECT COALESCE(MAX(last_used), 0) + 1 FROM computed_results))",
+                         (key, stamp, blob, len(blob)))
         total = conn.execute("SELECT SUM(size) FROM computed_results").fetchone()[0]
         if total > LIMIT_BYTES:
             for old, size in conn.execute("SELECT key, size FROM computed_results ORDER BY last_used").fetchall():

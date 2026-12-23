@@ -194,9 +194,10 @@ class FindingContext:
 
     def __init__(self, rows: list[RequestRow], thresholds: Mapping[str, int],
                  defs: Mapping[str, Threshold], price_table: Mapping | None,
-                 conn: sqlite3.Connection | None = None, compact=None,
+                 conn: sqlite3.Connection | None = None,
+                 compact: Callable[[], object] = lambda: None,
                  compare_model: str = DEFAULT_COMPARE_MODEL, *,
-                 median_first_context: float | None, graph=None,
+                 median_first_context: Callable[[], float | None], graph=None,
                  period_start: float | None = None, period_end: float | None = None,
                  roots: tuple[str, ...] | None = None, tz: tzinfo | None = None):
         self.rows = rows
@@ -204,16 +205,26 @@ class FindingContext:
         self.roots = roots  # the root selection (None = all): baselines learned from history cover only it
         # the Period's own bounds (end exclusive); None on a side that is all history
         self.period_start, self.period_end = period_start, period_end
-        # lifetime, not per Period; None when the store has not stored it (Cold resume then reports nothing)
-        self.median_first_context = median_first_context
+        # the learned figures are loaded when a detector first asks, each on its own
+        self._median_first_context, self._compact = median_first_context, compact
         if graph is None and conn is not None:
             graph = session_graph.load(conn)
         self.graph = graph  # session_graph.SessionGraph: how Transcripts group into Sessions
         self.conn = conn  # for detectors that need data beyond requests (e.g. Startup items)
-        self.compact = compact  # compact.CompactAnalysis: learned Compact thresholds
         self.price_table = price_table
         self.compare_model = compare_model  # model the Fable usage Opportunity prices against
         self._thresholds, self._defs = thresholds, defs
+
+    @cached_property
+    def median_first_context(self) -> float | None:
+        """Lifetime, not per Period; None when the store has not stored it (Cold resume then reports
+        nothing)."""
+        return self._median_first_context()
+
+    @cached_property
+    def compact(self):
+        """compact.CompactAnalysis: the learned Compact thresholds."""
+        return self._compact()
 
     @cached_property
     def bare_subagent(self):

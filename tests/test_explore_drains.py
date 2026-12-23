@@ -110,7 +110,7 @@ def test_the_other_findings_cover_the_same_requests_in_a_range_as_over_all_time(
 
 def test_one_page_finds_once(svc, monkeypatch):
     calls, real = [], svc.findings
-    monkeypatch.setattr(svc, "findings", lambda *a: calls.append(a) or real(*a))
+    monkeypatch.setattr(svc, "findings", lambda *a, **kw: calls.append(a) or real(*a, **kw))
     opportunity = next(d.title for d in findings.all_findings() if d.kind == "opportunity")
     svc.explore(spec("drain", opportunity=opportunity))
     assert calls == [(date(2026, 10, 24), date(2026, 10, 30))]

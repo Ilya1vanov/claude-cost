@@ -21,6 +21,7 @@ from .progress import quiet
 from .projects import in_worktree_folder, project_key, short_names
 from .localtime import ALL_TIME
 from .query import CUSTOM_MODE, DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PERIOD_MODES, Period, resolve_periods
+from .findings import all_findings
 from .findings.core import DRAIN, OPPORTUNITY, format_avoidable
 from .roots import DataRootInfo
 from .session_filters import Project, SessionFilters
@@ -154,6 +155,10 @@ class Report:
     def ident(self, r) -> tuple[str, str]:
         """The `(kind, name)` a `show` name resolves to; nouns without kinds use `("", name)`."""
         raise NotImplementedError
+
+    def show_rows(self, svc, scope: Scope, item: str, progress) -> list:
+        """The rows `show <item>` looks in: all of them, unless the noun can read one item alone."""
+        return self.rows(svc, scope, progress)
 
     @staticmethod
     def row_json(r) -> dict:
@@ -340,11 +345,11 @@ class DrainsReport(Report):
         Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions)),
     )
 
-    def rows(self, svc, scope: Scope, progress) -> list[DrainLine]:
+    def rows(self, svc, scope: Scope, progress, only: tuple[str, ...] | None = None) -> list[DrainLine]:
         """The findings covering a counted Request (`known`: all); all of them in all time without
         Session filters."""
         since, until = scope.bounds
-        found = svc.findings(since, until, progress=progress, within=scope.selection)
+        found = svc.findings(since, until, progress=progress, within=scope.selection, only=only)
         rows = [DrainLine(f.id, f.kind, f.title, f.attributed, f.avoidable, f.avoidable_high, f.estimated,
                           len(f.requests), len(f.sessions), f)
                 for kind in (DRAIN, OPPORTUNITY) for f in found if f.kind == kind]
@@ -354,8 +359,12 @@ class DrainsReport(Report):
         listed.known = rows
         return listed
 
+    def show_rows(self, svc, scope: Scope, item: str, progress) -> list[DrainLine]:
+        return self.rows(svc, scope, progress, only=(item,))  # no other detector runs
+
     def find(self, svc, item: str, rows: list):
-        return super().find(svc, item, getattr(rows, "known", rows))
+        found = resolve(item, [("", d.id) for d in all_findings()], ())  # every id, run or not
+        return found if isinstance(found, Miss) else next(r for r in getattr(rows, "known", rows) if r.id == item)
 
     def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
         if all_rows:
@@ -389,7 +398,7 @@ class DrainsReport(Report):
         it has some in all time."""
         if r.requests or (scope.period == ALL_TIME and not scope.filters.narrows):
             return None
-        ever = next(f for f in svc.findings() if f.id == r.id).requests
+        ever = svc.finding(r.id).requests
         if not ever:
             return None
         return nothing_note(svc, scope, r.id, "has no Requests", "last active", max(c.ts for c in ever))
@@ -1303,7 +1312,7 @@ def run_show(report: Report, item: str, *, open_service: Callable[[Any], Any], n
             svc, scope = open_scope(report, progress, open_service=open_service, now=now, preset=preset,
                                     since=since, until=until, kinds=None, sorts=(),
                                     selected=selected, err=err, model=item, verb="show", values=filters)
-            rows = report.rows(svc, scope, progress)
+            rows = report.show_rows(svc, scope, item, progress)
             row, empty = report.find(svc, item, rows), None
             if isinstance(row, Miss) and row.exit_code == 1 and type(report).emptied is not Report.emptied:
                 row, empty = _find_in_store(report, item, svc, scope, open_service, progress)

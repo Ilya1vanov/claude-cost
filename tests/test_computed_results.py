@@ -20,6 +20,7 @@ from helpers import DataRoot, DesktopStore, prompt_snapshot_line, req
 T = "2026-10-29T10:0{}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
 STARTUP = ExploreSpec("startup_item")
+DETECTORS = len(findings.all_findings())  # each keeps a result of its own
 
 
 def _seed(root, session="s1", extra=()):
@@ -80,7 +81,7 @@ def warm(db):
     svc.startup(WEEK)
     svc.explore(STARTUP)
     svc.close()
-    assert len(rows(db)) == 3
+    assert len(rows(db)) == DETECTORS + 2  # and the Startup report, and Explore
 
 
 # --- hits ---
@@ -94,8 +95,8 @@ def test_a_second_identical_query_runs_no_detector(root, db, ran):
     ran.clear()
     assert service(db).findings() == first
     assert ran == []
-    assert service(db).finding("cold-resume") == service(db).finding("cold-resume")
-    assert ran == ["cold-resume"]  # the first call of it computed; the second did not
+    assert service(db).finding("cold-resume") == first[0]
+    assert ran == []  # the list kept it
 
 
 def test_the_cached_result_equals_the_fresh_one_types_included(root, db):
@@ -103,7 +104,7 @@ def test_the_cached_result_equals_the_fresh_one_types_included(root, db):
     ingest_into(db, root)
     fresh = [service(db).findings(), service(db).startup(WEEK), service(db).explore(STARTUP)]
     again = [service(db).findings(), service(db).startup(WEEK), service(db).explore(STARTUP)]
-    assert len(rows(db)) == 3
+    assert len(rows(db)) == DETECTORS + 2
     assert again == fresh
     for a, b in zip(fresh, again):
         assert type(a) is type(b)
@@ -190,10 +191,10 @@ def test_equal_queries_with_other_spelling_share_a_result(root, db, ran):
     svc = service(db)
     a = svc.startup(WEEK, ("system", "tool"))
     assert ran == [] and a == svc.startup(WEEK, ("tool", "system", "system"))
-    assert len(rows(db)) == 2
+    assert len(rows(db)) == DETECTORS + 1
     from claude_cost import startup
     assert svc.startup(WEEK, startup.KINDS) == svc.startup(WEEK)
-    assert len(rows(db)) == 3
+    assert len(rows(db)) == DETECTORS + 2
 
 
 def test_without_a_timezone_the_systems_zone_is_in_the_key(root, db, ran, monkeypatch):
@@ -210,7 +211,7 @@ def test_without_a_timezone_the_systems_zone_is_in_the_key(root, db, ran, monkey
         time.tzset()
         service(db, timezone=None).findings()
         assert ran
-        assert len(rows(db)) == 2
+        assert len(rows(db)) == 2 * DETECTORS
     finally:
         monkeypatch.delenv("TZ")
         time.tzset()
@@ -318,7 +319,7 @@ def test_subagent_metadata_that_arrives_later_clears(root, db):
     ingest_into(db, root)
     warm(db)
     ingest_into(db, root)
-    assert len(rows(db)) == 3  # nothing changed
+    assert len(rows(db)) == DETECTORS + 2  # nothing changed
     sub.with_name("agent-a1.meta.json").write_text(json.dumps({"agentType": "general-purpose"}))
     ingest_into(db, root)
     assert rows(db) == []
@@ -347,7 +348,7 @@ def test_a_root_selection_has_results_of_its_own(root, db, ran, tmp_path):
     conn.close()
     both = service(db).findings()
     one = service(db, roots=[root.path]).findings()
-    assert one != both and len(rows(db)) == 2
+    assert one != both and len(rows(db)) == 2 * DETECTORS
     assert service(db, roots=[root.path]).findings() == one
 
 
@@ -389,7 +390,7 @@ def test_a_read_neither_fails_nor_waits_while_an_ingest_holds_the_lock(root, db)
         miss = service(db).startup(WEEK)  # the result cannot be saved
         assert time.monotonic() - start < 1.0
         assert hit and miss.rows is not None
-        assert len(rows_while_locked(db)) == 1
+        assert len(rows_while_locked(db)) == DETECTORS
     finally:
         holder.execute("ROLLBACK")
         holder.close()
