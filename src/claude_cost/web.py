@@ -91,13 +91,13 @@ def create_app(service_factory: Callable[..., QueryService],
                update_available: Callable[[], Release | None] | None = None,
                roots: Callable[[], Sequence[DataRootInfo]] | None = None,
                manage_roots: RootManager | None = None) -> Flask:
-    """`service_factory` is called per request; with `roots` (the configured Data roots, read per request)
-    it gets the selected roots (a list, in config order; None when no `root` parameter picks a subset),
-    else no argument. The selection is the repeated `root=<name>` query parameter; names that are not
-    configured are ignored, and none left means every root. `refresh` runs ingest: on page load when the
-    last ingest is older than the refresh_stale_seconds setting (60 s), and on POST /refresh (the Refresh button).
-    `manage_roots` (add, rename, remove; each raises RootError when it refuses) turns on POST /roots/add,
-    /roots/rename and /roots/remove and the matching controls in the header panel."""
+    """`service_factory` is called once per request (and again after an ingest); with `roots` (the configured
+    Data roots, read per request) it gets the selected roots (a list, in config order; None when no `root`
+    parameter picks a subset), else no argument. The selection is the repeated `root=<name>` query parameter;
+    names that are not configured are ignored, and none left means every root. `refresh` runs ingest: on page
+    load when the last ingest is older than the refresh_stale_seconds setting (60 s), and on POST /refresh
+    (the Refresh button). `manage_roots` (add, rename, remove; each raises RootError when it refuses) turns on
+    POST /roots/add, /roots/rename and /roots/remove and the matching controls in the header panel."""
     app = Flask(__name__)
 
     @app.before_request
@@ -155,31 +155,29 @@ def create_app(service_factory: Callable[..., QueryService],
                 "all_roots_selected": len(chosen) == len(roots()), "can_manage_roots": manage_roots is not None}
 
     def service_factory() -> QueryService:
-        if roots is None:
-            svc = make_service()
-        else:
-            chosen = selected_roots()
-            svc = make_service(None if len(chosen) == len(roots()) else chosen)
-        g.setdefault("services", []).append(svc)
-        return svc
+        """The request's one query service, so the page and its label helpers load things once."""
+        if "service" not in g:
+            if roots is None:
+                g.service = make_service()
+            else:
+                chosen = selected_roots()
+                g.service = make_service(None if len(chosen) == len(roots()) else chosen)
+        return g.service
 
     @app.teardown_appcontext
-    def close_services(_exc):
-        for svc in g.pop("services", []):
-            svc.close()
-
-    def helper_service() -> QueryService:
-        """One service per request for the label helpers, so they share a single rollup."""
-        if "helper_service" not in g:
-            g.helper_service = service_factory()
-        return g.helper_service
+    def close_service(_exc=None):
+        """Also after an ingest within a request: nothing loaded before it may be served."""
+        if service := g.pop("service", None):
+            service.close()
+        g.pop("session_labels", None)
+        g.pop("project_names", None)
 
     @app.template_global()
     def session_label(session_id: str, link: bool = True, period: Period | None = None) -> Markup:
         """A Session by its label, the id on hover; linked to its Session page unless `link` is off.
         With `period`, the page also shows the Session's spend in that Period."""
         if "session_labels" not in g:
-            g.session_labels = helper_service().session_labels()
+            g.session_labels = service_factory().session_labels()
         label, sid = escape(g.session_labels.get(session_id, session_id)), escape(session_id)
         if not link or session_id not in g.session_labels:  # unknown to the store: nothing to open
             return Markup(f'<span class="id" title="{sid}">{label}</span>')
@@ -200,7 +198,7 @@ def create_app(service_factory: Callable[..., QueryService],
     def project_name(key: str) -> str:
         """A project by its display name, the key when it has none."""
         if "project_names" not in g:
-            g.project_names = helper_service().project_names()
+            g.project_names = service_factory().project_names()
         return g.project_names.get(key, key)
 
     if manage_roots is not None:
@@ -241,7 +239,7 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.get("/")
     def dashboard():
-        service = helper_service()
+        service = service_factory()
         mode = request.args.get("period", DEFAULT_PERIOD_MODE)
         if mode not in (*PERIOD_MODES, CUSTOM_MODE):
             abort(400, f"period must be one of {', '.join((*PERIOD_MODES, CUSTOM_MODE))}")
@@ -258,14 +256,7 @@ def create_app(service_factory: Callable[..., QueryService],
             resolve_periods(mode, service.today(now()), include_today, custom)
         except ValueError as e:
             abort(400, str(e))
-        if refresh:
-            last = service.last_ingest_epoch()
-            if last is None or now().timestamp() - last > service.stale_after_seconds():
-                refresh()
-                g.pop("helper_service", None)
-                g.pop("session_labels", None)
-                g.pop("project_names", None)
-                service = helper_service()
+        service = page_service()
         today = service.today(now())
         days = service.daily_spend(today - timedelta(days=DASHBOARD_DAYS - 1), today)
         comparison = service.period_comparison(mode, now(), include_today, top_n, custom)
@@ -568,6 +559,7 @@ def create_app(service_factory: Callable[..., QueryService],
             last = service.last_ingest_epoch()
             if last is None or now().timestamp() - last > service.stale_after_seconds():
                 refresh()
+                close_service()
                 service = service_factory()
         return service
 

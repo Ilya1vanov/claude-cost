@@ -1665,17 +1665,21 @@ class QueryService:
         return self._infos
 
     def _build_session_infos(self) -> dict[str, spotlights.SessionInfo]:
-        summaries = self.session_summaries()
+        """In the order of `session_summaries`, without working out its costs."""
+        sids = [r["sid"] for r in self._conn.execute(
+            f"SELECT {SESSION_ID_SQL} AS sid, MIN(r.first) AS first FROM (SELECT session_id, MIN(ts_epoch) AS first "
+            f"FROM requests GROUP BY session_id) r {SESSION_JOIN} GROUP BY sid ORDER BY first, sid")]
+        graph = self.graph
         meta = {r["stem"]: r for r in self._conn.execute("SELECT * FROM session_meta")}
         out = {}
-        for s in summaries:
-            rows = [meta[t] for t in s.transcripts if t in meta]
+        for sid in sids:
+            rows = [meta[t] for t in graph.transcripts(sid) if t in meta]
 
             def vals(col: str, rows=rows) -> tuple[str, ...]:
                 return tuple(r[col] for r in rows if r[col])
-            out[s.session_id] = spotlights.SessionInfo(
-                s.session_id, vals("custom_title"), vals("git_branch"), vals("cwd"),
-                vals("first_prompt"), s.parent_session_id, s.link_kind)
+            out[sid] = spotlights.SessionInfo(
+                sid, vals("custom_title"), vals("git_branch"), vals("cwd"),
+                vals("first_prompt"), *(graph.link(sid) or (None, None)))
         return out
 
     def auto_spotlights_enabled(self) -> bool:
