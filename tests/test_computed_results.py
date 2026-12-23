@@ -369,6 +369,41 @@ def test_a_result_computed_before_an_ingest_is_never_stored_as_current(root, db,
     assert sum(f.attributed for f in new) > sum(f.attributed for f in old)
 
 
+def _ingest_at_each_load(monkeypatch, db, root, times):
+    """An ingest of a new Session lands as each of the first `times` loads of the detectors starts.
+    Returns the loads, one entry each."""
+    loads = []
+    real = findings.load_rows
+
+    def load_rows(*args, **kw):
+        if len(loads) < times:
+            _seed(root, f"later{len(loads)}")
+            ingest_into(db, root)
+        loads.append(1)
+        return real(*args, **kw)
+    monkeypatch.setattr(findings, "load_rows", load_rows)
+    return loads
+
+
+def test_an_ingest_during_the_compute_does_not_mix_kept_findings_with_newer_ones(root, db, monkeypatch):
+    _seed(root)
+    ingest_into(db, root)
+    kept = service(db).finding("cold-resume")
+    _ingest_at_each_load(monkeypatch, db, root, 1)
+    got = service(db).findings()
+    assert got == service(db).findings()
+    assert got[0] != kept
+
+
+def test_ingests_that_keep_landing_cause_one_more_compute_only(root, db, monkeypatch):
+    _seed(root)
+    ingest_into(db, root)
+    service(db).finding("cold-resume")
+    loads = _ingest_at_each_load(monkeypatch, db, root, 10)
+    assert service(db).findings()
+    assert len(loads) == 2
+
+
 # --- locking ---
 
 def test_a_read_neither_fails_nor_waits_while_an_ingest_holds_the_lock(root, db):
