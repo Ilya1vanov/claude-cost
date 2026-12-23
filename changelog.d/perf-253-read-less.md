@@ -5,8 +5,10 @@
 - `today`, the daily cost chart and comparing Periods read only the days they show, so they stay quick as your history grows. Their figures are unchanged.
 - Pages that show Session names load faster: the names are read once per page, without working out costs.
 - `ingest` and `root remove` finish sooner: the first command or page that needs the Compact threshold or the Bare subagent context now works it out, once after each change to the data.
+- `ingest` finishes sooner when little has changed: it no longer opens transcripts that have not grown or shrunk.
 
 ### Fixed
 
 - A command or page with a Data root selection no longer fails with "database is locked" while an ingest is running.
 - The Bare subagent context is updated when Subagent metadata arrives after its transcript.
+- After a transcript shrank to nothing or to a partial line, later runs of `ingest` no longer clear the kept results every time, and no longer skip the start of that transcript if it grows past its old size.

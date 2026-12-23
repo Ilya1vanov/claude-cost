@@ -4,10 +4,10 @@ A Subagent transcript is ingested like a main one but belongs to its parent Sess
 (its `file_stem` is the parent's stem); `subagent_files` marks it and holds its metadata.
 
 Incremental: each transcript is read only from the byte offset where the last run
-stopped (complete lines only). Every copy of a Request is kept in `request_copies`, and the
-owner of a message id is decided across all copies by `ownership.pick_owner`, so an
-appended file never re-adds or doubles a Request. Rows are never deleted when a
-transcript disappears; `rebuild=True` re-reads every transcript that still exists and
+stopped (complete lines only), and not opened while its size is that offset. Every copy of a
+Request is kept in `request_copies`, and the owner of a message id is decided across all copies
+by `ownership.pick_owner`, so an appended file never re-adds or doubles a Request. Rows are never
+deleted when a transcript disappears; `rebuild=True` re-reads every transcript that still exists and
 recomputes all Requests from the kept copies.
 """
 from __future__ import annotations
@@ -1039,30 +1039,32 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         stored_mcp = {r[0] for r in conn.execute("SELECT tool_use_id FROM tool_uses WHERE kind = 'mcp'")}
         found = [(root, _transcripts(root)) for root in roots]
         offsets = {r["path"]: r["offset"] for r in conn.execute("SELECT path, offset FROM ingest_files")}
-        unread = sum(max(0, t[0].stat().st_size - offsets.get(str(t[0]), 0)) for _, ts in found for t in ts)
+        sizes = {str(t[0]): t[0].stat().st_size for _, ts in found for t in ts}
+        unread = sum(max(0, size - offsets.get(path, 0)) for path, size in sizes.items())
+        subagents = {r[0]: tuple(r)[1:] for r in conn.execute(
+            "SELECT path, agent_id, agent_type, is_fork, tool_use_id, parent_agent_id, description "
+            "FROM subagent_files")}
         read = 0
         for root, transcripts in found:
             for path, project, stem, sub in transcripts:
                 if sub is not None:  # Subagent metadata may be written after the transcript
                     is_fork = 1 if sub.get("isFork") is True or sub.get("agentType") == "fork" else 0
-                    was = conn.execute("SELECT agent_id, agent_type, is_fork, tool_use_id, parent_agent_id, description "
-                                       "FROM subagent_files WHERE path = ?", (str(path),)).fetchone()
+                    was = subagents.get(str(path))
                     sub_row = (sub["agent_id"], _str(sub, "agentType"), is_fork, _str(sub, "toolUseId"),
-                            _str(sub, "parentAgentId"), _str(sub, "description"))
-                    if tuple(was or ()) != sub_row:
+                               _str(sub, "parentAgentId"), _str(sub, "description"))
+                    if was != sub_row:
                         results_stale = True  # Subagent metadata is data the results use
-                    if was is not None and (was[0], was[2]) != (sub_row[0], is_fork):
-                        # its Stream's facts (whether it is a fork) change though its transcript did not
-                        startup_streams.update({(stem, was[0]), (stem, sub["agent_id"])})
-                    conn.execute(
-                        "INSERT OR REPLACE INTO subagent_files VALUES (?,?,?,?,?,?,?)",
-                        (str(path), sub["agent_id"], _str(sub, "agentType"), is_fork,
-                         _str(sub, "toolUseId"), _str(sub, "parentAgentId"),
-                         _str(sub, "description")))
-                row = conn.execute("SELECT offset FROM ingest_files WHERE path = ?",
-                                   (str(path),)).fetchone()
-                offset = row["offset"] if row else 0
-                if path.stat().st_size < offset:  # truncated or replaced: read it afresh
+                        if was is not None and (was[0], was[2]) != (sub_row[0], is_fork):
+                            # its Stream's facts (whether it is a fork) change though its transcript did not
+                            startup_streams.update({(stem, was[0]), (stem, sub["agent_id"])})
+                        conn.execute("INSERT OR REPLACE INTO subagent_files VALUES (?,?,?,?,?,?,?)",
+                                     (str(path), *sub_row))
+                        subagents[str(path)] = sub_row
+                stored, size = offsets.get(str(path)), sizes[str(path)]  # None: a new transcript
+                if size == stored:
+                    continue
+                offset = stored or 0
+                if size < offset:  # truncated or replaced: read it afresh
                     gone = {r[0] for table in ("web_search_calls", "request_copies")
                             for r in conn.execute(
                                 f"SELECT message_id FROM {table} WHERE path = ?", (str(path),))}
@@ -1074,7 +1076,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                     offset = 0
                     results_stale = True
                 lines, new_offset = _read_new(path, offset)
-                if row and new_offset == offset:
+                if new_offset == stored:  # only a partial line so far
                     continue
                 changed = results_stale = True
                 parsed = _parse_lines(lines, stem, stored_mcp)
@@ -1088,6 +1090,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
                     "ELSE MIN(first_ts_epoch, excluded.first_ts_epoch) END",
                     (str(path), str(root), project, stem, new_offset, first,
                      1 if parsed.relocated else 0))
+                offsets[str(path)] = new_offset
                 conn.executemany("INSERT OR IGNORE INTO transcript_links VALUES (?,?)",
                                  [(str(path), other) for other in parsed.links])
                 _store_copies(conn, path, parsed.reqs)
