@@ -92,10 +92,11 @@ def format_compact(analysis) -> str:
 
 
 def cmd_compact(config: Config, out, err, selected: Sequence[DataRootInfo] | None = None,
-                as_json: bool = False) -> int:
+                as_json: bool = False, clock=None) -> int:
     svc = _service(config, selected)
     _echo_filters(selected if selected is not None else config.roots, err, "Period: all time", svc=svc)
-    analysis = svc.compact_thresholds()
+    with _reporting(err, clock) as progress:
+        analysis = svc.compact_thresholds(progress)
     print(compact_mod.to_json(analysis) if as_json else format_compact(analysis), file=out)
     return 0
 
@@ -1637,7 +1638,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command in ("today", "week", "drains", "compact"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.command == "compact":
-            return cmd_compact(config, out, err, selected, args.json)
+            return cmd_compact(config, out, err, selected, args.json, clock)
         if args.command == "drains":
             return _run_drains(args, config, now_fn, env, err, out, selected, clock)
         return (cmd_today if args.command == "today" else cmd_week)(config, now_fn(), out, err, selected,

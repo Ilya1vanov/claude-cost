@@ -179,3 +179,19 @@ def test_ending_a_step_erases_the_bar_so_a_line_can_follow():
         clock.now += 1
         progress.tick()
         assert err.getvalue() == shown
+
+
+def test_a_slow_compact_analysis_shows_progress_once_on_stderr_only(root, configure):
+    env = configure(root)
+    root.write_transcript("p", "s1", [req("m1", "2026-10-29T10:01:00Z")])
+    assert cli.main(["ingest"], env=env, now=NOW, out=io.StringIO(), err=io.StringIO()) == 0
+
+    def compact():
+        out, err = io.StringIO(), io.StringIO()
+        assert cli.main(["compact", "--json"], env=env, now=NOW, out=out, err=err, clock=Ticking()) == 0
+        return json.loads(out.getvalue()), err.getvalue()
+    first, shown = compact()
+    assert "claude-cost: learning Compact thresholds\n" in shown
+    again, silent = compact()  # read from the store: nothing to wait for
+    assert again == first and "learning" not in silent
+

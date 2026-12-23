@@ -797,15 +797,18 @@ class QueryService:
                                 r["tool_use_id"], r["parent_agent_id"], r["description"],
                                 r["cost"], r["n"]) for r in rows]
 
-    def compact_thresholds(self) -> compact_mod.CompactAnalysis:
+    def compact_thresholds(self, progress: Callable[[str, float | None], None] = quiet
+                           ) -> compact_mod.CompactAnalysis:
         """Compact threshold per model (global fallback), with cost-vs-T curve and payback.
         Learned on first read and kept as a Computed result, per root selection, prices and
         compact settings."""
         session_filters.require_unfiltered(self._conn)
         min_sample, step = self._threshold("compact_min_sample"), self._threshold("compact_step")
         inputs = {"roots": self._roots, "analysis": compact_mod.key(self._table, min_sample, step)}
-        return computed_results.fetch(self._conn, self._computed_key("compact_thresholds", [], inputs),
-                                      lambda: compact_mod.analyze(self._conn, self._table, min_sample, step))
+        def learn():
+            progress("Learning Compact thresholds", None)
+            return compact_mod.analyze(self._conn, self._table, min_sample, step)
+        return computed_results.fetch(self._conn, self._computed_key("compact_thresholds", [], inputs), learn)
 
     def _computed(self, method: str, args: list, compute: Callable):
         """The computed result of this query, or `compute()` stored for the next one."""
