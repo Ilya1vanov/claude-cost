@@ -15,7 +15,7 @@ from claude_cost.explore import ExploreSpec
 from claude_cost.query import Period, QueryService
 from conftest import NOW
 from test_progress import Ticking
-from helpers import DataRoot, DesktopStore, prompt_snapshot_line, req
+from helpers import DataRoot, DesktopStore, compact_line, prompt_snapshot_line, req
 
 T = "2026-10-29T10:0{}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
@@ -402,6 +402,32 @@ def test_ingests_that_keep_landing_cause_one_more_compute_only(root, db, monkeyp
     loads = _ingest_at_each_load(monkeypatch, db, root, 10)
     assert service(db).findings()
     assert len(loads) == 2
+
+
+def test_the_compute_after_an_ingest_groups_transcripts_as_they_are_now(root, db, desktop, monkeypatch):
+    stores = [desktop.path.parent.parent]
+    _seed(root)
+    _seed(root, "s2")
+    root.write_subagent_transcript(
+        "p", "s2", "a1", [req("w-a", T.format(3), input=60_000), req("w-b", T.format(4), cache_read=60_000),
+                          req("w-c", T.format(6), cache_read=60_000)],
+        meta={"agentType": "general-purpose"}, extra_lines=[compact_line("cb", T.format(5), 60_000, 1_000)])
+    ingest_into(db, root, desktop_stores=stores)
+    service(db).finding("cold-resume")
+    merged = []
+    real = findings.all_findings()
+
+    def racing(d):
+        def detect(ctx):
+            if not merged:  # the first compute has loaded its grouping: now s2 becomes part of s1
+                merged.append(1)
+                desktop.write_session("d1", "s1", priorCliSessionIds=["s2"])
+                ingest_into(db, root, desktop_stores=stores)
+            return d.detect(ctx)
+        return replace(d, detect=detect)
+    monkeypatch.setattr(findings, "all_findings", lambda: [racing(d) for d in real])
+    got = service(db).findings()
+    assert got == service(db).findings()
 
 
 # --- locking ---

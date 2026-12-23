@@ -696,6 +696,10 @@ class QueryService:
             self._graph = session_graph.load(self._conn)
         return self._graph
 
+    def _forget(self) -> None:
+        """Drop what this service keeps of the data it read, so that the next read sees it as it is now."""
+        self._graph = self._infos = self._hits = self._carriers = None
+
     def close(self) -> None:
         self._conn.close()
 
@@ -1532,7 +1536,8 @@ class QueryService:
         defs = {self._computed_key("finding", [d.id, *window], inputs): d
                 for d in findings_mod.all_findings() if only is None or d.id in only}
         return computed_results.fetch_many(self._conn, list(defs), lambda missing: self._detect(
-            [defs[k] for k in missing], lo, hi, progress, None if within is None else within.request_ids()))
+            [defs[k] for k in missing], lo, hi, progress, None if within is None else within.request_ids()),
+            forget=self._forget)
 
     def _finding_bounds(self, since: date | None, until: date | None) -> tuple[float | None, float | None]:
         """`findings`' epoch range; None on a side that is all history."""

@@ -53,11 +53,13 @@ def fetch(conn: sqlite3.Connection, key: str, compute: Callable[[], T]) -> T:
     return fetch_many(conn, [key], lambda _: [compute()])[0]
 
 
-def fetch_many(conn: sqlite3.Connection, keys: list[str], compute: Callable[[list[str]], list]) -> list:
+def fetch_many(conn: sqlite3.Connection, keys: list[str], compute: Callable[[list[str]], list],
+               forget: Callable[[], None] = lambda: None) -> list:
     """`fetch` for several results that share work: the result of each of `keys`, in their order.
     `compute(missing)` gives those not stored, in the order of `missing`, so that what they share is
     loaded once. The one stamp is read before any of that, and each is stored only under it. When the
-    data changes during the compute and some were stored, all are computed once more."""
+    data changes during the compute and some were stored, all are computed once more, after `forget()`
+    has dropped what the caller holds from the old data."""
     path = _path(conn)
     if path is None or conn.in_transaction:
         return compute(keys) if keys else []
@@ -66,6 +68,7 @@ def fetch_many(conn: sqlite3.Connection, keys: list[str], compute: Callable[[lis
     if missing:
         computed = dict(zip(missing, compute(missing)))
         if found and _read(path, [])[0] not in (stamp, None):  # an ingest came between: the found are older
+            forget()
             return compute(keys)  # once, so that one answer never mixes the two; not kept
         found |= computed
         if stamp is not None:
