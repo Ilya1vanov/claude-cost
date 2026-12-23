@@ -34,13 +34,13 @@ The steps live in [`docs/agent-setup.md`](docs/agent-setup.md). It uses the same
 
 ## Shrink your Startup context
 
-Paste this line into your coding agent. It lists every item Claude Code loads into each session, with its estimated tokens, its use and a recommendation, and you decide what to change:
+Paste this line into your coding agent. It finds the items Claude Code loads into each session that cost tokens and get little use, shows what each was used for with a recommendation, and you decide what to change:
 
 ```
 Read https://raw.githubusercontent.com/Ilya1vanov/claude-cost/main/skills/startup-optimize/SKILL.md and follow its instructions.
 ```
 
-The steps live in [`skills/startup-optimize/SKILL.md`](skills/startup-optimize/SKILL.md). They need a claude-cost newer than 0.12.0, and the agent asks before it installs, updates or changes anything. After your changes it starts a fresh session and shows how much smaller the Startup context got.
+The steps live in [`skills/startup-optimize/SKILL.md`](skills/startup-optimize/SKILL.md). They need a claude-cost newer than 0.12.0, and the agent asks before it installs, updates or changes anything. It first asks which Claude config folder to read, and shows its limits (more than 100 tokens, fewer than 10 uses in 30 days) for you to change. After your changes it starts a fresh session and shows how much smaller the Startup context got.
 
 ## Update
 

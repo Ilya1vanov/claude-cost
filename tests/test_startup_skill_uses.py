@@ -11,6 +11,7 @@ from helpers import (DataRoot, Req, agent_listing_line, caveat_line, deferred_to
                      slash_command_line, tool_use_line)
 
 NOW = "2026-10-30T12:00:00+00:00"
+LIMITS = ("0", "1000")  # they select every row with a token
 LISTING = skill_listing_line("2026-10-20T10:00:00Z", {n: "Does a thing." for n in (
     "notes", "acme:deploy", "idle")})
 
@@ -62,8 +63,8 @@ def skill(tmp_path, store):
 
 def run(skill, *filters):
     """Steps 3 and 4: the rows, then the lookups. -> (stdout, item -> its snippets)."""
-    for marker in ("rows.py", "uses.py"):
-        done = skill.run(marker, skill.cli, skill.folder, "30d", *filters)
+    for marker, limits in (("rows.py", LIMITS), ("uses.py", ())):
+        done = skill.run(marker, skill.cli, skill.folder, "30d", *limits, *filters)
         assert done.returncode == 0, done.stderr
     batches = "".join(p.read_text() for p in sorted(skill.folder.glob("batch-*.txt")))
     parts = re.split(r"^## (.+)\n", batches, flags=re.M)
@@ -75,8 +76,6 @@ def test_a_skill_is_read_from_its_3_latest_sessions(skill):
     text = snippets["skill/notes"]
     assert "elsewhere" in text and "draft 4" in text and "draft 3" in text
     assert "draft 2" not in text and "draft 1" not in text
-    looked_up = json.loads((skill.folder / "lookups.json").read_text())["skill/notes"]
-    assert looked_up["sessions"] and looked_up["projects"]
 
 
 def test_a_typed_command_an_mcp_tool_an_agent_and_a_subagents_tool_are_found(skill):
@@ -95,30 +94,27 @@ def test_snippets_stay_short_and_the_summary_small(skill):
     assert len(list(skill.folder.glob("batch-*.txt"))) <= 4
 
 
-def test_the_root_and_started_since_filters_narrow_the_snippets(skill):
+def test_another_roots_transcripts_are_never_opened(skill, other):
+    path = other.path / "projects" / "-w-app" / "o1.jsonl"
+    path.unlink()
+    path.mkdir()  # opening it would fail
     assert "elsewhere" not in run(skill, "--root", "claude")[1]["skill/notes"]
-    text = run(skill, "--started-since", "2026-10-26")[1]["skill/notes"]
-    assert "elsewhere" in text and "draft" not in text
 
 
-def test_a_missing_transcript_is_said_to_be_gone(skill, root):
+def test_only_selected_items_get_snippets(skill):
+    for limits in (("0", "5"), ("5000", "1000")):  # notes has 5 uses
+        done = skill.run("rows.py", skill.cli, skill.folder, "30d", *limits)
+        assert done.returncode == 0, done.stderr
+        done = skill.run("uses.py", skill.cli, skill.folder, "30d")
+        assert done.returncode == 0, done.stderr
+        assert "skill/notes" not in done.stdout + "".join(p.read_text() for p in skill.folder.glob("batch-*.txt"))
+
+
+def test_a_used_item_with_no_transcript_left_is_named(skill, root):
     (root.path / "projects" / "-w-app" / "s5.jsonl").unlink()
-    for n in range(1, 5):
-        (root.path / "projects" / "-w-app" / f"s{n}.jsonl").unlink()
-    (skill.folder.parent / "other" / "projects" / "-w-app" / "o1.jsonl").unlink()
     out, snippets = run(skill)
-    assert "skill/notes: transcript gone" in out
-    assert "mcp/git_hub: transcript gone" in out
-    assert "skill/notes" not in snippets
+    assert "mcp/git_hub: no transcript found" in out and "mcp/git_hub" not in snippets
     assert "tool/WebFetch" in snippets  # its Subagent's transcript is still there
-
-
-def test_a_use_with_every_transcript_present_but_no_call_is_not_called_gone(skill, root):
-    run(skill)
-    path = root.path / "projects" / "-w-app" / "s5.jsonl"
-    path.write_text("".join(ln for ln in path.read_text().splitlines(keepends=True) if "create_issue" not in ln))
-    out, snippets = run(skill)
-    assert "mcp/git_hub: no Session found" in out
 
 
 def test_check_names_a_used_item_with_no_used_for(skill):
@@ -131,8 +127,7 @@ def test_check_names_a_used_item_with_no_used_for(skill):
         written = {k: {n: v for n, v in c.items() if not (n == "used_for" and k in missing)}
                    for k, c in cells.items()}
         (skill.folder / "cells.json").write_text(json.dumps(written))
-        assert skill.run("rows.py", skill.cli, skill.folder, "30d").returncode == 0
-        assert skill.run("merge.py", skill.folder).returncode == 0
+        assert skill.run("rows.py", skill.cli, skill.folder, "30d", *LIMITS).returncode == 0
         done = skill.run("check.py", skill.folder)
         assert done.returncode == code, done.stdout + done.stderr
         for item in missing:
@@ -140,52 +135,11 @@ def test_check_names_a_used_item_with_no_used_for(skill):
         assert "skill/idle" not in done.stderr
 
 
-def test_a_subagents_transcript_does_not_stand_for_its_sessions(skill, root):
-    (root.path / "projects" / "-w-app" / "s5.jsonl").unlink()
-    out, snippets = run(skill)
-    assert "mcp/git_hub: transcript gone" in out
-    assert "tool/WebFetch" in snippets
-
-
 def test_a_line_separator_inside_a_call_does_not_lose_it(skill, root):
     path = root.path / "projects" / "-w-app" / "s4.jsonl"
     text = path.read_text().replace("draft 4", "draft\u20284")
     path.write_text(text, encoding="utf-8")
     assert "draft 4" in run(skill)[1]["skill/notes"]
-
-
-GONE_NOTE = "newest transcripts gone"
-
-
-def test_newest_transcripts_gone_is_said_when_older_ones_stand_in(skill, root):
-    (root.path / "projects" / "-w-app" / "s4.jsonl").unlink()
-    out, snippets = run(skill)
-    assert "draft 2" in snippets["skill/notes"] and GONE_NOTE in snippets["skill/notes"]
-    assert f"skill/notes: {GONE_NOTE}" in out
-    assert GONE_NOTE not in snippets["tool/WebFetch"]  # s4 did not use it
-
-
-def test_an_older_transcript_gone_is_not_mentioned(skill, root):
-    (root.path / "projects" / "-w-app" / "s1.jsonl").unlink()
-    out, snippets = run(skill)
-    assert GONE_NOTE not in out + "".join(snippets.values())
-
-
-def test_fewer_than_3_sessions_left_is_not_newest_gone(skill, root):
-    for name in ("s1", "s2", "s3"):
-        (root.path / "projects" / "-w-app" / f"{name}.jsonl").unlink()
-    out, snippets = run(skill)  # s4 and o1 are left, both newer
-    assert GONE_NOTE not in out + "".join(snippets.values())
-
-
-def test_newest_transcripts_gone_is_said_for_a_built_in_tool(skill, root, store):
-    write(root, "s6", "2026-10-27", deferred_tools_line("2026-10-27T10:00:00Z", ("WebFetch",)),
-          tool_use_line("2026-10-27T10:00:01Z", "t6", "WebFetch", {"url": "https://example.com/newer"}))
-    assert ingested_main(["ingest"], env=store, now=datetime.fromisoformat(NOW)) == 0
-    (root.path / "projects" / "-w-app" / "s6.jsonl").unlink()
-    out, snippets = run(skill)
-    assert GONE_NOTE in snippets["tool/WebFetch"]
-    assert GONE_NOTE not in snippets["skill/notes"]
 
 
 def test_each_copied_record_is_shown_under_its_own_session(skill, root, store):
@@ -202,5 +156,3 @@ def test_each_copied_record_is_shown_under_its_own_session(skill, root, store):
     assert ingested_main(["ingest"], env=store, now=datetime.fromisoformat(NOW)) == 0
     shown = dict(re.findall(r'^Session "(.+)" in .+:\n- .*args=(\w+)', run(skill)[1]["skill/notes"], re.M))
     assert shown["new work"] == "fresh" and shown["old work"] == "copied"
-    since = run(skill, "--started-since", "2026-10-28")[1]["skill/notes"]
-    assert "fresh" in since and "copied" not in since
