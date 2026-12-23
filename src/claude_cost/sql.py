@@ -24,8 +24,9 @@ NOT_ADVISOR_SQL = "r.is_advisor = 0"
 SESSION_JOIN = "LEFT JOIN session_links l ON l.stem = r.session_id"
 SESSION_ID_SQL = "COALESCE(l.logical_session_id, r.session_id)"
 
-# CROSS JOIN (here and in the other subqueries like it) keeps `subagent_files` as the outer loop.
-# Left free, the planner walks all of `ingest_files` by its transcript id index, which is slower.
+# CROSS JOIN (here and in the `subagent_files` subqueries of query.py and explore.py) keeps
+# `subagent_files` as the outer loop. Left free, the planner walks all of `ingest_files` by its
+# transcript id index, which is slower.
 AGENT_TYPES_SQL = (  # Subagents of an agent type: named, plugin or built in; not fork or unknown
     "SELECT f.file_stem AS stem, sf.agent_id AS agent_id, MAX(sf.agent_type) AS agent_type "
     "FROM subagent_files sf CROSS JOIN ingest_files f ON f.path = sf.path "
@@ -38,6 +39,15 @@ AGENT_TYPES_SQL = (  # Subagents of an agent type: named, plugin or built in; no
 RUN_IN_BOUNDS_SQL = ("(r.session_id, a.agent_id) IN (SELECT q.session_id, s.agent_id FROM requests q "
                      "JOIN request_surface s ON s.message_id = q.message_id "
                      "WHERE q.ts_epoch >= ? AND q.ts_epoch < ?)")
+
+
+# An Advisor call's id is "<id of its Request>#advisor-<n>" (ADR-0009).
+ADVISOR_ID_SQL = "message_id || '#advisor-' || n"  # of a `copy_advisors` row
+
+
+def advisor_of_sql(column: str, request_id: str) -> str:
+    """`column` holds the id of an Advisor call of Request `request_id` (both SQL): an index range."""
+    return f"{column} >= {request_id} || '#advisor-' AND {column} < {request_id} || '#advisor.'"
 
 
 def compaction_times(conn: sqlite3.Connection, stem: str, agent: str) -> list[float]:

@@ -154,7 +154,7 @@ def create_app(service_factory: Callable[..., QueryService],
         return {"data_roots": [(i, i in chosen, DOT_COLORS[n % len(DOT_COLORS)]) for n, i in enumerate(roots())],
                 "all_roots_selected": len(chosen) == len(roots()), "can_manage_roots": manage_roots is not None}
 
-    def service_factory() -> QueryService:
+    def request_service() -> QueryService:
         """The request's one query service, so the page and its label helpers load things once."""
         if "service" not in g:
             if roots is None:
@@ -177,7 +177,7 @@ def create_app(service_factory: Callable[..., QueryService],
         """A Session by its label, the id on hover; linked to its Session page unless `link` is off.
         With `period`, the page also shows the Session's spend in that Period."""
         if "session_labels" not in g:
-            g.session_labels = service_factory().session_labels()
+            g.session_labels = request_service().session_labels()
         label, sid = escape(g.session_labels.get(session_id, session_id)), escape(session_id)
         if not link or session_id not in g.session_labels:  # unknown to the store: nothing to open
             return Markup(f'<span class="id" title="{sid}">{label}</span>')
@@ -198,7 +198,7 @@ def create_app(service_factory: Callable[..., QueryService],
     def project_name(key: str) -> str:
         """A project by its display name, the key when it has none."""
         if "project_names" not in g:
-            g.project_names = service_factory().project_names()
+            g.project_names = request_service().project_names()
         return g.project_names.get(key, key)
 
     if manage_roots is not None:
@@ -239,7 +239,7 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.get("/")
     def dashboard():
-        service = service_factory()
+        service = request_service()
         mode = request.args.get("period", DEFAULT_PERIOD_MODE)
         if mode not in (*PERIOD_MODES, CUSTOM_MODE):
             abort(400, f"period must be one of {', '.join((*PERIOD_MODES, CUSTOM_MODE))}")
@@ -306,7 +306,7 @@ def create_app(service_factory: Callable[..., QueryService],
             except (KeyError, ValueError):
                 abort(400, "a custom period needs start and end dates like 2026-10-01")
         try:  # reject a bad query before any ingest
-            current, _, _ = resolve_periods(mode, service_factory().today(now()), True, custom)
+            current, _, _ = resolve_periods(mode, request_service().today(now()), True, custom)
         except ValueError as e:
             abort(400, str(e))
         sort = request.args.get("sort", "-cost")
@@ -334,11 +334,11 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.get("/compact")
     def compact():
-        return render_template("compact.html", a=service_factory().compact_thresholds())
+        return render_template("compact.html", a=request_service().compact_thresholds())
 
     @app.get("/findings")
     def findings():
-        service = service_factory()
+        service = request_service()
         since = _since_arg()
         return render_template("findings.html", findings=service.findings(since, _until(service, since)), since=since,
                                note=NOT_ADDITIVE_NOTE, drain=DRAIN, opportunity=OPPORTUNITY)
@@ -348,7 +348,7 @@ def create_app(service_factory: Callable[..., QueryService],
         if new := RENAMED_IDS.get(finding_id):
             abort(404, f"The finding id {finding_id} is now {new}: see /findings/{new}")
         since = _since_arg()
-        service = service_factory()
+        service = request_service()
         try:
             f = service.finding(finding_id, since, _until(service, since))
         except KeyError:
@@ -362,13 +362,13 @@ def create_app(service_factory: Callable[..., QueryService],
     def _since_arg():
         try:
             text = request.args.get("since")
-            return parse_since(text, service_factory().today(now())) if text else None
+            return parse_since(text, request_service().today(now())) if text else None
         except ValueError:
             abort(400, "since must be a date like 2026-10-01 or days like 7d")
 
     @app.get("/compare")
     def compare():
-        service = service_factory()
+        service = request_service()
         mode = request.args.get("mode", "week")
         if mode not in COMPARISON_MODES:
             abort(400, f"mode must be one of {', '.join(COMPARISON_MODES)}")
@@ -391,7 +391,7 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.get("/spotlights")
     def spotlight_list():
-        service = service_factory()
+        service = request_service()
         return render_template("spotlights.html", spotlights=service.spotlights(),
                                auto_enabled=service.auto_spotlights_enabled(),
                                pending=sum(len(g.suggested) for g in service.suggestions()),
@@ -399,11 +399,11 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.get("/spotlights/triage")
     def spotlight_triage():
-        return render_template("spotlight_triage.html", groups=service_factory().suggestions())
+        return render_template("spotlight_triage.html", groups=request_service().suggestions())
 
     def _triage(action):
         try:
-            action(service_factory(), request.form.get("key", ""), request.form.get("session", ""))
+            action(request_service(), request.form.get("key", ""), request.form.get("session", ""))
         except SpotlightError as e:
             abort(400, str(e))
         return redirect(url_for("spotlight_triage"))
@@ -419,7 +419,7 @@ def create_app(service_factory: Callable[..., QueryService],
     @app.post("/spotlights/restore-key")
     def spotlight_restore_key():
         try:
-            service_factory().restore_key(request.form.get("key", ""))
+            request_service().restore_key(request.form.get("key", ""))
         except SpotlightError as e:
             abort(400, str(e))
         return redirect(url_for("spotlight_list"))
@@ -428,7 +428,7 @@ def create_app(service_factory: Callable[..., QueryService],
     def spotlight_create():
         name = request.form.get("name", "")
         try:
-            sp_id = service_factory().create_spotlight(
+            sp_id = request_service().create_spotlight(
                 name, request.form.getlist("session"), request.form.getlist("include"))
         except SpotlightError as e:
             abort(400, str(e))
@@ -436,7 +436,7 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.get("/spotlights/compare")
     def spotlight_compare():
-        service = service_factory()
+        service = request_service()
         names = request.args.getlist("s")
         try:
             details = service.spotlight_comparison(names) if len(set(names)) >= 2 else None
@@ -455,7 +455,7 @@ def create_app(service_factory: Callable[..., QueryService],
 
     @app.get("/spotlights/<path:name>")
     def spotlight_page(name):
-        service = service_factory()
+        service = request_service()
         try:
             detail = service.spotlight(name)
         except KeyError:
@@ -480,18 +480,18 @@ def create_app(service_factory: Callable[..., QueryService],
         if (end - start).days >= MAX_DAILY_COST_DAYS:
             abort(400, f"span must be under {MAX_DAILY_COST_DAYS} days")
         return jsonify(days=[{"day": d.day.isoformat(), "cost": round(d.cost, 4), "requests": d.requests}
-                             for d in service_factory().daily_spend(start, end)])
+                             for d in request_service().daily_spend(start, end)])
 
     @app.get("/api/session-search")
     def session_search():
-        found = service_factory().search_sessions(
+        found = request_service().search_sessions(
             request.args.get("q", ""), request.args.get("name", ""), request.args.getlist("exclude"))
         return jsonify(results=[
             {"id": c.session_id, "short_id": short_id(c.session_id), "label": c.label,
              "cost": round(c.cost, 2), "kind": c.kind, "suggested": c.suggested} for c in found])
 
     def _edit(name, action):
-        service = service_factory()
+        service = request_service()
         try:
             action(service)
             sp_id = service.resolve_spotlight(name)
@@ -514,7 +514,7 @@ def create_app(service_factory: Callable[..., QueryService],
     @app.post("/spotlights/<path:name>/dismiss-key")
     def spotlight_dismiss_key(name):
         try:
-            service_factory().dismiss_key(name)
+            request_service().dismiss_key(name)
         except SpotlightError as e:
             abort(400, str(e))
         return redirect(url_for("spotlight_list"))
@@ -548,19 +548,19 @@ def create_app(service_factory: Callable[..., QueryService],
     @app.post("/spotlights/<path:name>/delete")
     def spotlight_delete(name):
         try:
-            service_factory().delete_spotlight(name)
+            request_service().delete_spotlight(name)
         except SpotlightError as e:
             abort(400, str(e))
         return redirect(url_for("spotlight_list"))
 
     def page_service() -> QueryService:
-        service = service_factory()
+        service = request_service()
         if refresh:
             last = service.last_ingest_epoch()
             if last is None or now().timestamp() - last > service.stale_after_seconds():
                 refresh()
                 close_service()
-                service = service_factory()
+                service = request_service()
         return service
 
     def page_spec() -> ExploreSpec:
@@ -684,7 +684,7 @@ def create_app(service_factory: Callable[..., QueryService],
     @app.get("/api/session/<session_id>/agent/<agent_id>/timeline")
     def session_timeline_rows(session_id: str, agent_id: str | None = None):
         """The Timeline's rows as JSON: each a dict tagged by `kind`, with a local `time`."""
-        service = service_factory()
+        service = request_service()
         timeline = service.session_timeline(session_id, agent_id, with_rows=True)
         if timeline is None:
             abort(404)
@@ -707,7 +707,7 @@ def create_app(service_factory: Callable[..., QueryService],
     @app.get("/session/<session_id>")
     @app.get("/session/<session_id>/agent/<agent_id>")
     def session_timeline(session_id: str, agent_id: str | None = None):
-        service = service_factory()
+        service = request_service()
         timeline = service.session_timeline(session_id, agent_id)
         if timeline is None:
             abort(404)

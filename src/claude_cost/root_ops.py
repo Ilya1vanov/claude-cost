@@ -18,6 +18,7 @@ from . import ingest as ingest_mod
 from . import cache, computed_results, ownership, pricing, startup, store
 from .config import Config
 from .roots import DataRootInfo, RootError, match_root, resolve_roots
+from .sql import ADVISOR_ID_SQL, advisor_of_sql
 
 # tables keyed by a transcript path (the root's ingest state, request copies and links)
 _PATH_TABLES = (*ingest_mod._PATH_TABLES, "ingest_files", "subagent_files", "copy_surface")
@@ -175,14 +176,13 @@ def _removal(conn: sqlite3.Connection, root: Path) -> None:
                  "SELECT 1 FROM request_copies c WHERE c.message_id = g.message_id "
                  "AND c.path NOT IN (SELECT path FROM temp._rm_paths))")  # held by another root
     conn.execute("DELETE FROM temp._rm_gone WHERE message_id IN (SELECT message_id FROM temp._rm_kept)")
-    # the Advisor calls ("<id>#advisor-<n>") of what goes, by index range: the temporary table drives
+    # the Advisor calls of what goes, by index range: the temporary table drives
     # the join, so each id is one search of the `requests` index
     conn.execute("INSERT OR IGNORE INTO temp._rm_gone SELECT r.message_id FROM temp._rm_gone g "
-                 "CROSS JOIN requests r ON r.message_id >= g.message_id || '#advisor-' "
-                 "AND r.message_id < g.message_id || '#advisor.'")
+                 f"CROSS JOIN requests r ON {advisor_of_sql('r.message_id', 'g.message_id')}")
     # those a surviving copy of a kept Request carries are written again from its new owner
     conn.execute("DELETE FROM temp._rm_gone WHERE message_id IN ("
-                 "SELECT message_id || '#advisor-' || n FROM copy_advisors "
+                 f"SELECT {ADVISOR_ID_SQL} FROM copy_advisors "
                  "WHERE message_id IN (SELECT message_id FROM temp._rm_kept) "
                  "AND path NOT IN (SELECT path FROM temp._rm_paths))")
     # where the surviving copies disagree on the Advisor calls, only the new owner's are written
@@ -199,10 +199,10 @@ def _removal(conn: sqlite3.Connection, root: Path) -> None:
             owner = ownership.pick_owner([c for c in ingest_mod._candidates(conn, mid, rank)
                                           if c["path"] not in removed])
             conn.execute("INSERT OR IGNORE INTO temp._rm_gone SELECT message_id FROM requests "
-                         "WHERE message_id >= ? AND message_id < ? AND message_id NOT IN "
-                         "(SELECT message_id || '#advisor-' || n FROM copy_advisors "
+                         f"WHERE {advisor_of_sql('message_id', '?')} AND message_id NOT IN "
+                         f"(SELECT {ADVISOR_ID_SQL} FROM copy_advisors "
                          "WHERE path = ? AND message_id = ?)",
-                         (mid + "#advisor-", mid + "#advisor.", owner["path"], mid))
+                         (mid, mid, owner["path"], mid))
 
 
 def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None) -> None:

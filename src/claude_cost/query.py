@@ -185,6 +185,17 @@ class _SessionAggregate(NamedTuple):
     period_cost: float
 
 
+class _SpotlightLoad(NamedTuple):
+    """What `_details` loads once for all the Spotlights it details."""
+    infos: dict[str, spotlights.SessionInfo]
+    defs: list[spotlights.Definition]
+    member: dict[str, spotlights.Membership]
+    agg: dict[str, _SessionAggregate]
+    rows: list
+    summaries: dict[str, SessionSummary]  # by Session id, the members only
+    subagents: list[SubagentSummary]
+
+
 @dataclass(frozen=True)
 class SpotlightRank:
     """A dashboard row: spend inside the Period, next to the lifetime figures."""
@@ -774,7 +785,7 @@ class QueryService:
             "LEFT JOIN (SELECT f.file_stem AS stem, sf.agent_id, MAX(sf.agent_type) AS agent_type, "
             "MAX(sf.is_fork) AS is_fork, MAX(sf.tool_use_id) AS tool_use_id, "
             "MAX(sf.parent_agent_id) AS parent_agent_id, MAX(sf.description) AS description "
-            "FROM subagent_files sf CROSS JOIN ingest_files f ON f.path = sf.path "
+            "FROM subagent_files sf CROSS JOIN ingest_files f ON f.path = sf.path "  # see sql.AGENT_TYPES_SQL
             "GROUP BY f.file_stem, sf.agent_id) s ON s.stem = r.session_id AND s.agent_id = a.agent_id "
             f"{where}{' AND' if where else ' WHERE'} a.agent_id IS NOT NULL "
             "GROUP BY r.session_id, a.agent_id ORDER BY first, sid, a.agent_id", args).fetchall()
@@ -802,10 +813,9 @@ class QueryService:
     def _computed_inputs(self) -> dict:
         """What a computed result depends on besides the data and its own arguments, for its key;
         Spotlights and `top_n` are not among it."""
-        inputs = {"roots": self._roots, "filters": dataclasses.asdict(self._filters), "zone": zone_in_effect(self._tz),
-                  "prices": pricing.fingerprint(self._table), "compare": self._compare_model,
-                  "thresholds": {n: self._threshold(n) for n in findings_mod.all_thresholds()}}
-        return inputs
+        return {"roots": self._roots, "filters": dataclasses.asdict(self._filters), "zone": zone_in_effect(self._tz),
+                "prices": pricing.fingerprint(self._table), "compare": self._compare_model,
+                "thresholds": {n: self._threshold(n) for n in findings_mod.all_thresholds()}}
 
     def _threshold(self, name: str) -> int:
         return self._thresholds.get(name, findings_mod.all_thresholds()[name].default)
@@ -1945,17 +1955,14 @@ class QueryService:
         """`chosen` in full, from one load: the Requests and Subagents of their members, and
         per-Session totals for every other Session."""
         sids = sorted(set().union(*(member[d.id].members for d in chosen)))
-        agg = self._session_aggregates()
-        rows = self._request_rows(sids)
-        by = {s.session_id: s for s in self.session_summaries(sessions=sids)}
-        subagents = self.subagent_summaries(sessions=sids)
-        return [self._detail(d, infos, defs, member, agg, rows, by, subagents) for d in chosen]
+        load = _SpotlightLoad(infos, defs, member, self._session_aggregates(), self._request_rows(sids),
+                              {s.session_id: s for s in self.session_summaries(sessions=sids)},
+                              self.subagent_summaries(sessions=sids))
+        return [self._detail(d, load) for d in chosen]
 
-    def _detail(self, defn: spotlights.Definition, infos: dict[str, spotlights.SessionInfo],
-                defs: list[spotlights.Definition], member: dict[str, spotlights.Membership],
-                agg: dict[str, _SessionAggregate], rows: list, by: dict[str, SessionSummary],
-                subagents: list[SubagentSummary]) -> SpotlightDetail:
+    def _detail(self, defn: spotlights.Definition, load: _SpotlightLoad) -> SpotlightDetail:
         """One Spotlight out of what `_details` loaded, which may hold other Spotlights' members too."""
+        infos, defs, member, agg, rows, summaries, subagents = load
         name = defn.id
         ms = member[name]
         summary = self._summary(defn, ms.members, agg)
@@ -1967,14 +1974,14 @@ class QueryService:
                     if other in defn.includes:
                         continue
                     in_other.setdefault(sid, []).append(other_def)
-        members = [SpotlightSession(sid, infos[sid].label, by[sid].cost, by[sid].subagent_cost,
-                                 by[sid].requests, self._joined_as(sid, infos, ms, defn),
+        members = [SpotlightSession(sid, infos[sid].label, summaries[sid].cost, summaries[sid].subagent_cost,
+                                 summaries[sid].requests, self._joined_as(sid, infos, ms, defn),
                                  tuple(sorted(o.name for o in in_other.get(sid, ()))), sid in defn.picked,
                                  sid in ms.key_matched, sid in defn.picked or sid in ms.key_matched,
                                  ms.via.get(sid),
                                  also_in_ids=tuple(o.id for o in sorted(in_other.get(sid, ()),
                                                                         key=lambda o: o.name)))
-                for sid in ms.members if sid in by]
+                for sid in ms.members if sid in summaries]
         sessions = self._session_tree(members, {sid: infos[sid].parent for sid in ms.members})
         related = tuple(sorted(
             (SpotlightRelated(sid, infos[sid].label, agg[sid].cost if sid in agg else 0.0,
