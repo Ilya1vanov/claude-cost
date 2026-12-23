@@ -21,6 +21,7 @@ T = "2026-10-29T10:0{}:00Z"
 WEEK = Period(date(2026, 10, 26), date(2026, 10, 30))
 STARTUP = ExploreSpec("startup_item")
 DETECTORS = len(findings.all_findings())  # each keeps a result of its own
+LEARNED = 1  # the Compact analysis, which Oversized context asks for, keeps one too
 
 
 def _seed(root, session="s1", extra=()):
@@ -81,7 +82,7 @@ def warm(db):
     svc.startup(WEEK)
     svc.explore(STARTUP)
     svc.close()
-    assert len(rows(db)) == DETECTORS + 2  # and the Startup report, and Explore
+    assert len(rows(db)) == DETECTORS + LEARNED + 2  # and the Startup report, and Explore
 
 
 # --- hits ---
@@ -104,7 +105,7 @@ def test_the_cached_result_equals_the_fresh_one_types_included(root, db):
     ingest_into(db, root)
     fresh = [service(db).findings(), service(db).startup(WEEK), service(db).explore(STARTUP)]
     again = [service(db).findings(), service(db).startup(WEEK), service(db).explore(STARTUP)]
-    assert len(rows(db)) == DETECTORS + 2
+    assert len(rows(db)) == DETECTORS + LEARNED + 2
     assert again == fresh
     for a, b in zip(fresh, again):
         assert type(a) is type(b)
@@ -191,10 +192,10 @@ def test_equal_queries_with_other_spelling_share_a_result(root, db, ran):
     svc = service(db)
     a = svc.startup(WEEK, ("system", "tool"))
     assert ran == [] and a == svc.startup(WEEK, ("tool", "system", "system"))
-    assert len(rows(db)) == DETECTORS + 1
+    assert len(rows(db)) == DETECTORS + LEARNED + 1
     from claude_cost import startup
     assert svc.startup(WEEK, startup.KINDS) == svc.startup(WEEK)
-    assert len(rows(db)) == DETECTORS + 2
+    assert len(rows(db)) == DETECTORS + LEARNED + 2
 
 
 def test_without_a_timezone_the_systems_zone_is_in_the_key(root, db, ran, monkeypatch):
@@ -211,7 +212,7 @@ def test_without_a_timezone_the_systems_zone_is_in_the_key(root, db, ran, monkey
         time.tzset()
         service(db, timezone=None).findings()
         assert ran
-        assert len(rows(db)) == 2 * DETECTORS
+        assert len(rows(db)) == 2 * DETECTORS + LEARNED  # no zone shapes the Compact analysis
     finally:
         monkeypatch.delenv("TZ")
         time.tzset()
@@ -293,14 +294,6 @@ def test_reprice_clears_even_when_no_transcript_changed(root, db):
     assert rows(db) == []
 
 
-def test_a_compact_setting_change_clears(root, db):
-    _seed(root)
-    ingest_into(db, root)
-    warm(db)
-    ingest_into(db, root, compact_settings=(7, 3))  # stored in its own transaction after the main one
-    assert rows(db) == []
-
-
 def test_regrouped_sessions_clear(root, db, tmp_path):
     desktop = DesktopStore(tmp_path / "desktop" / "acct" / "org")
     _seed(root, "s1")
@@ -319,7 +312,7 @@ def test_subagent_metadata_that_arrives_later_clears(root, db):
     ingest_into(db, root)
     warm(db)
     ingest_into(db, root)
-    assert len(rows(db)) == DETECTORS + 2  # nothing changed
+    assert len(rows(db)) == DETECTORS + LEARNED + 2  # nothing changed
     sub.with_name("agent-a1.meta.json").write_text(json.dumps({"agentType": "general-purpose"}))
     ingest_into(db, root)
     assert rows(db) == []
@@ -348,7 +341,7 @@ def test_a_root_selection_has_results_of_its_own(root, db, ran, tmp_path):
     conn.close()
     both = service(db).findings()
     one = service(db, roots=[root.path]).findings()
-    assert one != both and len(rows(db)) == 2 * DETECTORS
+    assert one != both and len(rows(db)) == 2 * (DETECTORS + LEARNED) + 1  # and the selection's median
     assert service(db, roots=[root.path]).findings() == one
 
 
@@ -370,7 +363,8 @@ def test_a_result_computed_before_an_ingest_is_never_stored_as_current(root, db,
         return replace(d, detect=detect)
     monkeypatch.setattr(findings, "all_findings", lambda: [racing(d) for d in real])
     old = service(db).findings()  # computed from the data as it was
-    assert rows(db) == []  # the stale result was not kept
+    # no stale result was kept; the Compact analysis was learned after that ingest, so it is current
+    assert [json.loads(k)[1] for k, *_ in rows(db)] == ["compact_thresholds"]
     new = service(db).findings()
     assert sum(f.attributed for f in new) > sum(f.attributed for f in old)
 
@@ -390,7 +384,7 @@ def test_a_read_neither_fails_nor_waits_while_an_ingest_holds_the_lock(root, db)
         miss = service(db).startup(WEEK)  # the result cannot be saved
         assert time.monotonic() - start < 1.0
         assert hit and miss.rows is not None
-        assert len(rows_while_locked(db)) == DETECTORS
+        assert len(rows_while_locked(db)) == DETECTORS + LEARNED
     finally:
         holder.execute("ROLLBACK")
         holder.close()

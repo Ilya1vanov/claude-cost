@@ -23,13 +23,13 @@ from enum import Enum
 from functools import cached_property
 from typing import ClassVar, Mapping
 
-from . import cache, computed_results, pricing
+from . import pricing
 from .localtime import price_day
 from .sql import CONTEXT_SQL, NOT_ADVISOR_SQL, SESSION_ID_SQL, SESSION_JOIN
 
 MIN_SAMPLE = 20  # compactions a model needs before it gets its own threshold
 STEP = 10_000  # candidate thresholds are multiples of this many tokens
-FORMAT = 2  # shape and method of the stored analysis (`to_json`); bump it whenever either changes
+FORMAT = 2  # shape and method of a kept analysis; bump it whenever either changes
 # (prices and price modifiers need no bump: `pricing.fingerprint` is part of the key)
 
 # Autocompact fires at autoCompactWindow - 33,000: the window minus an output reserve, minus a
@@ -280,42 +280,12 @@ def analyze(conn: sqlite3.Connection, table=None, min_sample: int = MIN_SAMPLE,
 
 
 def key(table, min_sample: int, step: int) -> str:
-    """What a stored analysis depends on: prices, settings and the stored shape. (The time zone
+    """What a kept analysis depends on besides the data: prices, settings and its shape. (The time zone
     is not an input: `price_day` is always the UTC day.)"""
     return json.dumps([pricing.fingerprint(table), min_sample, step, FORMAT])
-
-
-_KEY_META, _ANALYSIS_META = "compact_key", "compact_analysis"  # the `meta` rows that hold it
-
-
-def stored(conn: sqlite3.Connection, key: str) -> CompactAnalysis | None:
-    """The analysis kept in `meta` if it was made for `key`; None when absent or made for other inputs."""
-    rows = {r[0]: r[1] for r in conn.execute(
-        "SELECT key, value FROM meta WHERE key IN (?, ?)", (_KEY_META, _ANALYSIS_META))}
-    if rows.get(_KEY_META) != key or _ANALYSIS_META not in rows:
-        return None
-    return from_json(rows[_ANALYSIS_META])
-
-
-def store(conn: sqlite3.Connection, key: str, analysis: CompactAnalysis) -> None:
-    with conn:
-        cache.drop_scoped(conn)  # the selections' analyses were made from the data this replaces
-        conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (_ANALYSIS_META, to_json(analysis)))
-        conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (_KEY_META, key))
-        computed_results.clear(conn)  # findings read the analysis
 
 
 def to_json(a: CompactAnalysis) -> str:
     return json.dumps({"models": [asdict(m) for m in a.models],
                        "global": None if a.global_ is None else asdict(a.global_),
                        "own_costs": a.own_costs})
-
-
-def from_json(text: str) -> CompactAnalysis:
-    def threshold(d: dict) -> ModelThreshold:
-        return ModelThreshold(**{**d, "curve": tuple(CurvePoint(**c) for c in d["curve"])})
-    d = json.loads(text)
-    return CompactAnalysis(
-        tuple(threshold(m) for m in d["models"]),
-        None if d["global"] is None else threshold(d["global"]),
-        {m: tuple(p) for m, p in d["own_costs"].items()})

@@ -16,9 +16,7 @@ from typing import Callable, Mapping
 from . import config as config_mod
 from . import ingest as ingest_mod
 from . import cache, computed_results, pricing, startup, store
-from .compact import MIN_SAMPLE, STEP
 from .config import Config
-from .findings import all_thresholds
 from .roots import DataRootInfo, RootError, match_root, resolve_roots
 
 # tables keyed by a transcript path (the root's ingest state, request copies and links)
@@ -154,9 +152,7 @@ def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:
     del entries[_index(entries, target.path)]
     conn = store.connect(config.store_path)
     try:
-        delete_root_data(conn, target.path, pricing.build_table(config.prices),
-                         tuple(config.thresholds.get(n, all_thresholds()[n].default)
-                               for n in ("compact_min_sample", "compact_step")))
+        delete_root_data(conn, target.path, pricing.build_table(config.prices))
     finally:
         conn.close()
     _save(config, entries)
@@ -177,11 +173,10 @@ def _removal(conn: sqlite3.Connection, root: Path) -> tuple[list[str], set[str],
     return paths, stems, kept, mids - kept
 
 
-def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None,
-                     compact_settings: tuple[int, int] = (MIN_SAMPLE, STEP)) -> None:
+def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None) -> None:
     """Delete a root's requests, ingest state, request copies, transcript links and the rows of
     the transcripts only it held (Turns, Startup items, compactions, Session metadata), then regroup the
-    Sessions and refresh the stored baselines. Spotlight picks, include edges and dismissals stay.
+    Sessions and refresh the stored median. Spotlight picks, include edges and dismissals stay.
     A Request another root also holds is owned by that root's copy afterwards."""
     table = pricing.PRICE_TABLE if price_table is None else price_table
     with conn:
@@ -212,9 +207,8 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
             conn.execute("DELETE FROM session_relations WHERE child_stem = ? OR parent_stem = ?", (s, s))
         startup.refresh(conn, streams)
         ingest_mod._regroup_sessions(conn)
-        cache.classify_all(conn)  # also refreshes the lifetime baselines
+        cache.classify_all(conn)  # also refreshes the lifetime median
         computed_results.clear(conn)
-        ingest_mod._store_compact(conn, table, compact_settings, True)
 
 
 class RootManager:

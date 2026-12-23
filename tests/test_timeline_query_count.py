@@ -41,6 +41,7 @@ def test_no_query_behind_a_timeline_scans_the_requests(root, service_for):
     _session(root, 6)
     service = service_for(root)
     service.graph  # loaded on first use, not part of the Timeline
+    service.compact_thresholds()  # learned on the first read after a change, over every Request
     scans = []
     for sql in _queries(service, "s1", with_rows=True):
         if sql.lstrip().upper().startswith("SELECT"):

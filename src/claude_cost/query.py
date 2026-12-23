@@ -784,17 +784,13 @@ class QueryService:
 
     def compact_thresholds(self) -> compact_mod.CompactAnalysis:
         """Compact threshold per model (global fallback), with cost-vs-T curve and payback.
-        Read from what ingest stored (a root selection: from what was stored for that selection,
-        analysed on first use); computed on the fly (and not stored) when the stored analysis was
-        made with other prices or settings."""
+        Learned on first read and kept as a Computed result, per root selection, prices and
+        compact settings."""
         session_filters.require_unfiltered(self._conn)
         min_sample, step = self._threshold("compact_min_sample"), self._threshold("compact_step")
-        key = compact_mod.key(self._table, min_sample, step)
-        if self._roots is not None:
-            return compact_mod.from_json(cache.scoped_meta(
-                self._conn, self._roots, "compact:" + key,
-                lambda: compact_mod.to_json(compact_mod.analyze(self._conn, self._table, min_sample, step))))
-        return compact_mod.stored(self._conn, key) or compact_mod.analyze(self._conn, self._table, min_sample, step)
+        inputs = {"roots": self._roots, "analysis": compact_mod.key(self._table, min_sample, step)}
+        return computed_results.fetch(self._conn, self._computed_key("compact_thresholds", [], inputs),
+                                      lambda: compact_mod.analyze(self._conn, self._table, min_sample, step))
 
     def _computed(self, method: str, args: list, compute: Callable):
         """The computed result of this query, or `compute()` stored for the next one."""

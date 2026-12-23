@@ -1,5 +1,5 @@
-"""Computed results (ADR-0019): the results of the slowest queries, kept in the store so the next
-identical query reads them instead of computing them again.
+"""Computed results (ADR-0019): the results of the slowest queries and the figures learned on first
+read (ADR-0003), kept in the store so the next identical query reads them instead of computing them again.
 
 A result is stored as zlib-compressed JSON (never pickle: a store file must not be able to run code) under a key
 that names the query and everything besides the data that can change it. It is valid only for the

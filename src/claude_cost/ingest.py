@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import cache, compact, computed_results, ownership, pricing, sources, spotlight_migration, startup, startup_records
+from . import cache, computed_results, ownership, pricing, sources, spotlight_migration, startup, startup_records
 from .localtime import price_day
 from .spotlights import PROMPT_LIMIT
 from .sql import COMPONENTS, CONTEXT_SQL, NOT_ADVISOR_SQL, compaction_times
@@ -836,15 +836,6 @@ def reprice(conn: sqlite3.Connection, table: dict) -> None:
         computed_results.clear(conn)
 
 
-def _store_compact(conn: sqlite3.Connection, table: dict, settings: tuple[int, int],
-                   data_changed: bool) -> None:
-    """Keep the Compact analysis in `meta`; recompute only when its inputs may have changed."""
-    key = compact.key(table, *settings)
-    if not data_changed and compact.stored(conn, key) is not None:
-        return
-    compact.store(conn, key, compact.analyze(conn, table, *settings))
-
-
 def _desktop_signature(stores: list[Path]) -> str:
     """Path, mtime and size of every Desktop store file: changes when any of them does."""
     files = []
@@ -987,7 +978,6 @@ def _str(meta: dict, key: str) -> str | None:
 def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False,
            now: datetime | None = None, price_table: dict | None = None,
            desktop_stores: list[Path] | None = None,
-           compact_settings: tuple[int, int] = (compact.MIN_SAMPLE, compact.STEP),
            key_pattern: str | None = None,
            root_order: list[Path] | None = None,
            progress: Callable[[str, float | None], None] = lambda stage, fraction: None) -> int:
@@ -1172,7 +1162,7 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
         if changed or desktop_changed or cache.needs_classification(conn):
             results_stale = True
             cache.classify_all(conn)
-        elif cache.store_missing_baselines(conn):
+        elif cache.store_missing_baseline(conn):
             results_stale = True
         if touched or desktop_changed or startup_streams:
             results_stale = True
@@ -1186,7 +1176,6 @@ def ingest(conn: sqlite3.Connection, roots: list[Path], *, rebuild: bool = False
             conn.execute("INSERT INTO meta VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value "
                          "WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)", (_REREAD_KEY, str(REREAD)))
     reprice(conn, price_table)
-    _store_compact(conn, price_table, compact_settings, changed or desktop_changed)
     spotlight_migration.run(conn)  # once, after the Sessions are grouped
     spotlight_migration.lock_key_named(conn, key_pattern)  # once a key pattern is configured
     return conn.execute("SELECT COUNT(*) FROM requests").fetchone()[0]

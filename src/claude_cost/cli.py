@@ -30,7 +30,7 @@ from . import root_ops
 from .progress import Progress, quiet
 from .installer import Dashboard, InstallError, Installer, UvToolInstaller
 from .config import Config, ConfigError, load_config
-from .findings import NOT_ADDITIVE_NOTE, RENAMED_IDS, all_thresholds
+from .findings import NOT_ADDITIVE_NOTE, RENAMED_IDS
 from .startup import KINDS as STARTUP_KINDS
 from .startup import DEFAULT_TOP as STARTUP_TOP
 from .query import DEFAULT_PERIOD_MODE, EXTENSION_KINDS, PeriodComparison, QueryService
@@ -120,8 +120,6 @@ def _ingest(config: Config, now: datetime, err=None, rebuild: bool = False,
         run = partial(ingest_mod.ingest, conn, roots or config.data_roots, rebuild=rebuild, now=now,
                       price_table=pricing.build_table(config.prices),
                       desktop_stores=config.desktop_stores,
-                      compact_settings=tuple(config.thresholds.get(n, all_thresholds()[n].default)
-                                             for n in ("compact_min_sample", "compact_step")),
                       key_pattern=config.spotlight_key_pattern,
                       root_order=config.data_roots)
         with _reporting(err, clock) as progress:
