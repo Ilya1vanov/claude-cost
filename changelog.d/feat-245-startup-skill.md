@@ -1,2 +1,0 @@
-### Added
-- A shareable skill to shrink what Claude Code loads into every session: paste the line under "Shrink your Startup context" in the README into your agent. It shows the Startup items and Plugins that are large and little used, by limits you can change, each with its estimated tokens, use and a recommendation. It reads only the Data root you pick, and applies only the changes you approve, then measures the difference in a fresh session.

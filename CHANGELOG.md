@@ -9,6 +9,11 @@ write a fragment in `changelog.d/` with each change; the release workflow merges
 Older entries use `## vX.Y.Z`; they stay as they are.
 -->
 
+## [1.1.0] - 2026-12-23
+
+### Added
+- A shareable skill to shrink what Claude Code loads into every session: paste the line under "Shrink your Startup context" in the README into your agent. It shows the Startup items and Plugins that are large and little used, by limits you can change, each with its estimated tokens, use and a recommendation. It reads only the Data root you pick, and applies only the changes you approve, then measures the difference in a fresh session.
+
 ## [1.0.1] - 2026-12-23
 
 ### Changed
