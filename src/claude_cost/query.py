@@ -721,13 +721,13 @@ class QueryService:
         """
         totals: dict[date, list] = {}
         where, args = self._filter(surface)
+        where += (" AND " if where else " WHERE ") + "r.ts_epoch >= ? AND r.ts_epoch < ?"
         for row in self._conn.execute(
-                f"SELECT r.ts_epoch, {COST_SQL} AS cost FROM requests r{where}", args):
-            d = self._local_day(row["ts_epoch"])
-            if start <= d <= end:
-                t = totals.setdefault(d, [0.0, 0])
-                t[0] += row["cost"]
-                t[1] += 1
+                f"SELECT r.ts_epoch, {COST_SQL} AS cost FROM requests r{where}",
+                [*args, *self._bounds(Period(start, end))]):
+            t = totals.setdefault(self._local_day(row["ts_epoch"]), [0.0, 0])
+            t[0] += row["cost"]
+            t[1] += 1
         days = (end - start).days + 1
         return [DaySpend(d, *totals.get(d, (0.0, 0)))
                 for d in (start + timedelta(n) for n in range(days))]
