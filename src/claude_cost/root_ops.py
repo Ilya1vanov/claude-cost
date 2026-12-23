@@ -15,7 +15,7 @@ from typing import Callable, Mapping
 
 from . import config as config_mod
 from . import ingest as ingest_mod
-from . import cache, computed_results, pricing, startup, store
+from . import cache, computed_results, ownership, pricing, startup, store
 from .config import Config
 from .roots import DataRootInfo, RootError, match_root, resolve_roots
 
@@ -121,17 +121,16 @@ def _count_removal(store_path: Path, root: Path) -> int | None:
     except (sqlite3.Error, ValueError, OSError):
         return None
     conn = src
+    src.row_factory = sqlite3.Row  # picking a Request's new owner reads columns by name
     try:
         if store._user_version(src) < store.LATEST_VERSION:
             conn = sqlite3.connect(":memory:")
+            conn.row_factory = sqlite3.Row
             src.backup(conn)
             store.migrate(conn)
-        gone: set[str] = set()
-        for m in _removal(conn, root)[3]:
-            gone.add(m)
-            gone.update(r[0] for r in conn.execute("SELECT message_id FROM requests WHERE message_id >= ? "
-                                                   "AND message_id < ?", (m + "#advisor-", m + "#advisor.")))
-        return sum(1 for m in gone if conn.execute("SELECT 1 FROM requests WHERE message_id = ?", (m,)).fetchone())
+        _removal(conn, root)
+        return conn.execute("SELECT COUNT(*) FROM temp._rm_gone g CROSS JOIN requests r "
+                            "ON r.message_id = g.message_id").fetchone()[0]
     except sqlite3.OperationalError as e:
         return 0 if "no such table" in str(e) else None  # an empty store holds nothing to delete
     except (sqlite3.Error, store.StoreError, OSError):
@@ -159,18 +158,51 @@ def remove_root(config: Config, home: Path, root: str) -> DataRootInfo:
     return target
 
 
-def _removal(conn: sqlite3.Connection, root: Path) -> tuple[list[str], set[str], set[str], set[str]]:
-    """What removing `root` takes, read without changing anything: the root's transcript paths, their
-    stems, the Requests another root's copy also holds (kept, owned by that copy afterwards) and the
-    Request ids that go. The one place both the preview and `delete_root_data` decide this."""
-    files = conn.execute("SELECT path, file_stem FROM ingest_files WHERE data_root = ?", (str(root),)).fetchall()
-    paths, stems = [r[0] for r in files], {r[1] for r in files}
-    mids = {r[0] for r in conn.execute("SELECT message_id FROM requests WHERE data_root = ?", (str(root),))}
-    mids |= {r[0] for p in paths for r in conn.execute("SELECT message_id FROM request_copies WHERE path = ?", (p,))}
-    own = set(paths)
-    kept = {m for m in mids if any(r[0] not in own for r in conn.execute(
-        "SELECT path FROM request_copies WHERE message_id = ?", (m,)))}  # held by another root
-    return paths, stems, kept, mids - kept
+def _removal(conn: sqlite3.Connection, root: Path) -> None:
+    """What removing `root` takes, worked out into temporary tables without changing the store:
+    `_rm_paths` (the root's transcript paths and their stems), `_rm_kept` (the Requests another root's
+    copy also holds, owned by that copy afterwards) and `_rm_gone` (the Request ids that go, Advisor
+    calls included). The one place both the preview and `delete_root_data` decide this."""
+    conn.execute("CREATE TEMP TABLE _rm_paths (path TEXT PRIMARY KEY, stem TEXT NOT NULL)")
+    conn.execute("CREATE TEMP TABLE _rm_kept (message_id TEXT PRIMARY KEY)")
+    conn.execute("CREATE TEMP TABLE _rm_gone (message_id TEXT PRIMARY KEY)")
+    conn.execute("INSERT INTO temp._rm_paths SELECT path, file_stem FROM ingest_files WHERE data_root = ?",
+                 (str(root),))
+    conn.execute("INSERT INTO temp._rm_gone SELECT message_id FROM requests WHERE data_root = ?", (str(root),))
+    conn.execute("INSERT OR IGNORE INTO temp._rm_gone SELECT c.message_id FROM temp._rm_paths p "
+                 "CROSS JOIN request_copies c ON c.path = p.path")
+    conn.execute("INSERT INTO temp._rm_kept SELECT message_id FROM temp._rm_gone g WHERE EXISTS ("
+                 "SELECT 1 FROM request_copies c WHERE c.message_id = g.message_id "
+                 "AND c.path NOT IN (SELECT path FROM temp._rm_paths))")  # held by another root
+    conn.execute("DELETE FROM temp._rm_gone WHERE message_id IN (SELECT message_id FROM temp._rm_kept)")
+    # the Advisor calls ("<id>#advisor-<n>") of what goes, by index range: the temporary table drives
+    # the join, so each id is one search of the `requests` index
+    conn.execute("INSERT OR IGNORE INTO temp._rm_gone SELECT r.message_id FROM temp._rm_gone g "
+                 "CROSS JOIN requests r ON r.message_id >= g.message_id || '#advisor-' "
+                 "AND r.message_id < g.message_id || '#advisor.'")
+    # those a surviving copy of a kept Request carries are written again from its new owner
+    conn.execute("DELETE FROM temp._rm_gone WHERE message_id IN ("
+                 "SELECT message_id || '#advisor-' || n FROM copy_advisors "
+                 "WHERE message_id IN (SELECT message_id FROM temp._rm_kept) "
+                 "AND path NOT IN (SELECT path FROM temp._rm_paths))")
+    # where the surviving copies disagree on the Advisor calls, only the new owner's are written
+    split = [r[0] for r in conn.execute(
+        "SELECT message_id FROM (SELECT k.message_id, COUNT(a.n) AS calls FROM temp._rm_kept k "
+        "CROSS JOIN request_copies c ON c.message_id = k.message_id "
+        "LEFT JOIN copy_advisors a ON a.path = c.path AND a.message_id = c.message_id "
+        "WHERE c.path NOT IN (SELECT path FROM temp._rm_paths) GROUP BY k.message_id, c.path) "
+        "GROUP BY message_id HAVING MIN(calls) < MAX(calls)")]
+    if split:
+        rank = ingest_mod._root_rank(conn)
+        removed = {r[0] for r in conn.execute("SELECT path FROM temp._rm_paths")}
+        for mid in split:
+            owner = ownership.pick_owner([c for c in ingest_mod._candidates(conn, mid, rank)
+                                          if c["path"] not in removed])
+            conn.execute("INSERT OR IGNORE INTO temp._rm_gone SELECT message_id FROM requests "
+                         "WHERE message_id >= ? AND message_id < ? AND message_id NOT IN "
+                         "(SELECT message_id || '#advisor-' || n FROM copy_advisors "
+                         "WHERE path = ? AND message_id = ?)",
+                         (mid + "#advisor-", mid + "#advisor.", owner["path"], mid))
 
 
 def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | None = None) -> None:
@@ -180,35 +212,38 @@ def delete_root_data(conn: sqlite3.Connection, root: Path, price_table: dict | N
     A Request another root also holds is owned by that root's copy afterwards."""
     table = pricing.PRICE_TABLE if price_table is None else price_table
     with conn:
-        paths, stems, kept, doomed = _removal(conn, root)
-        for p in paths:
-            for t in _PATH_TABLES:
-                conn.execute(f"DELETE FROM {t} WHERE path = ?", (p,))
-        conn.execute("CREATE TEMP TABLE IF NOT EXISTS _gone (message_id TEXT PRIMARY KEY)")
-        conn.execute("DELETE FROM _gone")
-        for m in doomed:  # the Request and its Advisor calls ("<id>#advisor-<n>"), by index range
-            conn.execute("INSERT OR IGNORE INTO _gone VALUES (?)", (m,))
-            conn.execute("INSERT OR IGNORE INTO _gone SELECT message_id FROM requests "
-                         "WHERE message_id >= ? AND message_id < ?", (m + "#advisor-", m + "#advisor."))
-        streams = ingest_mod._streams_of(conn, doomed | kept)  # whose Startup segments change
+        # the write lock first: taken after a read, it fails at once while an ingest holds it
+        conn.execute("BEGIN IMMEDIATE")
+        _removal(conn, root)
+        # the Streams whose Startup segments change, read before their Requests go
+        streams = {(r[0], r[1]) for r in conn.execute(
+            "SELECT DISTINCT r.session_id, COALESCE(s.agent_id, '') FROM temp._rm_gone g "
+            "CROSS JOIN requests r ON r.message_id = g.message_id "
+            "LEFT JOIN request_surface s ON s.message_id = r.message_id")}
+        kept = {r[0] for r in conn.execute("SELECT message_id FROM temp._rm_kept")}
+        streams |= ingest_mod._streams_of(conn, kept)
+        for t in _PATH_TABLES:
+            conn.execute(f"DELETE FROM {t} WHERE path IN (SELECT path FROM temp._rm_paths)")
         for t in ("requests", *_REQUEST_TABLES):
-            conn.execute(f"DELETE FROM {t} WHERE message_id IN (SELECT message_id FROM _gone)")
-        conn.execute("DROP TABLE _gone")
+            conn.execute(f"DELETE FROM {t} WHERE message_id IN (SELECT message_id FROM temp._rm_gone)")
         ingest_mod._sync_web_searches(conn, kept)  # the removed root's search calls no longer count
         ingest_mod._recompute(conn, sorted(kept), table)  # the other root's copy owns it now
-        gone = [s for s in stems if not conn.execute(
-            "SELECT 1 FROM ingest_files WHERE file_stem = ?", (s,)).fetchone()]  # no other root holds it
+        conn.execute("CREATE TEMP TABLE _rm_stems AS SELECT DISTINCT stem FROM temp._rm_paths "
+                     "WHERE stem NOT IN (SELECT file_stem FROM ingest_files)")  # no other root holds it
+        only_here = "SELECT stem FROM temp._rm_stems"
+        for t in _STEM_TABLES:
+            conn.execute(f"DELETE FROM {t} WHERE stem IN ({only_here})")
+        conn.execute(f"DELETE FROM session_relations WHERE child_stem IN ({only_here}) "
+                     f"OR parent_stem IN ({only_here})")
+        startup.forget(conn, only_here)
+        gone = {r[0] for r in conn.execute(only_here)}
         streams |= ingest_mod._streams_of(conn, kept)
-        streams |= {(r[0], r[1]) for s in gone for r in conn.execute(
-            "SELECT stem, agent_id FROM startup_streams WHERE stem = ?", (s,))}
-        for s in gone:
-            for t in _STEM_TABLES:
-                conn.execute(f"DELETE FROM {t} WHERE stem = ?", (s,))
-            conn.execute("DELETE FROM session_relations WHERE child_stem = ? OR parent_stem = ?", (s, s))
-        startup.refresh(conn, streams)
+        startup.refresh(conn, {s for s in streams if s[0] not in gone})
         ingest_mod._regroup_sessions(conn)
         cache.classify_all(conn)  # also refreshes the lifetime median
         computed_results.clear(conn)
+        for t in ("_rm_paths", "_rm_kept", "_rm_gone", "_rm_stems"):
+            conn.execute(f"DROP TABLE temp.{t}")
 
 
 class RootManager:

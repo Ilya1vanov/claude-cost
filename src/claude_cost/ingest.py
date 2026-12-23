@@ -681,35 +681,45 @@ def _recompute_advisors(conn: sqlite3.Connection, mid: str, owner: dict, attrs, 
                      "SELECT ?, skill FROM request_attribution WHERE message_id = ?", (aid, mid))
 
 
+def _root_rank(conn: sqlite3.Connection) -> dict[str, int]:
+    """Each Data root's place in the configured order, as the last ingest noted it."""
+    order = conn.execute("SELECT value FROM meta WHERE key = 'root_order'").fetchone()
+    return {r: i for i, r in enumerate(json.loads(order["value"]) if order else [])}
+
+
+def _candidates(conn: sqlite3.Connection, mid: str, rank: dict[str, int]) -> list[dict]:
+    """The kept copies of message id `mid`, as `ownership.pick_owner` takes them."""
+    rows = conn.execute(
+        "SELECT c.*, f.data_root, f.project, f.file_stem, f.first_ts_epoch, f.relocated, "
+        "s.agent_id, cs.surface "
+        "FROM request_copies c JOIN ingest_files f ON f.path = c.path "
+        "LEFT JOIN subagent_files s ON s.path = c.path "
+        "LEFT JOIN copy_surface cs ON cs.path = c.path AND cs.message_id = c.message_id "
+        "WHERE c.message_id = ?", (mid,)).fetchall()
+    return [{
+        "file_stem": row["file_stem"], "session_id": row["session_id"],
+        "file_first_ts": _epoch_dt(row["first_ts_epoch"]), "root": row["data_root"],
+        "root_rank": rank.get(row["data_root"], len(rank)),
+        "project": row["project"], "is_copy": bool(row["is_copy"]),
+        "relocated": bool(row["relocated"]), "path": row["path"],
+        "is_subagent": row["agent_id"] is not None, "agent_id": row["agent_id"],
+        "surface": row["surface"] or "Other",
+        "req": {"session_id": row["session_id"], "ts": _epoch_dt(row["ts_epoch"]),
+                "model": row["model"], "input": row["input_tokens"],
+                "output": row["output_tokens"], "cache_read": row["cache_read_tokens"],
+                "write_5m": row["cache_write_5m_tokens"],
+                "write_1h": row["cache_write_1h_tokens"],
+                "web_searches": row["web_searches"]},
+    } for row in rows]
+
+
 def _recompute(conn: sqlite3.Connection, mids: list[str], table: dict) -> None:
     """(Re)decide the owner of each message id from all kept copies and upsert the Request."""
-    order = conn.execute("SELECT value FROM meta WHERE key = 'root_order'").fetchone()
-    rank = {r: i for i, r in enumerate(json.loads(order["value"]) if order else [])}
+    rank = _root_rank(conn)
     for mid in mids:
-        rows = conn.execute(
-            "SELECT c.*, f.data_root, f.project, f.file_stem, f.first_ts_epoch, f.relocated, "
-            "s.agent_id, cs.surface "
-            "FROM request_copies c JOIN ingest_files f ON f.path = c.path "
-            "LEFT JOIN subagent_files s ON s.path = c.path "
-            "LEFT JOIN copy_surface cs ON cs.path = c.path AND cs.message_id = c.message_id "
-            "WHERE c.message_id = ?", (mid,)).fetchall()
-        if not rows:
+        cands = _candidates(conn, mid, rank)
+        if not cands:
             continue
-        cands = [{
-            "file_stem": row["file_stem"], "session_id": row["session_id"],
-            "file_first_ts": _epoch_dt(row["first_ts_epoch"]), "root": row["data_root"],
-            "root_rank": rank.get(row["data_root"], len(rank)),
-            "project": row["project"], "is_copy": bool(row["is_copy"]),
-            "relocated": bool(row["relocated"]), "path": row["path"],
-            "is_subagent": row["agent_id"] is not None, "agent_id": row["agent_id"],
-            "surface": row["surface"] or "Other",
-            "req": {"session_id": row["session_id"], "ts": _epoch_dt(row["ts_epoch"]),
-                    "model": row["model"], "input": row["input_tokens"],
-                    "output": row["output_tokens"], "cache_read": row["cache_read_tokens"],
-                    "write_5m": row["cache_write_5m_tokens"],
-                    "write_1h": row["cache_write_1h_tokens"],
-                    "web_searches": row["web_searches"]},
-        } for row in rows]
         owner = ownership.pick_owner(cands)
         r = owner["req"]
         attrs = conn.execute("SELECT speed, inference_geo FROM request_attrs WHERE message_id = ?",

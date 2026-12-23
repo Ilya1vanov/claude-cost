@@ -619,6 +619,15 @@ def refresh(conn: sqlite3.Connection, streams=None) -> None:
                      (*key, multi_root, ts, model, skipped, _unaccounted(conn, key, ts, model, context, prompt), prompt))
 
 
+def forget(conn: sqlite3.Connection, stems: str) -> None:
+    """Drop the segment tables' rows of every Stream of the transcripts `stems` (a query giving
+    stems), which hold no Startup items or Requests any more."""
+    conn.execute("DELETE FROM startup_segment_items WHERE segment IN "
+                 f"(SELECT id FROM startup_segments WHERE stem IN ({stems}))")
+    for table in ("startup_segments", *_RATE_TABLES):
+        conn.execute(f"DELETE FROM {table} WHERE stem IN ({stems})")
+
+
 def refresh_for_rates(conn: sqlite3.Connection) -> bool:
     """Work out every Stream again when the token rates differ from those the stored rows were built
     on (`refresh` of every Stream notes them), in the caller's transaction. True when it did."""
