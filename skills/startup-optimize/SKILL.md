@@ -48,9 +48,7 @@ Read no Data root before the user has picked it: another one may be a different 
 
 Say too that both limits must hold, that an item whose use can't be seen, such as an instruction file, only has to pass the first, and that the rest stays in a file.
 
-**The root filter** is `--root <name>`, unless the user picked all. Add it to every `ingest`, `startup` and `extensions` command below.
-
-Done when the user has answered and you know the folder.
+**The root filter** is `--root <name>`, unless the user picked all. Add it to every `ingest`, `startup` and `extensions` command below. Done when the user has answered and you know the folder.
 
 ## 2. Start the "before" Session
 
@@ -79,6 +77,7 @@ folder, min_tokens, max_uses = Path(folder), int(min_tokens), int(max_uses)
 KINDS = ("system", "tool", "mcp", "skill", "agent", "instructions", "reminders", "plugin")
 VIEWS = {"items": (), "plugins": ("--by", "plugin")}
 started = []  # narrows what counts as loaded, never the uses
+mixed = set()  # Sessions that also loaded another root's config
 if "--started-since" in filters:
     at = filters.index("--started-since")
     started, filters = filters[at:at + 2], filters[:at] + filters[at + 2:]
@@ -104,7 +103,7 @@ def newest_sessions():
         scope = ["--since", since, "--root", root["path"]]
         others = {f"instructions/{r['path']}/CLAUDE.md" for r in roots if r != root}
         files = {ident(r) for r in ask("startup", "list", "--all", "--kind", "instructions", *scope)["items"]}
-        mixed = {s["session"] for f in others & files for s in ask("startup", "show", f, "--by", "session", *scope)}
+        mixed.update(s["session"] for f in others & files for s in ask("startup", "show", f, "--by", "session", *scope))
         sessions = sorted(ask("session", "list", "--all", *scope, *started), key=lambda s: s["started"])
         newest += {s["project"]: s["id"] for s in sessions if s["id"] not in mixed}.values()
     return newest or sys.exit(f"no Session to read: did ingest run, and are these right? {filters + started}")
@@ -211,7 +210,8 @@ for item in items["items"]:  # tool groups, for wildcard rules; and what the den
 print(f"\nUnaccounted tokens, in no item: ~{items['est_unaccounted_tokens']} per start")
 print(f"Outside the limits: {len(rest)} rows, ~{size(r for r in rest if 'plugin' not in r)} tokens in items")
 week_ago = str(date.fromisoformat(items["period"]["end"][:10]) - timedelta(days=7))
-recent = [r["name"] for r in gone if r.get("kind") == "mcp" and r["est_tokens"] > min_tokens and r["last_loaded"] >= week_ago]
+recent = [r["name"] for r in gone if r.get("kind") == "mcp" and r["est_tokens"] > min_tokens and r["last_loaded"] >= week_ago
+          and {s["session"] for s in ask("startup", "show", ident(r), "--by", "session", "--since", since, *filters)} - mixed]
 print(f"Left out, no longer loaded: {len(gone)} rows; large MCP servers among them that "
       f"a Session loaded in the last 7 days: {', '.join(recent) or 'none'}")
 print(f"{len(every) - len(rest)} of {len(every)} rows selected; review file: {folder / 'review.md'}")

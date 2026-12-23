@@ -315,8 +315,10 @@ def test_a_session_that_loaded_another_roots_config_is_skipped(skill, root, tmp_
     write(other, "-w-app", "o1", "2026-10-29T13:00:05Z", skill_listing_line("2026-10-29T13:00:00Z", {"theirs": "x"}))
     configure(root, other)
     write(root, "-w-app", "s5", "2026-10-29T14:00:05Z", skill_listing_line("2026-10-29T14:00:00Z", {"foreign": "x"}),
+          mcp_listing_line("2026-10-29T14:00:00Z", {"theirsrv": "x" * 900}),
           instructions_line("2026-10-29T14:00:00Z", {f"{other.path}/CLAUDE.md": "Theirs."}))
     out, found = select(skill, *ALL, "--root", "claude")
+    assert "theirsrv" not in out  # nor named as left out
     assert "skill/skill-00" in found
     assert not {"skill/foreign", "skill/theirs", f"instructions/{other.path}/CLAUDE.md"} & set(found)
     assert "skill/theirs" in select(skill, *ALL)[1]  # both roots
