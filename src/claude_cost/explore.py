@@ -364,7 +364,7 @@ _SUBAGENT_SQL = (
     "SELECT a.message_id, COALESCE(s.agent_type, '(unknown)') FROM request_surface a "
     "JOIN requests r ON r.message_id = a.message_id "
     "LEFT JOIN (SELECT f.file_stem AS stem, sf.agent_id AS agent_id, MAX(sf.agent_type) AS agent_type "
-    "FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path "
+    "FROM subagent_files sf CROSS JOIN ingest_files f ON f.path = sf.path "
     "GROUP BY f.file_stem, sf.agent_id) s ON s.stem = r.session_id AND s.agent_id = a.agent_id "
     "WHERE a.agent_id IS NOT NULL")
 

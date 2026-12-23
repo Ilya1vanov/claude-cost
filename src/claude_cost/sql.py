@@ -24,9 +24,11 @@ NOT_ADVISOR_SQL = "r.is_advisor = 0"
 SESSION_JOIN = "LEFT JOIN session_links l ON l.stem = r.session_id"
 SESSION_ID_SQL = "COALESCE(l.logical_session_id, r.session_id)"
 
+# CROSS JOIN (here and in the other subqueries like it) keeps `subagent_files` as the outer loop.
+# Left free, the planner walks all of `ingest_files` by its transcript id index, which is slower.
 AGENT_TYPES_SQL = (  # Subagents of an agent type: named, plugin or built in; not fork or unknown
     "SELECT f.file_stem AS stem, sf.agent_id AS agent_id, MAX(sf.agent_type) AS agent_type "
-    "FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path "
+    "FROM subagent_files sf CROSS JOIN ingest_files f ON f.path = sf.path "
     "GROUP BY f.file_stem, sf.agent_id "
     "HAVING MAX(sf.agent_type) IS NOT NULL AND MAX(sf.agent_type) != 'fork' "
     "AND MAX(sf.is_fork) = 0")

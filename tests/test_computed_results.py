@@ -509,7 +509,7 @@ def test_a_version_14_store_gets_the_table_in_one_step_and_no_rebuild(root, db):
     c.close()
     markers = {r[0] for r in sqlite3.connect(db).execute("SELECT key FROM meta")}
     conn = store.connect(db)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 18
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 19
     assert conn.execute("SELECT stamp FROM computed_results_stamp").fetchone()[0] == 1  # cleared by the step after it
     assert {r[0] for r in conn.execute("SELECT key FROM meta")} == markers
     assert not ingest.pending_reread(conn)

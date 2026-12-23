@@ -774,7 +774,7 @@ class QueryService:
             "LEFT JOIN (SELECT f.file_stem AS stem, sf.agent_id, MAX(sf.agent_type) AS agent_type, "
             "MAX(sf.is_fork) AS is_fork, MAX(sf.tool_use_id) AS tool_use_id, "
             "MAX(sf.parent_agent_id) AS parent_agent_id, MAX(sf.description) AS description "
-            "FROM subagent_files sf JOIN ingest_files f ON f.path = sf.path "
+            "FROM subagent_files sf CROSS JOIN ingest_files f ON f.path = sf.path "
             "GROUP BY f.file_stem, sf.agent_id) s ON s.stem = r.session_id AND s.agent_id = a.agent_id "
             f"{where}{' AND' if where else ' WHERE'} a.agent_id IS NOT NULL "
             "GROUP BY r.session_id, a.agent_id ORDER BY first, sid, a.agent_id", args).fetchall()

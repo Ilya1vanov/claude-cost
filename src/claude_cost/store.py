@@ -531,11 +531,21 @@ def _to_v18(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE tool_uses ADD COLUMN tool TEXT")
 
 
+def _to_v19(conn: sqlite3.Connection) -> None:
+    """Indexes for finding a transcript by its id and the copied Requests (#293). The `meta` rows
+    that held learned figures before they were Computed results go."""
+    conn.execute("CREATE INDEX IF NOT EXISTS ingest_files_stem ON ingest_files (file_stem)")
+    conn.execute("CREATE INDEX IF NOT EXISTS request_copies_copied "
+                 "ON request_copies (path, session_id, ts_epoch) WHERE is_copy = 1")
+    conn.execute("DELETE FROM meta WHERE key IN ('compact_key', 'compact_analysis', 'bare_subagent_context') "
+                 "OR key LIKE 'scoped:%'")
+
+
 # Ordered migration steps: step N takes a store at version N-1 to version N. To change the schema
 # append a step; never edit SCHEMA or an earlier step (SCHEMA is the version-1 shape). One exception:
 # `_to_v14` no longer calls `startup.refresh`. The ledger writes the latest columns, which don't exist
 # at that step, so an upgrade from before version 14 would fail; `_to_v17` fills the tables instead.
-MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12, _to_v13, _to_v14, _to_v15, _to_v16, _to_v17, _to_v18]
+MIGRATIONS = [_to_v1, _to_v2, _to_v3, _to_v4, _to_v5, _to_v6, _to_v7, _to_v8, _to_v9, _to_v10, _to_v11, _to_v12, _to_v13, _to_v14, _to_v15, _to_v16, _to_v17, _to_v18, _to_v19]
 LATEST_VERSION = len(MIGRATIONS)
 
 

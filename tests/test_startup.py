@@ -203,7 +203,7 @@ def test_a_store_in_the_previous_shape_migrates_and_reingests_startup_items(root
     raw.commit()
     raw.close()
     conn = store.connect(db)  # migrates
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 18
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.LATEST_VERSION == 19
     ingest.ingest(conn, [root.path])  # rebuilds by itself, once
     assert _rows(QueryService(conn, "UTC"))[("system", "system prompt")].tokens == 10_000
 
