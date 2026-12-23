@@ -710,9 +710,9 @@ class QueryService:
         if sessions is None:
             return where, args
         stems = sorted({t for s in sessions for t in self.graph.transcripts(s)})
-        cond = (f"r.session_id IN ({','.join('?' * len(stems))}) "
-                f"AND {SESSION_ID_SQL} IN ({','.join('?' * len(sessions))})")
-        return where + (" AND " if where else " WHERE ") + cond, [*args, *stems, *sessions]
+        cond = ("r.session_id IN (SELECT value FROM json_each(?)) "  # one variable, however many ids
+                f"AND {SESSION_ID_SQL} IN (SELECT value FROM json_each(?))")
+        return where + (" AND " if where else " WHERE ") + cond, [*args, json.dumps(stems), json.dumps(list(sessions))]
 
     def daily_spend(self, start: date, end: date, surface: str | None = None) -> list[DaySpend]:
         """Cost per local day for start..end inclusive; days without requests are zero.
@@ -1861,13 +1861,16 @@ class QueryService:
         return spotlights.Definition(spotlights.auto_id(key), state["name"] if state else key, "auto", key,
                                      locked=bool(state and state["locked"]))
 
-    def _request_rows(self) -> list:
+    def _request_rows(self, sessions: list[str]) -> list:
+        where, args = self._narrowed("", [], sessions)
         return self._conn.execute(
             f"SELECT {SESSION_ID_SQL} AS sid, a.agent_id AS agent, "
             f"r.ts_epoch AS ts, {COST_SQL} AS cost, "
             + ", ".join(f"r.{c}" for _, c in COMPONENTS) + " "
             f"FROM requests r {SESSION_JOIN} "
-            "LEFT JOIN request_surface a ON a.message_id = r.message_id").fetchall()
+            f"LEFT JOIN request_surface a ON a.message_id = r.message_id{where} "
+            # in the order stored, so equal costs keep their order; a view has no rowid of its own
+            "ORDER BY (SELECT rowid FROM main.requests m WHERE m.message_id = r.message_id)", args).fetchall()
 
     def _spotlight_summary(self, defn, total: float, requests: int, sessions: int,
                            first_ts: float | None, last_ts: float | None) -> SpotlightSummary:
@@ -1877,12 +1880,12 @@ class QueryService:
             self._local_day(last_ts) if last_ts is not None else None, len(defn.includes),
             defn.id, defn.key, defn.locked)
 
-    def _summary(self, defn, members: frozenset[str], rows: list) -> SpotlightSummary:
-        mine = [r for r in rows if r["sid"] in members]
-        times = [r["ts"] for r in mine]
+    def _summary(self, defn, members: frozenset[str],
+                 agg: dict[str, _SessionAggregate]) -> SpotlightSummary:
+        mine = [agg[sid] for sid in sorted(members) if sid in agg]  # sorted: equal members, equal total
         return self._spotlight_summary(
-            defn, sum(r["cost"] for r in mine), len(mine), len(members),
-            min(times) if times else None, max(times) if times else None)
+            defn, sum(a.cost for a in mine), sum(a.requests for a in mine), len(members),
+            min((a.first for a in mine), default=None), max((a.last for a in mine), default=None))
 
     def spotlights(self) -> list[SpotlightSummary]:
         """Every Spotlight with its lifetime total and first and last activity, costliest first.
@@ -1890,16 +1893,17 @@ class QueryService:
         Totals overlap when a Session is in several Spotlights: never add them together.
         """
         _, defs, member = self._spotlight_state()
-        rows = self._request_rows()
+        agg = self._session_aggregates()
         by_id = {d.id: d for d in defs}
 
         def has_any(d, seen=frozenset()) -> bool:  # picks of its own or in an included Spotlight, in any root
             return bool(d.picked) or any(has_any(by_id[i], seen | {d.id}) for i in d.includes - seen)
-        out = [self._summary(d, member[d.id].members, rows) for d in defs
+        out = [self._summary(d, member[d.id].members, agg) for d in defs
                if not self._scoped or member[d.id].members or not has_any(d)]  # members, none selected: hidden
         return sorted(out, key=lambda s: (-s.total, s.name))
 
-    def _session_aggregates(self, lo: float, hi: float) -> dict[str, _SessionAggregate]:
+    def _session_aggregates(self, lo: float = float("-inf"),
+                            hi: float = float("inf")) -> dict[str, _SessionAggregate]:
         """Per Session: lifetime cost, Request count, first and last ts, cost inside [lo, hi)."""
         return {r["sid"]: _SessionAggregate(r["cost"], r["n"], r["first"], r["last"], r["period_cost"])
                 for r in self._conn.execute(
@@ -1920,12 +1924,9 @@ class QueryService:
         ranked = []
         for d in defs:
             members = member[d.id].members
-            mine = [agg[sid] for sid in members if sid in agg]
-            period_cost = sum(a.period_cost for a in mine)
+            period_cost = sum(agg[sid].period_cost for sid in members if sid in agg)
             if period_cost > 0:
-                ranked.append(SpotlightRank(self._spotlight_summary(
-                    d, sum(a.cost for a in mine), sum(a.requests for a in mine), len(members),
-                    min(a.first for a in mine), max(a.last for a in mine)), period_cost))
+                ranked.append(SpotlightRank(self._summary(d, members, agg), period_cost))
         ranked.sort(key=lambda x: (-x.period_cost, x.summary.name))
         return ranked[:top_n]
 
@@ -1936,10 +1937,28 @@ class QueryService:
         defn = self._find(ref, defs)
         if defn is None:
             raise KeyError(ref)
+        return self._details([defn], infos, defs, member)[0]
+
+    def _details(self, chosen: list[spotlights.Definition], infos: dict[str, spotlights.SessionInfo],
+                 defs: list[spotlights.Definition],
+                 member: dict[str, spotlights.Membership]) -> list[SpotlightDetail]:
+        """`chosen` in full, from one load: the Requests and Subagents of their members, and
+        per-Session totals for every other Session."""
+        sids = sorted(set().union(*(member[d.id].members for d in chosen)))
+        agg = self._session_aggregates()
+        rows = self._request_rows(sids)
+        by = {s.session_id: s for s in self.session_summaries(sessions=sids)}
+        subagents = self.subagent_summaries(sessions=sids)
+        return [self._detail(d, infos, defs, member, agg, rows, by, subagents) for d in chosen]
+
+    def _detail(self, defn: spotlights.Definition, infos: dict[str, spotlights.SessionInfo],
+                defs: list[spotlights.Definition], member: dict[str, spotlights.Membership],
+                agg: dict[str, _SessionAggregate], rows: list, by: dict[str, SessionSummary],
+                subagents: list[SubagentSummary]) -> SpotlightDetail:
+        """One Spotlight out of what `_details` loaded, which may hold other Spotlights' members too."""
         name = defn.id
         ms = member[name]
-        rows = self._request_rows()
-        summary = self._summary(defn, ms.members, rows)
+        summary = self._summary(defn, ms.members, agg)
         in_other: dict[str, list[spotlights.Definition]] = {}
         for other_def in defs:
             other = other_def.id
@@ -1948,7 +1967,6 @@ class QueryService:
                     if other in defn.includes:
                         continue
                     in_other.setdefault(sid, []).append(other_def)
-        by = {s.session_id: s for s in self.session_summaries()}
         members = [SpotlightSession(sid, infos[sid].label, by[sid].cost, by[sid].subagent_cost,
                                  by[sid].requests, self._joined_as(sid, infos, ms, defn),
                                  tuple(sorted(o.name for o in in_other.get(sid, ()))), sid in defn.picked,
@@ -1959,13 +1977,12 @@ class QueryService:
                 for sid in ms.members if sid in by]
         sessions = self._session_tree(members, {sid: infos[sid].parent for sid in ms.members})
         related = tuple(sorted(
-            (SpotlightRelated(sid, infos[sid].label, by[sid].cost if sid in by else 0.0,
+            (SpotlightRelated(sid, infos[sid].label, agg[sid].cost if sid in agg else 0.0,
                               infos[sid].parent or "") for sid in ms.related),
             key=lambda x: (-x.cost, x.session_id)))
         subs = tuple(SpotlightSubagent(a.session_id, a.agent_id, a.agent_type, a.description, a.cost)
-                     for a in self.subagent_summaries() if a.session_id in ms.members)
-        agent_types = {(a.session_id, a.agent_id): a.agent_type or "unknown"
-                       for a in self.subagent_summaries()}
+                     for a in subagents if a.session_id in ms.members)
+        agent_types = {(a.session_id, a.agent_id): a.agent_type or "unknown" for a in subagents}
         days: dict[date, _DayAcc] = {}
         comps = {n: 0.0 for n, _ in COMPONENTS}
         for r in rows:
@@ -2003,28 +2020,27 @@ class QueryService:
         by_id = {d.id: d for d in defs}
         included = tuple(
             SpotlightIncluded(by_id[i].name, by_id[i].kind,
-                              (s := self._summary(by_id[i], member[i].members, rows)).total, s.sessions, i)
+                              (s := self._summary(by_id[i], member[i].members, agg)).total, s.sessions, i)
             for i in sorted(defn.includes, key=lambda i: (by_id[i].name, i)))
         dismissed = tuple(sorted(
-            (SpotlightDismissed(sid, infos[sid].label, by[sid].cost if sid in by else 0.0)
+            (SpotlightDismissed(sid, infos[sid].label, agg[sid].cost if sid in agg else 0.0)
              for sid in ms.dismissed), key=lambda x: (-x.cost, x.session_id)))
-        suggested = self._suggested(defn, ms.members, by) if defn.kind == "auto" else ()
+        suggested = self._suggested(defn, ms.members, agg) if defn.kind == "auto" else ()
         return SpotlightDetail(summary, sessions, subs, related, out_days, comps,
                                tuple(sorted(defn.picked)), included, dismissed, suggested)
 
     def spotlight_comparison(self, refs: list[str]) -> list[SpotlightDetail]:
         """Two or more Spotlights side by side, each in full (never summed). KeyError if unknown."""
-        defs = self._definitions()
-        ids = []
+        infos, defs, member = self._spotlight_state()
+        chosen: dict[str, spotlights.Definition] = {}
         for ref in refs:
             defn = self._find(ref, defs)
             if defn is None:
                 raise KeyError(ref)
-            ids.append(defn.id)
-        ids = list(dict.fromkeys(ids))
-        if len(ids) < 2:
+            chosen[defn.id] = defn
+        if len(chosen) < 2:
             raise ValueError("select at least two different Spotlights")
-        return [self.spotlight(i) for i in ids]
+        return self._details(list(chosen.values()), infos, defs, member)
 
     @staticmethod
     def _session_tree(rows: list[SpotlightSession],
