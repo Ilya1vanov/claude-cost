@@ -7,7 +7,7 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import DataRoot, ingested_main, req
+from helpers import DataRoot, ingested_main, prompt_snapshot_line, req, skill_listing_line
 from test_findings import _cold_session
 
 
@@ -144,7 +144,11 @@ def test_filters_combine_with_root(shop, root, configure, tmp_path):
 FIELDS = {"session": ("cost", "requests", "share"), "project": ("sessions", "cost", "requests", "share"),
           "extensions": ("cost", "requests", "share", "invocations", "avg-per-invocation"),
           "drains": ("attributed", "avoidable", "requests", "sessions"),
-          "spotlight": ("total", "sessions", "includes")}
+          "spotlight": ("total", "sessions", "includes"),
+          "startup": ("tokens", "cost", "main-cost", "subagent-cost", "sessions-loaded", "sessions-used", "uses",
+                      "items")}
+NEEDS = {"items": ["--by", "plugin"]}  # what a field's flags need beside them
+TOKENS_FORM = "a whole number, or a number with k or M, such as 1500, 1.5k or 1M"
 MONEY_FORM = "a dollar amount as a plain number, such as 5 or 0.50"
 EVERY = [(noun, f"--{bound}-{field}") for noun, fields in FIELDS.items()
          for field in fields for bound in ("min", "max")]
@@ -152,12 +156,15 @@ FORMS = {"cost": MONEY_FORM, "avg-per-invocation": MONEY_FORM, "attributed": MON
          "total": MONEY_FORM, "invocations": "a whole number, such as 9", "includes": "a whole number, such as 9",
          "requests": "a whole number, such as 9",
          "sessions": "a whole number, such as 9",
-         "share": "a percentage as a plain number, such as 5 for 5%"}
+         "share": "a percentage as a plain number, such as 5 for 5%",
+         "tokens": TOKENS_FORM, "main-cost": MONEY_FORM, "subagent-cost": MONEY_FORM,
+         "sessions-loaded": "a whole number, such as 9", "sessions-used": "a whole number, such as 9",
+         "uses": "a whole number, such as 9", "items": "a whole number, such as 9"}
 
 
 @pytest.mark.parametrize("noun,flag", EVERY)
 def test_every_field_has_both_flags(shop, noun, flag):
-    code, _, err = run([noun, "list", flag, "1"], shop)
+    code, _, err = run([noun, "list", flag, "1", *NEEDS.get(flag.split("-", 3)[3], [])], shop)
     assert code == 0, err
 
 
@@ -174,9 +181,13 @@ def refused(argv, env):
                                    "1e3", "1_000", "+5", " 5", "5k", ""])
 @pytest.mark.parametrize("noun,flag", EVERY)
 def test_a_bad_value_exits_2_with_the_accepted_form(shop, noun, flag, value):
-    wanted = f"claude-cost: {flag} takes {FORMS[flag.split('-', 3)[3]]}; got {value!r}\n"
-    assert refused([noun, "list", flag, value], shop) == wanted
-    assert refused([noun, "list", f"{flag}={value}"], shop) == wanted
+    field = flag.split("-", 3)[3]
+    if field == "tokens" and value == "5k":
+        return  # a token count takes `k`
+    wanted = f"claude-cost: {flag} takes {FORMS[field]}; got {value!r}\n"
+    beside = NEEDS.get(field, [])
+    assert refused([noun, "list", flag, value, *beside], shop) == wanted
+    assert refused([noun, "list", f"{flag}={value}", *beside], shop) == wanted
 
 
 @pytest.mark.parametrize("flag", ["--min-requests", "--max-sessions"])
@@ -225,7 +236,10 @@ HELP = {"session": ("requests: 9", "cost: dollars, 5 or 0.50", "share: a percent
         "extensions": ("cost, avg-per-invocation: dollars, 5 or 0.50", "requests, invocations: 9",
                        "share: a percentage, 5 for 5% (--json prints 0.05)"),
         "drains": ("attributed, avoidable: dollars, 5 or 0.50", "requests, sessions: 9"),
-        "spotlight": ("total: dollars, 5 or 0.50", "sessions, includes: 9")}
+        "spotlight": ("total: dollars, 5 or 0.50", "sessions, includes: 9"),
+        "startup": ("tokens: 1500, 1.5k or 1M", "cost, main-cost, subagent-cost: dollars, 5 or 0.50",
+                    "sessions-loaded, sessions-used, uses: 9 (never used: --max-sessions-used 0)",
+                    "items: 9, only with --by plugin")}
 
 
 @pytest.mark.parametrize("noun", HELP)
@@ -236,7 +250,7 @@ def test_help_has_the_compact_block_and_an_example(noun, monkeypatch, capsys):
     text = capsys.readouterr().out
     usage = " ".join(text.split("\n\n")[0].split())
     assert "[--min-FIELD N] [--max-FIELD N]" in usage
-    assert ("include-unknown" in text) == (noun in ("extensions", "drains"))
+    assert ("include-unknown" in text) == (noun in ("extensions", "drains", "startup"))
     assert ("value filters:\n"
             "  --min-FIELD N, --max-FIELD N\n"
             "      only rows from N up, or up to N, N included; a row must pass every filter\n") in text
@@ -356,12 +370,14 @@ def test_the_unknown_count_and_the_none_passes_message_both_print(tools):
     assert any(line.startswith("claude-cost: none of the 3 Extensions in ") for line in err)
 
 
-UNKNOWN = [("extensions", "avg-per-invocation"), ("drains", "avoidable")]
+UNKNOWN = [("extensions", "avg-per-invocation"), ("drains", "avoidable"), ("startup", "uses"),
+           ("startup", "sessions-used")]
 
 
 @pytest.mark.parametrize("noun,field", UNKNOWN)
-@pytest.mark.parametrize("others", [[], ["--min-requests", "1"]])
-def test_include_unknown_without_a_limit_on_its_field_exits_2(shop, noun, field, others):
+@pytest.mark.parametrize("elsewhere", [False, True])
+def test_include_unknown_without_a_limit_on_its_field_exits_2(shop, noun, field, elsewhere):
+    others = [f"--min-{FIELDS[noun][0]}", "1"] if elsewhere else []
     assert refused([noun, "list", f"--include-unknown-{field}", *others], shop) == (
         f"claude-cost: --include-unknown-{field} needs --min-{field} or --max-{field}; add one or drop it\n")
 
@@ -403,6 +419,165 @@ def test_help_and_usage_show_include_unknown(noun, field, monkeypatch, capsys):
         cli.main([noun, "list", "--help"])
     text = capsys.readouterr().out
     assert "[--include-unknown-FIELD]" in " ".join(text.split("\n\n")[0].split())
-    assert f"\n  --include-unknown-FIELD\n      with a limit on {field}: keep rows where it is unknown\n" in text
+    limited = "uses or sessions-used" if noun == "startup" else field
+    assert f"\n  --include-unknown-FIELD\n      with a limit on {limited}: keep rows where it is unknown\n" in text
     assert ("      avoidable: its lower bound is compared, $0 for some rows,\n"
             "        so any minimum above 0 leaves them out\n" in text) == (noun == "drains")
+
+
+LOADED = "2026-10-29T09:00:00Z"
+
+
+@pytest.fixture
+def startup_env(root, configure):
+    """Startup items of one Session: skill `p:called`, invoked once; skill `p:ran`, that the Session
+    ran under without invoking it (0 uses, 1 Session); skill `q:idle`, never used; and the system
+    prompt, whose use cannot be seen and which is in no Plugin."""
+    listing = skill_listing_line(LOADED, {n: "d" * 900 for n in ("p:called", "p:ran", "q:idle")})
+    root.write_transcript("p", "s1", [
+        req("m1", "2026-10-29T10:00:00Z", write_5m=30_000, tool_calls=(("Skill", {"skill": "p:called"}),)),
+        req("m2", "2026-10-29T10:30:00Z", output=1, attribution_skill="p:ran")],
+        extra_lines=[prompt_snapshot_line(LOADED, system=("s" * 2_000,)), listing])
+    return configure(root)
+
+
+def startup(argv, env):
+    code, out, err = run(["startup", "list", "--json", *argv], env)
+    assert code == 0, err
+    return json.loads(out), err.splitlines()
+
+
+def items(argv, env):
+    return sorted(r["name"] for r in startup(argv, env)[0]["items"])
+
+
+def plugins(argv, env):
+    doc, err = startup(["--by", "plugin", *argv], env)
+    return sorted(r["plugin"] for r in doc["plugins"]), err
+
+
+def test_never_used_is_no_session_not_no_use(startup_env):
+    assert items(["--max-uses", "0"], startup_env) == ["p:ran", "q:idle"]
+    assert items(["--max-sessions-used", "0"], startup_env) == ["q:idle"]
+    assert items(["--min-sessions-loaded", "1", "--min-uses", "1"], startup_env) == ["p:called"]
+
+
+def test_startup_counts_the_passing_rows_and_keeps_its_totals(startup_env):
+    everything, _ = startup([], startup_env)
+    doc, err = startup(["--max-uses", "9", "--top", "2"], startup_env)
+    assert (doc["items_total"], len(doc["items"])) == (3, 2)
+    assert doc["totals"] == everything["totals"]
+    assert ("claude-cost: showing 2 of 3 startup items that pass the value filters; "
+            "use --top N for more or --all for every one") in err
+
+
+def test_startup_gives_the_unaccounted_tokens_when_no_row_passes(startup_env):
+    code, out, err = run(["startup", "list", "--min-tokens", "1M"], startup_env)
+    assert (code, out) == (0, "")
+    assert ("claude-cost: none of the 4 startup items in 2026-10-24 to 2026-10-30 "
+            "passes the value filters") in err.splitlines()
+    assert err.splitlines()[-1].startswith("claude-cost: unaccounted tokens ")
+
+
+@pytest.mark.parametrize("typed,plain", [("0.3k", "300"), (".0003M", "300"), ("1M", "1000000"),
+                                         ("1.5k", "1500"), ("0300", "300")])
+def test_a_token_limit_takes_k_and_m(startup_env, typed, plain):
+    doc, err = startup(["--min-tokens", typed], startup_env)
+    assert f"Value filters: tokens min {plain}" in err
+    assert doc["value_filters"] == [{"key": "tokens", "min": int(plain), "max": None, "include_unknown": False}]
+    assert doc["items"] == startup(["--min-tokens", plain], startup_env)[0]["items"]
+
+
+def test_a_token_limit_is_included(startup_env):
+    tokens = {r["name"]: r["est_tokens"] for r in startup([], startup_env)[0]["items"]}
+    size = str(tokens["q:idle"])
+    assert "q:idle" in items(["--min-tokens", size, "--max-tokens", size], startup_env)
+
+
+@pytest.mark.parametrize("value", ["1.5", "1K", "1m", "1.5 k", "k", "-1.5k", "1kk"])
+def test_other_token_forms_exit_2(startup_env, value):
+    assert refused(["startup", "list", "--max-tokens", value], startup_env) == (
+        f"claude-cost: --max-tokens takes {TOKENS_FORM}; got {value!r}\n")
+
+
+BOTH_UNKNOWN = ("Not shown: 1 row with unknown uses and sessions used "
+                "(add both --include-unknown-uses and --include-unknown-sessions-used to include it)")
+
+
+def test_an_item_unknown_in_both_use_fields_is_counted_once(startup_env):
+    limits = ["--max-uses", "9", "--max-sessions-used", "9"]
+    assert BOTH_UNKNOWN in startup(limits, startup_env)[1]
+    one = [*limits, "--include-unknown-uses"]
+    doc, err = startup(one, startup_env)
+    assert ("Not shown: 1 row with unknown sessions used "
+            "(add --include-unknown-sessions-used to include it)") in err
+    assert "system prompt" not in [r["name"] for r in doc["items"]]
+    both = [*one, "--include-unknown-sessions-used"]
+    assert "system prompt" in items(both, startup_env)
+    doc, err = startup(both, startup_env)
+    assert not any(line.startswith("Not shown:") for line in err)
+    assert "Value filters: sessions_used max 9 (unknown included), uses max 9 (unknown included)" in err
+    assert doc["value_filters"] == [
+        {"key": "sessions_used", "min": None, "max": 9, "include_unknown": True},
+        {"key": "uses", "min": None, "max": 9, "include_unknown": True}]
+
+
+@pytest.mark.parametrize("by", [[], ["--by", "plugin"]])
+def test_startup_json_without_value_filters_has_an_empty_list(startup_env, by):
+    doc, err = startup(by, startup_env)
+    assert doc["value_filters"] == [] and "Value filters: none" in err
+
+
+@pytest.mark.parametrize("flags", [["--min-items", "1"], ["--max-items=1"], ["--min-items", "1", "--max-uses", "1"]])
+def test_items_needs_by_plugin(startup_env, flags):
+    flag = flags[0].split("=")[0]
+    assert refused(["startup", "list", *flags], startup_env) == (
+        f"claude-cost: {flag} needs --by plugin, which has one row per Plugin; add it or drop {flag}\n")
+
+
+def test_by_plugin_compares_the_plugins_own_row(startup_env):
+    assert plugins(["--min-items", "2"], startup_env)[0] == ["p"]
+    assert plugins(["--min-uses", "1"], startup_env)[0] == ["p"]
+    assert plugins(["--max-sessions-used", "0"], startup_env)[0] == ["q"]
+    doc, err = startup(["--by", "plugin", "--max-items", "1", "--max-uses", "0"], startup_env)
+    assert (doc["plugins_total"], [r["plugin"] for r in doc["plugins"]]) == (1, ["q"])
+    assert doc["totals"] == startup(["--by", "plugin"], startup_env)[0]["totals"]
+
+
+def test_by_plugin_counts_the_passing_rows(startup_env):
+    doc, err = startup(["--by", "plugin", "--min-items", "1", "--top", "1"], startup_env)
+    assert doc["plugins_total"] == 2
+    assert ("claude-cost: showing 1 of 2 Plugins that pass the value filters; "
+            "use --top N for more or --all for every one") in err
+
+
+EVERY_NONE = "claude-cost: every row is (none); --include-none prints it"
+
+
+@pytest.mark.parametrize("include", [[], ["--include-none"]])
+def test_a_none_row_that_fails_the_filters_is_not_mentioned(startup_env, include):
+    rows, err = plugins(["--min-items", "2", *include], startup_env)
+    assert rows == ["p"]
+    assert not any("(none)" in line for line in err)
+
+
+def test_a_none_row_that_alone_passes_is_still_left_out(startup_env):
+    flags = ["--max-uses", "9", "--include-unknown-uses", "--min-tokens", "700"]
+    rows, err = plugins(flags, startup_env)
+    assert rows == []
+    assert EVERY_NONE in err and any(line.startswith("Not shown: (none) ") for line in err)
+    assert not any("passes the value filters" in line for line in err)
+    rows, err = plugins([*flags, "--include-none"], startup_env)
+    assert rows == ["(none)"] and EVERY_NONE not in err
+
+
+def test_no_plugin_passing_counts_the_plugins(startup_env):
+    rows, err = plugins(["--min-uses", "100"], startup_env)
+    assert rows == []
+    assert ("claude-cost: none of the 2 Plugins in 2026-10-24 to 2026-10-30 passes the value filters") in err
+
+
+def test_an_unknown_none_row_is_not_counted_while_it_is_left_out(startup_env):
+    assert not any(line.startswith("Not shown: 1 row") for line in plugins(["--max-uses", "9"], startup_env)[1])
+    assert any(line.startswith("Not shown: 1 row with unknown uses ")
+               for line in plugins(["--max-uses", "9", "--include-none"], startup_env)[1])

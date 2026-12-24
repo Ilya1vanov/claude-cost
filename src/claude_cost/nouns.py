@@ -48,6 +48,12 @@ class ValueType:
     hint: str                       # the accepted form, for `--help`
     echo: Callable[[Decimal], str]  # a limit with its unit, never rounded
     scale: int = 1                  # what the row holds is the typed number divided by this
+    suffixes: tuple[tuple[str, int], ...] = ()  # (a last letter, what it multiplies by)
+
+    def number(self, text: str) -> Decimal:
+        """A limit that matched `pattern`, as a number."""
+        times = dict(self.suffixes).get(text[-1:])
+        return Decimal(text) if times is None else Decimal(text[:-1]) * times
 
 
 _NUMBER = r"[0-9]+(\.[0-9]*)?|\.[0-9]+"
@@ -56,6 +62,8 @@ MONEY = ValueType(_NUMBER, "a dollar amount as a plain number, such as 5 or 0.50
 COUNT = ValueType(r"[0-9]+", "a whole number, such as 9", "9", lambda n: f"{n:f}")
 SHARE = ValueType(_NUMBER, "a percentage as a plain number, such as 5 for 5%",
                   "a percentage, 5 for 5% (--json prints 0.05)", lambda n: f"{n:f}%", scale=100)
+TOKENS = ValueType(rf"[0-9]+|({_NUMBER})[kM]", "a whole number, or a number with k or M, such as 1500, 1.5k or 1M",
+                   "1500, 1.5k or 1M", lambda n: f"{n.normalize():f}", suffixes=(("k", 1_000), ("M", 1_000_000)))
 
 
 @dataclass(frozen=True)
@@ -71,6 +79,9 @@ class Column:
     value_type: ValueType | None = None  # set: `list` takes value filters on this column
     can_be_unknown: bool = False    # some rows have None here: the column gets `--include-unknown-{field}`
     compared_as: str = ""           # what of the value is compared, when not all of it: the echo says it
+    named_first: bool = False       # named before the other columns that can be unknown
+    only_with: str = ""             # the flag without which the command lacks this column
+    help_note: str = ""             # said after the accepted form of its type, in `--help`
 
     @property
     def sort_key(self) -> str:
@@ -135,6 +146,11 @@ class ValueFilter:
                         + (["(unknown included)"] if self.include_unknown else []))
 
 
+def unknown_columns(columns: Sequence[Column]) -> list[Column]:
+    """Those that can be unknown, in the order messages and `--help` name them."""
+    return sorted((c for c in columns if c.can_be_unknown), key=lambda c: not c.named_first)
+
+
 def unknown_note(filters: Sequence[ValueFilter], rows: Sequence) -> str | None:
     """The stderr line for the rows that pass every filter on their known values and are left out
     only for unknown ones: how many, and every flag that would list them."""
@@ -143,7 +159,7 @@ def unknown_note(filters: Sequence[ValueFilter], rows: Sequence) -> str | None:
                 and all(c.value(r) is None for c in failed)]
     if not left_out:
         return None
-    columns = [f.column for f in filters if any(f.column in failed for failed in left_out)]
+    columns = unknown_columns([f.column for f in filters if any(f.column in failed for failed in left_out)])
     one = len(left_out) == 1
     return (f"Not shown: {len(left_out)} {'row' if one else 'rows'} with unknown "
             f"{' and '.join(c.name for c in columns)} (add {'both ' if len(columns) == 2 else ''}"
@@ -178,6 +194,13 @@ class Scope:
     accepts: tuple[str, ...] = ()   # the Session filters the command takes (`SessionFilters` fields)
     lifetime: tuple = ()            # with filters on, `activity()` as it is without them
     selection: Any = None           # for `judges_by_history`: a service narrowed by the filters
+
+    @property
+    def value_filters_json(self) -> list[dict]:
+        """`--json`'s `value_filters`: each column's limits as numbers, and whether unknown values pass."""
+        number = lambda n: None if n is None else int(n) if n == int(n) else float(n)
+        return [{"key": f.column.sort_key, "min": number(f.low), "max": number(f.high),
+                 "include_unknown": f.include_unknown} for f in self.value_filters or ()]
 
     @property
     def sort_json(self) -> list[dict]:
@@ -243,7 +266,11 @@ class Report:
     def row_json(r) -> dict:
         return dataclasses.asdict(r)
 
-    def to_json(self, svc, scope: Scope, all_rows: list, shown: Sequence) -> str:
+    def listed(self, rows: list) -> list:
+        """`rows` without those the command leaves out whatever passes; `notes` says which."""
+        return rows
+
+    def to_json(self, svc, scope: Scope, all_rows: list, passing: Sequence, shown: Sequence) -> str:
         return json.dumps([self.row_json(r) for r in shown], indent=2)
 
     def item_json(self, svc, r) -> dict:
@@ -294,7 +321,7 @@ class Report:
         value filters, `shown` those of them that `--top` leaves."""
         return []
 
-    def closing_notes(self, all_rows: list, shown: Sequence) -> list[str]:
+    def closing_notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
         """Lines for stderr after the table."""
         return []
 
@@ -526,7 +553,7 @@ class PricesReport(Report):
     def row_json(r) -> dict:
         return {**dataclasses.asdict(r), "effective_from": r.effective_from.isoformat()}
 
-    def to_json(self, svc, scope: Scope, all_rows: list, shown: Sequence) -> str:
+    def to_json(self, svc, scope: Scope, all_rows: list, passing: Sequence, shown: Sequence) -> str:
         return json.dumps({"prices": [self.row_json(r) for r in shown], "unpriced": svc.unpriced_models()}, indent=2)
 
     def footer(self, svc, scope: Scope) -> list[str]:
@@ -574,7 +601,7 @@ def startup_item_json(r: ItemRow, day: Callable[[float], str]) -> dict:
             **({"parts": [part(p) for p in r.parts]} if r.kind == "reminders" else {})}
 
 
-def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[[float], str],
+def startup_json(report, total: int, rows: Sequence[ItemRow], period: Period, day: Callable[[float], str],
                  **filters) -> str:
     """The `startup` JSON document; `filters` go next to `period`."""
     return json.dumps({
@@ -583,7 +610,7 @@ def startup_json(report, rows: Sequence[ItemRow], period: Period, day: Callable[
         "totals": {"est_cost": report.total_cost, "est_main_cost": report.main_cost,
                    "est_subagent_cost": report.subagent_cost},
         "est_unaccounted_tokens": report.unaccounted_median,
-        "items_total": len(report.rows),
+        "items_total": total,
         "items": [startup_item_json(r, day) for r in rows]}, indent=2)
 
 
@@ -596,19 +623,23 @@ class StartupReport(Report):
     table_when_empty = False        # an empty Period prints the note on stderr, not a bare header
     by = tuple(explore.ITEM_BREAKDOWNS)  # Session included: a split loads its Requests once
     split_has_tokens = True
+    plural = "startup items"
     columns = (
         Column("kind", "kind", TEXT, lambda r: r.kind, 12),
         Column("name", "name", TEXT, lambda r: r.name),
-        Column("tokens", "tokens", NUMBER, lambda r: fmt_tokens(r.tokens), 7),
-        Column("cost", "cost", NUMBER, lambda r: f"~${r.cost:.2f}", 8),
-        Column("main cost", "main_cost", NUMBER, lambda r: f"~${r.main_cost:.2f}", 8, old_sort_key="main"),
+        Column("tokens", "tokens", NUMBER, lambda r: fmt_tokens(r.tokens), 7, value_type=TOKENS),
+        Column("cost", "cost", NUMBER, lambda r: f"~${r.cost:.2f}", 8, value_type=MONEY),
+        Column("main cost", "main_cost", NUMBER, lambda r: f"~${r.main_cost:.2f}", 8, old_sort_key="main",
+               value_type=MONEY),
         Column("subagent cost", "subagent_cost", NUMBER, lambda r: f"~${r.subagent_cost:.2f}", 8,
-               old_sort_key="subagent"),
+               old_sort_key="subagent", value_type=MONEY),
         Column("sessions loaded", "sessions_loaded", NUMBER, lambda r: str(r.loaded), 6,
-               sort_field="loaded", old_sort_key="loaded"),
+               sort_field="loaded", old_sort_key="loaded", value_type=COUNT),
         Column("sessions used", "sessions_used", NUMBER, lambda r: fmt_count(r.used), 4,
-               sort_field="used", old_sort_key="used"),
-        Column("uses", "uses", NUMBER, lambda r: fmt_count(r.uses), 5),
+               sort_field="used", old_sort_key="used", value_type=COUNT, can_be_unknown=True,
+               help_note="never used: --max-sessions-used 0"),
+        Column("uses", "uses", NUMBER, lambda r: fmt_count(r.uses), 5, value_type=COUNT, can_be_unknown=True,
+               named_first=True),
         Column("last loaded", "last_loaded", NUMBER, lambda r: r.day, left=True,
                sort_field="day"),   # not the epoch: rows showing one day tie
     )
@@ -661,22 +692,27 @@ class StartupReport(Report):
         return ("claude-cost: the parts' costs add up to the item's; their tokens do not, as each is a median "
                 "over the starts that loaded it") if r.parts else None
 
-    def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
-        return startup_json(all_rows.ledger, shown, scope.period,
+    def to_json(self, svc, scope: Scope, all_rows: StartupRows, passing: Sequence, shown: Sequence) -> str:
+        return startup_json(all_rows.ledger, len(passing), shown, scope.period,
                             lambda epoch: svc.local_time(epoch).date().isoformat(),
                             period_label=scope.preset, kinds=list(scope.kinds), sort=scope.sort_json,
+                            value_filters=scope.value_filters_json,
                             data_roots=list(scope.roots), **scope.filters.json(scope.accepts))
 
     def notes(self, scope: Scope, all_rows: StartupRows, passing: Sequence, shown: Sequence) -> list[str]:
         if not all_rows:
             return [f"claude-cost: no startup items in {scope.period}"]
-        if len(shown) < len(all_rows):
-            return [f"claude-cost: showing {len(shown)} of {len(all_rows)} startup items; "
-                    "use --top N for more or --all for every one"]
-        return []
+        return self.cut_note(scope, passing, shown)
 
-    def closing_notes(self, all_rows: StartupRows, shown: Sequence) -> list[str]:
-        if not shown:
+    def cut_note(self, scope: Scope, passing: Sequence, shown: Sequence) -> list[str]:
+        if len(shown) == len(passing):
+            return []
+        that = " that pass the value filters" if scope.value_filters else ""
+        return [f"claude-cost: showing {len(shown)} of {len(passing)} {self.plural}{that}; "
+                "use --top N for more or --all for every one"]
+
+    def closing_notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
+        if not (shown or (scope.value_filters and all_rows)):  # filtered out: the figure still stands
             return []
         return [f"claude-cost: unaccounted tokens {fmt_tokens(all_rows.ledger.unaccounted_median)} per start"]
 
@@ -695,9 +731,10 @@ def plugin_json(r: PluginLine) -> dict:
 
 class StartupPluginsReport(StartupReport):
     """`startup list --by plugin`: one row per Plugin, and `(none)` for the items of no Plugin."""
+    plural = "Plugins"
     columns = (
         Column("plugin", "plugin", TEXT, lambda r: r.plugin),
-        Column("items", "items", NUMBER, lambda r: str(r.items), 5),
+        Column("items", "items", NUMBER, lambda r: str(r.items), 5, value_type=COUNT, only_with="--by plugin"),
         *(c for c in StartupReport.columns if c.key not in ("kind", "name")),
     )
 
@@ -709,33 +746,37 @@ class StartupPluginsReport(StartupReport):
         ledger = svc.startup(scope.period, scope.kinds, progress, by="plugin")
         every = [PluginLine(**{**dataclasses.asdict(r), "plugin": r.plugin or explore.NONE},
                             day=svc.local_time(r.last_loaded).date().isoformat()) for r in ledger.rows]
-        shown, self.hidden = hide_none(every, self.include_none, value=lambda r: r.plugin,
-                                       count=lambda r: r.items, unit="item", estimated=True)
-        rows = StartupRows(shown)
+        rows = StartupRows(every)
         rows.ledger = ledger
         return rows
+
+    def listed(self, rows: list) -> list:
+        # after the value filters, so a `(none)` row that fails them is not mentioned
+        shown, self.hidden = hide_none(rows, self.include_none, value=lambda r: r.plugin,
+                                       count=lambda r: r.items, unit="item", estimated=True)
+        return shown
 
     @staticmethod
     def ident(r) -> tuple[str, str]:
         return "", r.plugin
 
-    def to_json(self, svc, scope: Scope, all_rows: StartupRows, shown: Sequence) -> str:
+    def to_json(self, svc, scope: Scope, all_rows: StartupRows, passing: Sequence, shown: Sequence) -> str:
         ledger = all_rows.ledger  # its totals cover every item, a `(none)` row left out included
         return json.dumps({
             "period": {"start": scope.period.first, "end": scope.period.last}, "period_label": scope.preset,
-            "kinds": list(scope.kinds), "sort": scope.sort_json, "data_roots": list(scope.roots),
+            "kinds": list(scope.kinds), "sort": scope.sort_json, "value_filters": scope.value_filters_json,
+            "data_roots": list(scope.roots),
             **scope.filters.json(scope.accepts),
             "totals": {"est_cost": ledger.total_cost, "est_main_cost": ledger.main_cost,
                        "est_subagent_cost": ledger.subagent_cost},
             "est_unaccounted_tokens": ledger.unaccounted_median,
-            "plugins_total": len(all_rows), "plugins": [plugin_json(r) for r in shown]}, indent=2)
+            "plugins_total": len(passing), "plugins": [plugin_json(r) for r in shown]}, indent=2)
 
     def notes(self, scope: Scope, all_rows: StartupRows, passing: Sequence, shown: Sequence) -> list[str]:
         if not all_rows.ledger.rows:
             return [f"claude-cost: no startup items in {scope.period}"]
-        cut = [f"claude-cost: showing {len(shown)} of {len(all_rows)} Plugins; "
-               "use --top N for more or --all for every one"] if len(shown) < len(all_rows) else []
-        return ["claude-cost: text a Plugin's hooks add at the start is not counted", *self.hidden, *cut]
+        return ["claude-cost: text a Plugin's hooks add at the start is not counted", *self.hidden,
+                *self.cut_note(scope, passing, shown)]
 
 
 @dataclass
@@ -1068,7 +1109,7 @@ def parse_value_filters(report: Report, limits: Mapping[str, str]) -> tuple[Valu
             return None
         if not re.fullmatch(kind.pattern, text):
             raise ValueFilterError(f"{flag} takes {kind.accepts}; got {text!r}")
-        return Decimal(text)
+        return kind.number(text)
 
     found = []
     for col in value_columns(report):
@@ -1203,7 +1244,9 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
         print(f"claude-cost: {e}", file=err)
         return e.miss.exit_code
     # the one place rows are filtered: it chooses what is listed and changes no figure
-    passing = [r for r in all_rows if all(f.passes(r) for f in value_filters)] if value_filters else all_rows
+    matching = [r for r in all_rows if all(f.passes(r) for f in value_filters)] if value_filters else all_rows
+    listable = report.listed(all_rows)
+    passing = report.listed(matching)  # second, so that the noun's note is about these
     rows = passing
     for col, direction in reversed(keys):
         rows = sort_rows(rows, col, direction)
@@ -1212,13 +1255,13 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
         rows = rows[:limit]
     for line in report.notes(scope, all_rows, passing, rows):
         print(line, file=err)
-    if value_filters and (note := unknown_note(value_filters, all_rows)):
+    if value_filters and (note := unknown_note(value_filters, listable)):
         print(note, file=err)
-    if all_rows and not passing:
-        print(f"claude-cost: none of the {len(all_rows)} {report.plural} {_counted_when(scope.period)} "
+    if all_rows and not matching:  # a row that passes and is left out has its own note
+        print(f"claude-cost: none of the {len(listable) or len(all_rows)} {report.plural} {_counted_when(scope.period)} "
               "passes the value filters", file=err)
     if as_json:
-        print(report.to_json(svc, scope, all_rows, rows), file=out)
+        print(report.to_json(svc, scope, all_rows, passing, rows), file=out)
     elif rows or report.table_when_empty:
         if report.heading:
             print(report.heading, file=out)
@@ -1226,7 +1269,7 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
         for line in report.footer(svc, scope):
             print(line, file=out)
     if not as_json:
-        for line in report.closing_notes(all_rows, rows):
+        for line in report.closing_notes(scope, all_rows, rows):
             print(line, file=err)
     return 0
 

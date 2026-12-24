@@ -1043,16 +1043,20 @@ def _add_value_filters(p: argparse.ArgumentParser, report: type[nouns.Report]) -
     """`--min-FIELD` and `--max-FIELD` for every column of `report` with a value type, and
     `--include-unknown-FIELD` for those that can be unknown: one flag each, shown in `--help` as one
     block and in the usage line as one of each."""
-    columns = nouns.value_columns(report)
-    fields: dict[nouns.ValueType, list[str]] = {}
+    # a column that needs a flag goes last, on a line of its own
+    columns = sorted(nouns.value_columns(report), key=lambda c: bool(c.only_with))
+    groups: dict[tuple[nouns.ValueType, str], list[nouns.Column]] = {}
     for c in columns:
-        fields.setdefault(c.value_type, []).append(c.field)
+        groups.setdefault((c.value_type, c.only_with), []).append(c)
     block = ["--min-FIELD N, --max-FIELD N",
              "    only rows from N up, or up to N, N included; a row must pass every filter",
-             *(f"    {', '.join(names)}: {kind.hint}" for kind, names in fields.items()),
+             *(f"    {', '.join(c.field for c in group)}: {kind.hint}"
+               + "".join(f" ({c.help_note})" for c in group if c.help_note)
+               + (f", only with {only_with}" if only_with else "")
+               for (kind, only_with), group in groups.items()),
              *(f"    {col.field}: its {col.compared_as} is compared, $0 for some rows,\n"
                "      so any minimum above 0 leaves them out" for col in columns if col.compared_as)]
-    unknown = [col for col in columns if col.can_be_unknown]
+    unknown = nouns.unknown_columns(columns)
     if unknown:
         block += ["--include-unknown-FIELD",
                   f"    with a limit on {' or '.join(col.field for col in unknown)}: keep rows where it is unknown"]
@@ -1297,7 +1301,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "claude-cost startup list --period month --all --json")
     p_startup_list = add_cmd(
         p_startup_sub, "list", startup_text + f". Sorted by --sort (default cost), then cut to {STARTUP_TOP} rows",
-        "claude-cost startup list", "claude-cost startup list --by plugin --sort tokens --top 10",
+        "claude-cost startup list --since 30d --min-tokens 100 --max-uses 9 --include-unknown-uses",
+        "claude-cost startup list --by plugin --sort tokens --top 10",
         "claude-cost startup list --since 7d --kind tool,mcp --sort uses:asc --sort cost:desc --json",
         "claude-cost startup list --started-since 2026-10-01T21:00 --project . "
         "--session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
@@ -1316,6 +1321,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_sort(p_startup_list, nouns.StartupReport, "default cost",
              "; sorting happens before --top. With --by plugin: "
              + ", ".join(nouns.sort_keys(nouns.StartupPluginsReport)))
+    _add_value_filters(p_startup_list, nouns.StartupPluginsReport)  # with `items`, refused without `--by`
     p_startup_list.add_argument("--by", type=_list_by("startup", nouns.StartupReport, only="plugin"), metavar="plugin",
                                 help="one row per Plugin instead of one per item, with everything it loads: its "
                                      "skills, agents and MCP servers. tokens is the median per start of their sum, "
@@ -1728,13 +1734,18 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 out=out, err=err, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
                 filters=_filter_values(args, env), by=args.by, include_none=args.include_none)
         else:
+            limits = _limits(args)
+            if not args.by and (flag := next((f for f in limits if f.endswith("-items")), None)):
+                print(f"claude-cost: {flag} needs --by plugin, which has one row per Plugin; "
+                      f"add it or drop {flag}", file=err)
+                return 2
             return nouns.run_list(
                 nouns.StartupPluginsReport(args.include_none) if args.by else nouns.StartupReport(),
                 open_service=_opener(config, selected),
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 show_all=args.all, reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                filters=_filter_values(args, env))
+                filters=_filter_values(args, env), limits=limits)
     if args.command in ("session", "project"):
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         report = nouns.SessionsReport() if args.command == "session" else nouns.ProjectsReport(config_mod.home(env))

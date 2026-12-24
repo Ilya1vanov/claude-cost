@@ -143,8 +143,9 @@ def test_list_echoes_its_filters_on_stderr(started):
     _, out, err = run(["startup", "list", "--kind", "tool", "--sort", "uses"], started)
     lines = err.splitlines()
     lines = lines[lines.index("Period: 2026-10-24 to 2026-10-30 (last7)"):]
-    assert lines[:7] == ["Period: 2026-10-24 to 2026-10-30 (last7)", "Session: all", "Project: all",
-                         "Started since: any", "Kinds: tool", "Sort: uses desc", "Data roots: claude"]
+    assert lines[:8] == ["Period: 2026-10-24 to 2026-10-30 (last7)", "Session: all", "Project: all",
+                         "Started since: any", "Kinds: tool", "Sort: uses desc", "Value filters: none",
+                         "Data roots: claude"]
     assert "Period:" not in out
 
 
@@ -152,7 +153,7 @@ def test_list_json_adds_its_filters_next_to_period(started):
     code, out, err = run(["startup", "list", "--json", "--kind", "tool,system", "--sort", "tokens"], started)
     data = json.loads(out)
     assert code == 0
-    assert list(data)[:5] == ["period", "period_label", "kinds", "sort", "data_roots"]
+    assert list(data)[:5] == ["period", "period_label", "kinds", "sort", "value_filters"]
     assert (data["kinds"], data["sort"]) == (["tool", "system"], [{"key": "tokens", "direction": "desc"}])
     assert data["period_label"] == "last7" and data["data_roots"] == ["claude"]
     _, custom, _ = run(["startup", "list", "--json", "--since", "7d"], started)
