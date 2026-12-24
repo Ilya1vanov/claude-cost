@@ -8,5 +8,9 @@
 - `startup list` names four columns by what they hold: `main cost`, `subagent cost`, `sessions loaded` and `sessions used` (were `main`, `subagent`, `loaded`, `used`), also with `--by plugin` and in `startup show`. `--sort` takes `main_cost`, `subagent_cost`, `sessions_loaded` and `sessions_used`, and `--json` rows have `sessions_loaded` and `sessions_used`.
 
 ### Deprecated
-- `--sort main`, `--sort subagent`, `--sort loaded` and `--sort used` on `startup list` are deprecated; use `main_cost`, `subagent_cost`, `sessions_loaded` and `sessions_used`. The old keys still work, with a notice on stderr, until the next major release.
-- `loaded` and `used` in the `--json` rows of `startup list` and `startup show` are deprecated; use `sessions_loaded` and `sessions_used`. The old fields are removed in the next major release.
+- `--sort main` on `startup list` is deprecated; use `--sort main_cost`. The old key still works, with a notice on stderr, until the next major release.
+- `--sort subagent` on `startup list` is deprecated; use `--sort subagent_cost`. The old key still works, with a notice on stderr, until the next major release.
+- `--sort loaded` on `startup list` is deprecated; use `--sort sessions_loaded`. The old key still works, with a notice on stderr, until the next major release.
+- `--sort used` on `startup list` is deprecated; use `--sort sessions_used`. The old key still works, with a notice on stderr, until the next major release.
+- `loaded` in the `--json` rows of `startup list` and `startup show` is deprecated; use `sessions_loaded`. The old field is removed in the next major release.
+- `used` in the `--json` rows of `startup list` and `startup show` is deprecated; use `sessions_used`. The old field is removed in the next major release.

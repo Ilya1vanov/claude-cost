@@ -45,7 +45,7 @@ Fields with value filters:
 
 A flag that would have no effect is a usage error, not ignored: `spotlight list --dismissed` with `--sort`, `--root` or a value filter exits 2. `today`, `week` and `compact` are single reports with no items, so they have neither `list` nor `show`.
 
-A noun with no subcommand prints its help on stderr and exits 2. For `startup`, `extensions`, `drains`, `prices` and `config`, which once ran without one, the last line names the replacement. A noun takes no flags of its own, so flags go after the subcommand, and every flag is written in full: an earlier or shortened flag exits 2 and says what to write. Each command has one form; the older ones, `skills` among them, were removed in 1.0.
+A noun with no subcommand prints its help on stderr and exits 2. For `startup`, `extensions`, `drains`, `prices` and `config`, which once ran without one, the last line names the replacement. A noun takes no flags of its own, so flags go after the subcommand, and every flag is written in full: an earlier or shortened flag exits 2 and says what to write. Each command has one form; the older ones, `skills` among them, were removed in 1.0. The exception, until the next major version: `startup list --sort` still takes `main`, `subagent`, `loaded` and `used` beside `main_cost`, `subagent_cost`, `sessions_loaded` and `sessions_used`, with a notice on stderr that names the new key.
 
 The same rules hold for every command, reporting or not:
 
