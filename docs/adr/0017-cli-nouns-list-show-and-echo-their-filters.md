@@ -19,8 +19,8 @@ What each noun accepts, besides `--json`, which all of them take:
 
 | Noun | `list` | `show` |
 | --- | --- | --- |
-| `session` | Period, Session filters, `--sort`, `--top`, `--all`, `--root` | Period, `--by`, `--root` |
-| `project` | Period, Session filters, `--sort`, `--top`, `--all`, `--root` | Period, `--by`, `--root` |
+| `session` | Period, Session filters, value filters, `--sort`, `--top`, `--all`, `--root` | Period, `--by`, `--root` |
+| `project` | Period, Session filters, value filters, `--sort`, `--top`, `--all`, `--root` | Period, `--by`, `--root` |
 | `startup` | Period, Session filters, `--kind`, `--by plugin`, `--sort`, `--top`, `--all`, `--root` | Period, Session filters, `--by`, `--root` |
 | `extensions` | Period, Session filters, `--kind`, `--sort`, `--top`, `--root` | Period, Session filters, `--by`, `--root` |
 | `drains` | Period, Session filters, `--sort`, `--top`, `--root` | Period, Session filters, `--by`, `--root` |
@@ -28,14 +28,14 @@ What each noun accepts, besides `--json`, which all of them take:
 | `spotlight` | `--sort`, `--root`; `--dismissed` with neither | `--root`: a Spotlight's total is lifetime |
 | `root`, `config` | nothing: short lists of settings | no `show`; `config get` reads one setting |
 
+Session filters are `--session`, `--project` and `--started-since`; `session list` and `project list` take only the last two.
+
 Fields with value filters:
 
 | Command | Fields |
 | --- | --- |
 | `session list` | `cost`, `requests`, `share` |
 | `project list` | `sessions`, `cost`, `requests`, `share` |
-
-Session filters are `--session`, `--project` and `--started-since`; `session list` and `project list` take only the last two.
 
 A flag that would have no effect is a usage error, not ignored: `spotlight list --dismissed` with `--sort` or `--root` exits 2. `today`, `week` and `compact` are single reports with no items, so they have neither `list` nor `show`.
 
