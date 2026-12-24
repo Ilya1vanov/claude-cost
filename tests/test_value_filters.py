@@ -2,6 +2,7 @@
 NOW is 2026-10-30; 1M output tokens = $20, so 250k = $5."""
 import io
 import json
+from decimal import Decimal
 
 import pytest
 
@@ -581,3 +582,27 @@ def test_an_unknown_none_row_is_not_counted_while_it_is_left_out(startup_env):
     assert not any(line.startswith("Not shown: 1 row") for line in plugins(["--max-uses", "9"], startup_env)[1])
     assert any(line.startswith("Not shown: 1 row with unknown uses ")
                for line in plugins(["--max-uses", "9", "--include-none"], startup_env)[1])
+
+
+JSON_KEY = {("startup", "tokens"): "est_tokens", ("startup", "cost"): "est_cost",
+            ("startup", "main-cost"): "est_main_cost", ("startup", "subagent-cost"): "est_subagent_cost",
+            ("drains", "avoidable"): "avoidable_low"}
+
+
+@pytest.mark.parametrize("noun,field", [(noun, field) for noun, fields in FIELDS.items() for field in fields])
+def test_a_row_at_exactly_both_limits_is_listed(noun, field, request):
+    env = request.getfixturevalue({"extensions": "tools", "drains": "findings_env",
+                                   "startup": "startup_env"}.get(noun, "shop"))
+    if noun == "spotlight":
+        assert run(["spotlight", "create", "Large", "--session", "big"], env)[0] == 0
+    beside = NEEDS.get(field, [])
+    listing = {"startup": "plugins" if beside else "items"}.get(noun)
+
+    def listed_rows(flags):
+        doc = rows([noun, "list", *beside, *flags], env)
+        return doc[listing] if listing else doc
+
+    key = JSON_KEY.get((noun, field), field.replace("-", "_"))
+    row = next(r for r in listed_rows([]) if r[key] is not None)
+    limit = Decimal(repr(row[key])) * (100 if field == "share" else 1)
+    assert row in listed_rows([f"--min-{field}", f"{limit:f}", f"--max-{field}", f"{limit:f}"])
