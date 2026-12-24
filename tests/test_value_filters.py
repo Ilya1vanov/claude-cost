@@ -350,7 +350,7 @@ def test_a_row_that_also_fails_a_known_value_is_not_counted(tools):
     assert not any(line.startswith("Not shown:") for line in err)
 
 
-def test_when_only_unknown_rows_are_left_out_of_nothing_both_lines_print(tools):
+def test_the_unknown_count_and_the_none_passes_message_both_print(tools):
     err = lines(["extensions", "list", "--min-avg-per-invocation", "1000"], tools)
     assert AVG_NOTE in err
     assert any(line.startswith("claude-cost: none of the 3 Extensions in ") for line in err)
