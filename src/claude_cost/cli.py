@@ -1024,16 +1024,21 @@ def _is_limit(flag: str) -> bool:
 
 
 def _absent_field_line(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
-    """The line for a `--min-` or `--max-` flag of a field that a command with value filters lacks."""
+    """The line for a value filter's flag of a field that a command with value filters lacks, or, for
+    `--include-unknown-`, one that is always known there."""
+    leaf = parser
+    for word in argv:  # the walk `_flags_typed` makes: `argv[1]` need not be the subcommand
+        leaf = _subparsers(leaf).get(word, leaf)
     for name, flags in _flags_typed(parser, argv):
-        if _is_limit(name) and name not in flags:
+        of_unknown = name.startswith("--include-unknown-")
+        if (_is_limit(name) or of_unknown) and name not in flags:
             fields = list(dict.fromkeys(f[len("--min-"):] for f in flags if _is_limit(f)))
+            if fields and of_unknown:
+                can = [f for f in flags if f.startswith("--include-unknown-")]
+                return (f"claude-cost: unknown flag {name}; `{leaf.prog}` "
+                        + (f"takes {', '.join(can)}" if can else "has no field that can be unknown"))
             if fields:
-                noun, sub = argv[0], argv[1]
-                leaf = parser
-                for word in argv:  # the walk `_flags_typed` makes: `argv[1]` need not be the subcommand
-                    leaf = _subparsers(leaf).get(word, leaf)
-                return (f"claude-cost: unknown flag {name}; `claude-cost {noun} {sub}` filters on "
+                return (f"claude-cost: unknown flag {name}; `{leaf.prog}` filters on "
                         f"{', '.join(fields)} (--min-FIELD and --max-FIELD)"
                         + "".join(f"; {field} needs {flag}" for field, flag in leaf.get_default("only_with").items()))
     return None

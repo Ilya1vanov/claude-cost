@@ -417,10 +417,9 @@ def test_include_unknown_without_a_limit_on_its_field_exits_2(shop, noun, field,
 
 @pytest.mark.parametrize("noun,field", [(noun, field) for noun, fields in FIELDS.items() for field in fields
                                         if (noun, field) not in UNKNOWN])
-def test_a_field_that_is_always_known_has_no_include_flag(shop, noun, field, capsys):
-    with pytest.raises(SystemExit) as e:
-        run([noun, "list", f"--include-unknown-{field}"], shop)
-    assert e.value.code == 2 and f"unrecognized arguments: --include-unknown-{field}" in capsys.readouterr().err
+def test_a_field_that_is_always_known_has_no_include_flag(shop, noun, field):
+    assert f"claude-cost: unknown flag --include-unknown-{field}; " in refused(
+        [noun, "list", f"--include-unknown-{field}"], shop)
 
 
 def test_a_shortened_include_unknown_flag_gets_the_suggestion(shop):
@@ -585,6 +584,7 @@ def test_by_plugin_counts_the_passing_rows(startup_env):
 
 
 EVERY_NONE = "claude-cost: every row is (none); --include-none prints it"
+ONLY_NONE = "claude-cost: only the (none) row passes the value filters; --include-none prints it"
 
 
 @pytest.mark.parametrize("include", [[], ["--include-none"]])
@@ -598,10 +598,13 @@ def test_a_none_row_that_alone_passes_is_still_left_out(startup_env):
     flags = ["--max-uses", "9", "--include-unknown-uses", "--min-tokens", "700"]
     rows, err = plugins(flags, startup_env)
     assert rows == []
-    assert EVERY_NONE in err and any(line.startswith("Not shown: (none) ") for line in err)
-    assert not any("passes the value filters" in line for line in err)
+    assert ONLY_NONE in err and any(line.startswith("Not shown: (none) ") for line in err)
+    assert EVERY_NONE not in err and not any("none of the" in line for line in err)
     rows, err = plugins([*flags, "--include-none"], startup_env)
-    assert rows == ["(none)"] and EVERY_NONE not in err
+    assert rows == ["(none)"] and ONLY_NONE not in err
+    # with no Plugin at all, the filters are not why
+    rows, err = plugins(["--kind", "system", "--min-items", "1"], startup_env)
+    assert rows == [] and EVERY_NONE in err and ONLY_NONE not in err
 
 
 def test_no_plugin_passing_counts_the_plugins(startup_env):
@@ -648,6 +651,17 @@ def test_a_field_startup_lacks_says_what_items_needs(startup_env, by):
         "items needs --by plugin\n")
 
 
-@pytest.mark.parametrize("argv", [["--json", "startup", "list"], ["session", "big", "list"]])
-def test_an_unlisted_field_is_refused_with_a_word_before_the_subcommand(shop, argv):
-    assert "claude-cost: unknown flag --min-foo; " in refused([*argv, "--min-foo", "1"], shop)
+@pytest.mark.parametrize("argv, command", [(["--json", "startup", "list"], "startup list"),
+                                           (["session", "big", "list"], "session list")])
+def test_an_unlisted_field_names_the_real_command_whatever_precedes_it(shop, argv, command):
+    assert f"claude-cost: unknown flag --min-foo; `claude-cost {command}` filters on " in refused(
+        [*argv, "--min-foo", "1"], shop)
+
+
+@pytest.mark.parametrize("command, flag, said", [
+    ("session list", "--include-unknown-cost", "takes --include-unknown-main-peak-context"),
+    ("startup list", "--include-unknown-foo", "takes --include-unknown-uses, --include-unknown-sessions-used"),
+    ("project list", "--include-unknown-cost", "has no field that can be unknown")])
+def test_include_unknown_for_a_field_that_cannot_be_unknown_says_which_can(shop, command, flag, said):
+    assert refused([*command.split(), flag, "--min-cost", "1"], shop) == (
+        f"claude-cost: unknown flag {flag}; `claude-cost {command}` {said}\n")

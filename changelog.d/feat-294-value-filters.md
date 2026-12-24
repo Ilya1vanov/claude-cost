@@ -5,7 +5,7 @@
 - A row whose `avg-per-invocation` (`extensions list`) or `avoidable` (`drains list`) is unknown passes no filter on it, and stderr counts such rows; `--include-unknown-avg-per-invocation` and `--include-unknown-avoidable` list them.
 
 ### Changed
-- `startup list` names four columns by what they hold: `main cost`, `subagent cost`, `sessions loaded` and `sessions used` (were `main`, `subagent`, `loaded`, `used`), also with `--by plugin` and in `startup show`. `--sort` takes `main_cost`, `subagent_cost`, `sessions_loaded` and `sessions_used`, and `--json` rows have `sessions_loaded` and `sessions_used`.
+- `startup list` names four columns by what they hold: `main cost`, `subagent cost`, `sessions loaded` and `sessions used` (were `main`, `subagent`, `loaded`, `used`), also with `--by plugin` and in `startup show`. `--sort` takes `main_cost`, `subagent_cost`, `sessions_loaded` and `sessions_used`, and `--json` rows have `sessions_loaded` and `sessions_used`. The `Sort:` line and `sort` in `--json` give the new key, also when an old one is passed.
 
 ### Deprecated
 - `--sort main` on `startup list` is deprecated; use `--sort main_cost`. The old key still works, with a notice on stderr, until the next major release.

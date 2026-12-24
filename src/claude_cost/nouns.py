@@ -787,7 +787,11 @@ class StartupPluginsReport(StartupReport):
     def notes(self, scope: Scope, all_rows: StartupRows, passing: Sequence, shown: Sequence) -> list[str]:
         if not all_rows.ledger.rows:
             return [f"claude-cost: no startup items in {scope.period}"]
-        return ["claude-cost: text a Plugin's hooks add at the start is not counted", *self.hidden,
+        hidden = self.hidden
+        if hidden and not passing and len(all_rows) > 1:  # Plugins there are, but none of them passes
+            hidden = [hidden[0], f"claude-cost: only the {explore.NONE} row passes the value filters; "
+                                 "--include-none prints it"]
+        return ["claude-cost: text a Plugin's hooks add at the start is not counted", *hidden,
                 *self.cut_note(scope, passing, shown)]
 
 
