@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from claude_cost import cli
 from conftest import NOW
 from helpers import Advisor, ingested_main, req
 
@@ -79,6 +80,14 @@ def test_it_is_filtered_like_the_other_columns(contexts):
             "(add --include-unknown-main-peak-context to include it)") in err.splitlines()
     flags = ["--min-main-peak-context", "200k", "--include-unknown-main-peak-context"]
     assert sorted(peaks(flags, contexts)) == ["delegated", "plain"]
+
+
+def test_help_says_which_figures_include_subagents(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["session", "list", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert ("Cost, Requests and share include a Session's Subagents; main peak context counts only its own "
+            "Requests, without Subagents or Advisor calls.") in text
 
 
 @pytest.fixture

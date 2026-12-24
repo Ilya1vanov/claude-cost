@@ -1396,8 +1396,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_include_none(p_drains_show)
     for noun, report, text, list_examples, show_examples, item_help, item_type in (
             ("session", nouns.SessionsReport,
-             "Sessions with their cost, Requests and share of the Period's spend. A Session's figures include "
-             "its Subagents, not its Side sessions or Forks, which are Sessions of their own",
+             "Sessions with their cost, Requests and share of the Period's spend. Cost, Requests and share "
+             "include a Session's Subagents; main peak context counts only its own Requests, without Subagents "
+             "or Advisor calls. Side sessions and Forks are Sessions of their own",
              ("claude-cost session list", "claude-cost session list --since 30d --sort last_activity --top 5 --json",
               "claude-cost session list --min-cost 5 --min-main-peak-context 200k --sort main_peak_context",
               "claude-cost session list --started-since 2026-10-01T21:00 --sort project --sort cost"),
@@ -1417,8 +1418,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
              "name Claude Code encodes it as", _unmarked)):
         _, group_sub = add_group(sub, noun, f"list and show {report.plural} with their cost", f"{noun}_action",
                                  f"claude-cost {noun} list", show_examples[0])
-        column_note = (". The Project is where the first counted Request was filed. Cost, Requests and share "
-                       "include Subagents; main peak context does not" if noun == "session" else "")
+        column_note = (". The Project is where the first counted Request was filed" if noun == "session" else "")
         p_list = add_cmd(group_sub, "list", text + ". Costliest first, 30 rows; times are to the minute "
                          "(--json: ISO 8601). Started and last activity are the first and latest Request "
                          "ever, the other figures count the Period" + column_note, *list_examples,
