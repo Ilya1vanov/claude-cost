@@ -8,6 +8,7 @@ import contextlib
 import dataclasses
 import difflib
 import json
+import math
 import os
 import re
 import shlex
@@ -135,8 +136,10 @@ class ValueFilter:
         value, scale = self.column.value(r), self.column.value_type.scale
         if value is None:
             return self.include_unknown
-        return ((self.low is None or value >= float(self.low / scale))
-                and (self.high is None or value <= float(self.high / scale)))
+        at = lambda limit: float(limit / scale)
+        # a summed figure can miss a typed limit by a float's error (three $0.10 are 0.30000000000000004)
+        return ((self.low is None or value >= at(self.low) or math.isclose(value, at(self.low)))
+                and (self.high is None or value <= at(self.high) or math.isclose(value, at(self.high))))
 
     def __str__(self) -> str:
         limits = (("min", self.low), ("max", self.high))
@@ -161,9 +164,10 @@ def unknown_note(filters: Sequence[ValueFilter], rows: Sequence) -> str | None:
         return None
     columns = unknown_columns([f.column for f in filters if any(f.column in failed for failed in left_out)])
     one = len(left_out) == 1
+    flags = " and ".join(c.include_unknown_flag for c in columns)
+    add = f"both {flags}" if len(columns) == 2 else f"{flags} to include {'it' if one else 'them'}"
     return (f"Not shown: {len(left_out)} {'row' if one else 'rows'} with unknown "
-            f"{' and '.join(c.name for c in columns)} (add {'both ' if len(columns) == 2 else ''}"
-            f"{' and '.join(c.include_unknown_flag for c in columns)} to include {'it' if one else 'them'})")
+            f"{' and '.join(c.name for c in columns)} (add {add})")
 
 
 @dataclass(frozen=True)
@@ -320,6 +324,14 @@ class Report:
         """Lines for stderr before the table. `passing` are the rows of `all_rows` that pass the
         value filters, `shown` those of them that `--top` leaves."""
         return []
+
+    def cut_note(self, scope: Scope, passing: Sequence, shown: Sequence) -> list[str]:
+        """The line that says `--top` left rows out, for `notes`."""
+        if len(shown) == len(passing):
+            return []
+        that = " that pass the value filters" if scope.value_filters else ""
+        return [f"claude-cost: showing {len(shown)} of {len(passing)} {self.plural}{that}; "
+                "use --top N for more or --all for every one"]
 
     def closing_notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
         """Lines for stderr after the table."""
@@ -596,6 +608,7 @@ def startup_item_json(r: ItemRow, day: Callable[[float], str]) -> dict:
     part = lambda p: {"name": p.name, "est_tokens": p.tokens, "est_cost": p.cost}
     tool = lambda p: {**part(p), "uses": p.uses,
                       "last_used": None if p.last_used is None else day(p.last_used)}
+    # `loaded` and `used` are deprecated (#294), gone in the next major: use `sessions_loaded`, `sessions_used`
     return {"kind": r.kind, "name": r.name, "est_tokens": r.tokens, "est_tokens_min": r.tokens_min,
             "est_tokens_max": r.tokens_max, "est_cost": r.cost, "est_main_cost": r.main_cost,
             "est_subagent_cost": r.subagent_cost, "loaded": r.loaded, "used": r.used,
@@ -709,13 +722,6 @@ class StartupReport(Report):
             return [f"claude-cost: no startup items in {scope.period}"]
         return self.cut_note(scope, passing, shown)
 
-    def cut_note(self, scope: Scope, passing: Sequence, shown: Sequence) -> list[str]:
-        if len(shown) == len(passing):
-            return []
-        that = " that pass the value filters" if scope.value_filters else ""
-        return [f"claude-cost: showing {len(shown)} of {len(passing)} {self.plural}{that}; "
-                "use --top N for more or --all for every one"]
-
     def closing_notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
         if not (shown or (scope.value_filters and all_rows)):  # filtered out: the figure still stands
             return []
@@ -728,6 +734,7 @@ class PluginLine(PluginRow):
 
 
 def plugin_json(r: PluginLine) -> dict:
+    # `loaded` and `used` are deprecated (#294), gone in the next major: use `sessions_loaded`, `sessions_used`
     return {"plugin": r.plugin, "items": r.items, "est_tokens": r.tokens, "est_cost": r.cost,
             "est_main_cost": r.main_cost, "est_subagent_cost": r.subagent_cost, "loaded": r.loaded,
             "used": r.used, "sessions_loaded": r.loaded, "sessions_used": r.used,
@@ -865,11 +872,7 @@ class ActivityReport(Report):
         if not all_rows:
             under = " under the Session filters" if scope.filters.narrows else ""
             return [f"claude-cost: no {self.plural} with Requests in {scope.period}{under}"]
-        if len(shown) < len(passing):
-            that = " that pass the value filters" if scope.value_filters else ""
-            return [f"claude-cost: showing {len(shown)} of {len(passing)} {self.plural}{that}; "
-                    "use --top N for more or --all for every one"]
-        return []
+        return self.cut_note(scope, passing, shown)
 
     def empty_note(self, svc, scope: Scope, r) -> str | None:
         if r.requests:

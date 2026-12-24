@@ -80,6 +80,28 @@ def test_a_share_equal_to_the_limit_passes(root, configure):
     assert ids(["--min-share", "93"], env) == ["most"]
 
 
+@pytest.fixture
+def dimes(root, configure):
+    """$1.00 in all: `three` is 3 Requests of $0.10, whose float sum is above 0.30, and `rest` $0.70."""
+    for sid, outputs in (("three", (5_000, 5_000, 5_000)), ("rest", (35_000,))):
+        root.write_transcript("-w-app", sid, [
+            req(f"{sid}-{i}", f"2026-10-29T1{i}:00:00Z", output=n) for i, n in enumerate(outputs)])
+    return configure(root)
+
+
+@pytest.mark.parametrize("flags", [["--max-cost", "0.30"], ["--min-cost", "0.30", "--max-cost", "0.30"],
+                                   ["--max-share", "30"], ["--min-share", "30", "--max-share", "30"]])
+def test_a_summed_figure_equal_to_a_typed_limit_passes(dimes, flags):
+    assert ids(flags, dimes) == ["three"]
+
+
+def test_a_sum_just_below_a_typed_minimum_passes(root, configure):
+    """$0.70 + $0.10 is below 0.80 as floats."""
+    root.write_transcript("-w-app", "s", [req("a", "2026-10-29T10:00:00Z", output=35_000),
+                                          req("b", "2026-10-29T11:00:00Z", output=5_000)])
+    assert ids(["--min-cost", "0.80"], configure(root)) == ["s"]
+
+
 def test_filters_apply_before_sort_and_top_and_leave_share_alone(shop):
     all_shares = {r["id"]: r["share"] for r in rows(["session", "list"], shop)}
     code, out, err = run(["session", "list", "--max-cost", "5", "--sort", "cost:asc", "--top", "2", "--json"], shop)
@@ -206,6 +228,15 @@ def test_a_flag_without_a_value_is_reported_as_missing_one(shop, capsys):
     with pytest.raises(SystemExit) as e:
         run(["session", "list", "--min-cost", "--json"], shop)
     assert e.value.code == 2 and "argument --min-cost: expected one argument" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag,value", [("--min-cost", "--5"), ("--max-share", "--5%"),
+                                        ("--min-requests", "--.5"), ("--max-cost", "--$5"),
+                                        ("--min-main-peak-context", "---5")])
+def test_a_value_with_two_dashes_gets_the_accepted_form(shop, flag, value):
+    field = flag.split("-", 3)[3]
+    assert refused(["session", "list", flag, value], shop) == (
+        f"claude-cost: {flag} takes {FORMS[field]}; got {value!r}\n")
 
 
 @pytest.mark.parametrize("flag", ["--min-tokens", "--max-started", "--min-last-activity", "--max-sessions"])
@@ -503,7 +534,7 @@ def test_other_token_forms_exit_2(startup_env, value):
 
 
 BOTH_UNKNOWN = ("Not shown: 1 row with unknown uses and sessions used "
-                "(add both --include-unknown-uses and --include-unknown-sessions-used to include it)")
+                "(add both --include-unknown-uses and --include-unknown-sessions-used)")
 
 
 def test_an_item_unknown_in_both_use_fields_is_counted_once(startup_env):
@@ -607,3 +638,11 @@ def test_a_row_at_exactly_both_limits_is_listed(noun, field, request):
     row = next(r for r in listed_rows([]) if r[key] is not None)
     limit = Decimal(repr(row[key])) * (100 if field == "share" else 1)
     assert row in listed_rows([f"--min-{field}", f"{limit:f}", f"--max-{field}", f"{limit:f}"])
+
+
+@pytest.mark.parametrize("by", [[], ["--by", "plugin"]])
+def test_a_field_startup_lacks_says_what_items_needs(startup_env, by):
+    assert refused(["startup", "list", *by, "--min-foo", "1"], startup_env) == (
+        "claude-cost: unknown flag --min-foo; `claude-cost startup list` filters on tokens, cost, main-cost, "
+        "subagent-cost, sessions-loaded, sessions-used, uses, items (--min-FIELD and --max-FIELD); "
+        "items needs --by plugin\n")

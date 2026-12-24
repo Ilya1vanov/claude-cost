@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -943,10 +944,10 @@ def _positive_int(text: str) -> int:
 _DASHED = "\0"  # marks a value that starts with `-`; no real argument can hold a NUL
 
 
-def _mark_project_keys(argv: list[str]) -> list[str]:
+def _protect_dashed_values(argv: list[str]) -> list[str]:
     """An encoded folder name (`-Users-me-app`) starts with a dash, so argparse would read it as an
-    option. Mark such a value of `--project` and such a `project show` argument, no other word;
-    `_unmarked` takes the mark off."""
+    option. Mark such a value of `--project` and such a `project show` argument, for `_unmarked` to
+    take off; then join a value filter's limit that starts with a dash to its flag."""
     at = {i for i, a in enumerate(argv) if i and argv[i - 1] == "--project"}
     if argv[:2] == ["project", "show"]:  # its argument: the first word that is no option nor an option's value
         at.add(next((i for i in range(2, len(argv)) if not argv[i].startswith("--")
@@ -958,11 +959,12 @@ def _mark_project_keys(argv: list[str]) -> list[str]:
 
 def _join_dashed_limits(argv: list[str]) -> list[str]:
     """`--min-cost -5%` as `--min-cost=-5%`: argparse would read such a value as an option (which ones
-    it does differs between Python versions), and the value filter's own error would be lost."""
+    it does differs between Python versions), and the value filter's own error would be lost. `--5`
+    is such a value too; `--json`, which reads as a flag's name, is not."""
     joined: list[str] = []
     for word in argv:
         if (joined and joined[-1].startswith(("--min-", "--max-")) and "=" not in joined[-1]
-                and word.startswith("-") and not word.startswith("--") and word != "-h"):
+                and word.startswith("-") and word not in ("-h", "--") and not re.match("--[A-Za-z]", word)):
             joined[-1] += f"={word}"
         else:
             joined.append(word)
@@ -1021,15 +1023,17 @@ def _is_limit(flag: str) -> bool:
     return flag.startswith(("--min-", "--max-"))
 
 
-def _unknown_limit(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
+def _absent_field_line(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
     """The line for a `--min-` or `--max-` flag of a field that a command with value filters lacks."""
     for name, flags in _flags_typed(parser, argv):
         if _is_limit(name) and name not in flags:
             fields = list(dict.fromkeys(f[len("--min-"):] for f in flags if _is_limit(f)))
             if fields:
                 noun, sub = argv[0], argv[1]
+                only_with = _subparsers(_subparsers(parser)[noun])[sub].get_default("only_with")
                 return (f"claude-cost: unknown flag {name}; `claude-cost {noun} {sub}` filters on "
-                        f"{', '.join(fields)} (--min-FIELD and --max-FIELD)")
+                        f"{', '.join(fields)} (--min-FIELD and --max-FIELD)"
+                        + "".join(f"; {field} needs {flag}" for field, flag in only_with.items()))
     return None
 
 
@@ -1061,6 +1065,7 @@ def _add_value_filters(p: argparse.ArgumentParser, report: type[nouns.Report]) -
         block += ["--include-unknown-FIELD",
                   f"    with a limit on {' or '.join(col.field for col in unknown)}: keep rows where it is unknown"]
     p.add_argument_group("value filters", "\n".join(block))
+    p.set_defaults(only_with={c.field: c.only_with for c in columns if c.only_with})
     for c in columns:
         for bound in ("min", "max"):
             p.add_argument(f"--{bound}-{c.field}", metavar="N", help=argparse.SUPPRESS)
@@ -1121,7 +1126,7 @@ def _early_flags_line(parser: argparse.ArgumentParser, noun: str, sub: str, earl
                 f"takes no {', '.join(extra)}")
     try:
         with contextlib.redirect_stderr(io.StringIO()):  # argparse's own message would name the moved words
-            args = parser.parse_args(_mark_project_keys(moved))
+            args = parser.parse_args(_protect_dashed_values(moved))
     except SystemExit:
         args = None
     if args is None or _needless_include_none(args):
@@ -1630,11 +1635,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 print(f"claude-cost: `claude-cost {noun}` needs a subcommand; {_WAS_BARE[noun]}", file=err)
             return 2
     refusal = None if wants_help else (_removed_order_line(parser, argv) or _shortened_flag(parser, argv)
-                                       or _unknown_limit(parser, argv))
+                                       or _absent_field_line(parser, argv))
     if refusal:
         print(refusal, file=err)
         return 2
-    args = parser.parse_args(_mark_project_keys(argv))
+    args = parser.parse_args(_protect_dashed_values(argv))
     if getattr(args, "drains_action", None) == "show" and (new := RENAMED_IDS.get(args.item)):
         # the user's own command, unless it would be refused next
         command = ["drains", "show", new] if _needless_include_none(args) else _with_new_id(parser, argv)
@@ -1736,8 +1741,9 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 filters=_filter_values(args, env), by=args.by, include_none=args.include_none)
         else:
             limits = _limits(args)
-            if not args.by and (flag := next((f for f in limits if f.endswith("-items")), None)):
-                print(f"claude-cost: {flag} needs --by plugin, which has one row per Plugin; "
+            needs = {f"--{bound}-{field}": flag for field, flag in args.only_with.items() for bound in ("min", "max")}
+            if not args.by and (flag := next((f for f in limits if f in needs), None)):
+                print(f"claude-cost: {flag} needs {needs[flag]}, which has one row per Plugin; "
                       f"add it or drop {flag}", file=err)
                 return 2
             return nouns.run_list(
