@@ -7,7 +7,8 @@ import pytest
 
 from claude_cost import cli
 from conftest import NOW
-from helpers import ingested_main, req
+from helpers import DataRoot, ingested_main, req
+from test_findings import _cold_session
 
 
 def run(argv, env):
@@ -125,16 +126,30 @@ def test_a_period_with_nothing_in_it_keeps_its_own_message(shop):
     (["--project", "lib"], ["five"]),
     (["--since", "2026-10-29T11:00"], ["five"]),
     (["--started-since", "2026-10-29T11:00"], []),
-    (["--root", "claude"], ["big", "five", "near"]),
 ])
-def test_filters_combine_with_the_period_session_filters_and_root(shop, flags, expected):
+def test_filters_combine_with_the_period_and_session_filters(shop, flags, expected):
     assert ids(["--min-cost", "2", *flags], shop) == expected
 
 
-FIELDS = {"session": ("cost", "requests", "share"), "project": ("sessions", "cost", "requests", "share")}
+def test_filters_combine_with_root(shop, root, configure, tmp_path):
+    other = DataRoot(tmp_path / "work")
+    other.write_transcript("-w-lab", "far", [req("far-0", "2026-10-29T10:00:00Z", output=150_000)], cwd="/w/lab")
+    other.write_transcript("-w-lab", "tiny", [req("tiny-0", "2026-10-29T10:00:00Z", output=1_000)], cwd="/w/lab")
+    env = configure(root, other)
+    assert ids(["--min-cost", "2"], env) == ["big", "five", "near", "far"]
+    assert ids(["--min-cost", "2", "--root", "work"], env) == ["far"]
+    assert ids(["--min-cost", "2", "--root", "claude"], env) == ["big", "five", "near"]
+
+
+FIELDS = {"session": ("cost", "requests", "share"), "project": ("sessions", "cost", "requests", "share"),
+          "extensions": ("cost", "requests", "share", "invocations", "avg-per-invocation"),
+          "drains": ("attributed", "avoidable", "requests", "sessions"),
+          "spotlight": ("total", "sessions", "includes")}
+MONEY_FORM = "a dollar amount as a plain number, such as 5 or 0.50"
 EVERY = [(noun, f"--{bound}-{field}") for noun, fields in FIELDS.items()
          for field in fields for bound in ("min", "max")]
-FORMS = {"cost": "a dollar amount as a plain number, such as 5 or 0.50",
+FORMS = {"cost": MONEY_FORM, "avg-per-invocation": MONEY_FORM, "attributed": MONEY_FORM, "avoidable": MONEY_FORM,
+         "total": MONEY_FORM, "invocations": "a whole number, such as 9", "includes": "a whole number, such as 9",
          "requests": "a whole number, such as 9",
          "sessions": "a whole number, such as 9",
          "share": "a percentage as a plain number, such as 5 for 5%"}
@@ -204,18 +219,190 @@ def test_other_commands_reject_value_filters(shop, argv, capsys):
     assert e.value.code == 2 and "unrecognized arguments: --min-cost 5" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("noun,counts", [("session", "requests: 9"), ("project", "sessions, requests: 9")])
-def test_help_has_the_compact_block_and_an_example(noun, counts, monkeypatch, capsys):
+HELP = {"session": ("requests: 9", "cost: dollars, 5 or 0.50", "share: a percentage, 5 for 5% (--json prints 0.05)"),
+        "project": ("sessions, requests: 9", "cost: dollars, 5 or 0.50",
+                    "share: a percentage, 5 for 5% (--json prints 0.05)"),
+        "extensions": ("cost, avg-per-invocation: dollars, 5 or 0.50", "requests, invocations: 9",
+                       "share: a percentage, 5 for 5% (--json prints 0.05)"),
+        "drains": ("attributed, avoidable: dollars, 5 or 0.50", "requests, sessions: 9"),
+        "spotlight": ("total: dollars, 5 or 0.50", "sessions, includes: 9")}
+
+
+@pytest.mark.parametrize("noun", HELP)
+def test_help_has_the_compact_block_and_an_example(noun, monkeypatch, capsys):
     monkeypatch.setenv("COLUMNS", "200")
     with pytest.raises(SystemExit):
         cli.main([noun, "list", "--help"])
     text = capsys.readouterr().out
     usage = " ".join(text.split("\n\n")[0].split())
-    assert "[--min-FIELD N] [--max-FIELD N]" in usage and "include-unknown" not in text
+    assert "[--min-FIELD N] [--max-FIELD N]" in usage
+    assert ("include-unknown" in text) == (noun in ("extensions", "drains"))
     assert ("value filters:\n"
             "  --min-FIELD N, --max-FIELD N\n"
             "      only rows from N up, or up to N, N included; a row must pass every filter\n") in text
-    for line in (counts, "cost: dollars, 5 or 0.50", "share: a percentage, 5 for 5% (--json prints 0.05)"):
+    for line in HELP[noun]:
         assert f"\n      {line}\n" in text
-    assert "--min-cost" not in text.split("\nExamples:\n")[0]
-    assert "--min-" in text.split("\nExamples:\n")[1]
+    assert f"--min-{FIELDS[noun][0]}" not in text.split("\nExamples:\n")[0]
+    examples = text.split("\nExamples:\n")[1]
+    assert ("--min-" in examples or "--max-" in examples) and len(examples.strip().splitlines()) <= 4
+
+
+@pytest.fixture
+def tools(root, configure):
+    """Extensions: skill `big` $80 in 1 invocation, agent `Explore` $10 in 1, and skill `idle` $20
+    with no invocation, so no average."""
+    root.write_transcript("-w-app", "s1", [
+        req("m1", "2026-10-29T10:00:00Z", output=4_000_000, skills=("big",), attribution_skill="big"),
+        req("m2", "2026-10-29T11:00:00Z", output=1_000_000, attribution_skill="idle")])
+    root.write_subagent_transcript("-w-app", "s1", "a1", [req("m3", "2026-10-29T12:00:00Z", output=500_000)],
+                                   meta={"agentType": "Explore"})
+    return configure(root)
+
+
+@pytest.fixture
+def findings_env(root, configure):
+    """`cold-resume` has $1.04 avoidable; the Subagent findings of a forked Subagent have no figure."""
+    _cold_session(root)
+    root.write_subagent_transcript("p", "s1", "fork1", [req("f-a", "2026-10-30T10:04:00Z", input=60_000)],
+                                   meta={"agentType": "fork", "isFork": True})
+    return configure(root)
+
+
+def listed(noun, argv, env, key):
+    return [r[key] for r in rows([noun, "list", *argv], env)]
+
+
+def test_extensions_list_filters_its_columns(tools):
+    assert listed("extensions", ["--min-cost", "20"], tools, "name") == ["big", "idle"]
+    assert listed("extensions", ["--max-invocations", "0"], tools, "name") == ["idle"]
+    assert listed("extensions", ["--max-avg-per-invocation", "10"], tools, "name") == ["Explore"]
+    assert listed("extensions", ["--min-share", "50", "--kind", "skill"], tools, "name") == ["big"]
+
+
+def test_drains_list_filters_its_columns_and_keeps_its_note(findings_env):
+    assert listed("drains", ["--min-attributed", "1", "--max-sessions", "1"], findings_env, "id") == ["cold-resume"]
+    _, _, err = run(["drains", "list", "--max-requests", "0"], findings_env)
+    assert "Value filters: requests max 0" in err.splitlines()
+
+
+def test_spotlight_list_filters_its_columns(shop):
+    for name, session in (("Large", "big"), ("Small", "small")):
+        assert run(["spotlight", "create", name, "--session", session], shop)[0] == 0
+    assert listed("spotlight", ["--min-total", "5"], shop, "name") == ["Large"]
+    assert listed("spotlight", ["--max-sessions", "1", "--max-includes", "0", "--sort", "total:asc"],
+                  shop, "name") == ["Small", "Large"]
+    _, _, err = run(["spotlight", "list", "--min-total", "100"], shop)
+    assert "claude-cost: none of the 2 Spotlights in all time passes the value filters" in err.splitlines()
+
+
+@pytest.mark.parametrize("noun,plural", [("extensions", "Extensions"), ("drains", "Drains and Opportunities")])
+def test_each_noun_has_its_own_none_passes_message(findings_env, tools, noun, plural):
+    env = tools if noun == "extensions" else findings_env
+    total = len(rows([noun, "list"], env))
+    code, out, err = run([noun, "list", "--min-requests", "1000", "--json"], env)
+    assert (code, json.loads(out)) == (0, [])
+    assert any(line.startswith(f"claude-cost: none of the {total} {plural} in ") and
+               line.endswith(" passes the value filters") for line in err.splitlines()), err
+
+
+@pytest.mark.parametrize("argv", [["--min-total", "1"], ["--max-includes", "0"], ["--min-sessions", ""]])
+def test_dismissed_keys_take_no_value_filters(shop, argv):
+    assert refused(["spotlight", "list", "--dismissed", *argv], shop) == (
+        f"claude-cost: --dismissed lists Dismissed keys, which {argv[0]} does not apply to; drop {argv[0]}\n")
+
+
+def test_locked_has_no_flags(shop):
+    assert "unknown flag --min-locked" in refused(["spotlight", "list", "--min-locked", "1"], shop)
+
+
+def lines(argv, env):
+    code, _, err = run(argv, env)
+    assert code == 0, err
+    return err.splitlines()
+
+
+AVG_NOTE = ("Not shown: 1 row with unknown avg/invocation "
+            "(add --include-unknown-avg-per-invocation to include it)")
+
+
+@pytest.mark.parametrize("flags,expected", [
+    (["--min-avg-per-invocation", "0"], ["big", "Explore"]),
+    (["--max-avg-per-invocation", "100"], ["big", "Explore"]),
+])
+def test_an_unknown_value_passes_neither_limit_and_is_counted(tools, flags, expected):
+    assert listed("extensions", flags, tools, "name") == expected
+    assert AVG_NOTE in lines(["extensions", "list", *flags], tools)
+    assert AVG_NOTE in lines(["extensions", "list", *flags, "--top", "1", "--json"], tools)
+
+
+def test_include_unknown_lets_the_row_pass_that_field_only(tools):
+    flags = ["--max-avg-per-invocation", "10", "--include-unknown-avg-per-invocation"]
+    assert listed("extensions", flags, tools, "name") == ["idle", "Explore"]
+    err = lines(["extensions", "list", *flags], tools)
+    assert "Value filters: avg_per_invocation max $10.00 (unknown included)" in err
+    assert not any(line.startswith("Not shown:") for line in err)
+    assert listed("extensions", [*flags, "--min-cost", "15"], tools, "name") == ["idle"]
+    assert listed("extensions", [*flags, "--min-cost", "50"], tools, "name") == []
+
+
+def test_a_row_that_also_fails_a_known_value_is_not_counted(tools):
+    err = lines(["extensions", "list", "--min-avg-per-invocation", "1", "--min-cost", "50"], tools)
+    assert not any(line.startswith("Not shown:") for line in err)
+
+
+def test_when_only_unknown_rows_are_left_out_of_nothing_both_lines_print(tools):
+    err = lines(["extensions", "list", "--min-avg-per-invocation", "1000"], tools)
+    assert AVG_NOTE in err
+    assert any(line.startswith("claude-cost: none of the 3 Extensions in ") for line in err)
+
+
+UNKNOWN = [("extensions", "avg-per-invocation"), ("drains", "avoidable")]
+
+
+@pytest.mark.parametrize("noun,field", UNKNOWN)
+@pytest.mark.parametrize("others", [[], ["--min-requests", "1"]])
+def test_include_unknown_without_a_limit_on_its_field_exits_2(shop, noun, field, others):
+    assert refused([noun, "list", f"--include-unknown-{field}", *others], shop) == (
+        f"claude-cost: --include-unknown-{field} needs --min-{field} or --max-{field}; add one or drop it\n")
+
+
+@pytest.mark.parametrize("noun,field", [(noun, field) for noun, fields in FIELDS.items() for field in fields
+                                        if (noun, field) not in UNKNOWN])
+def test_a_field_that_is_always_known_has_no_include_flag(shop, noun, field, capsys):
+    with pytest.raises(SystemExit) as e:
+        run([noun, "list", f"--include-unknown-{field}"], shop)
+    assert e.value.code == 2 and f"unrecognized arguments: --include-unknown-{field}" in capsys.readouterr().err
+
+
+def test_a_shortened_include_unknown_flag_gets_the_suggestion(shop):
+    assert refused(["drains", "list", "--include-unknown-av"], shop) == (
+        "claude-cost: unknown flag --include-unknown-av; flags are not shortened: use --include-unknown-avoidable\n")
+
+
+def test_avoidable_is_compared_by_its_lower_bound_and_the_echo_says_so(findings_env):
+    everything = rows(["drains", "list"], findings_env)
+    unknown = [r["id"] for r in everything if r["avoidable_low"] is None]
+    assert len(unknown) > 1
+    note = (f"Not shown: {len(unknown)} rows with unknown avoidable "
+            "(add --include-unknown-avoidable to include them)")
+    for flags in (["--min-avoidable", "1"], ["--max-avoidable", "1000"]):
+        assert not set(unknown) & set(listed("drains", flags, findings_env, "id"))
+        assert note in lines(["drains", "list", *flags], findings_env)
+    assert "Value filters: avoidable min $1.00 (lower bound)" in lines(
+        ["drains", "list", "--min-avoidable", "1"], findings_env)
+    included = ["--min-avoidable", "1", "--include-unknown-avoidable"]
+    assert set(listed("drains", included, findings_env, "id")) == {"cold-resume", *unknown}
+    assert "Value filters: avoidable min $1.00 (lower bound) (unknown included)" in lines(
+        ["drains", "list", *included], findings_env)
+
+
+@pytest.mark.parametrize("noun,field", UNKNOWN)
+def test_help_and_usage_show_include_unknown(noun, field, monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "200")
+    with pytest.raises(SystemExit):
+        cli.main([noun, "list", "--help"])
+    text = capsys.readouterr().out
+    assert "[--include-unknown-FIELD]" in " ".join(text.split("\n\n")[0].split())
+    assert f"\n  --include-unknown-FIELD\n      with a limit on {field}: keep rows where it is unknown\n" in text
+    assert ("      avoidable: its lower bound is compared, $0 for some rows,\n"
+            "        so any minimum above 0 leaves them out\n" in text) == (noun == "drains")

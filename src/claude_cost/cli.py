@@ -1009,7 +1009,8 @@ def _shortened_flag(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str
         if not name.startswith("--") or name in flags:
             continue
         full = sorted(f for f, a in flags.items()
-                      if f.startswith(name) and (a.help != argparse.SUPPRESS or _is_limit(f)))
+                      if f.startswith(name) and (a.help != argparse.SUPPRESS or _is_limit(f)
+                                                 or f.startswith("--include-unknown-")))
         if full:
             return f"claude-cost: unknown flag {name}; flags are not shortened: use {' or '.join(full)}"
     return None
@@ -1033,28 +1034,40 @@ def _unknown_limit(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str 
 
 
 def _limits(args: argparse.Namespace) -> dict[str, str]:
-    """The value filter flags given, each with the text typed."""
-    return {"--" + dest.replace("_", "-"): text for dest, text in vars(args).items()
-            if dest.startswith(("min_", "max_")) and text is not None}
+    """The value filter flags given, each with the text typed ("" for `--include-unknown-FIELD`)."""
+    return {"--" + dest.replace("_", "-"): "" if text is True else text for dest, text in vars(args).items()
+            if dest.startswith(("min_", "max_", "include_unknown_")) and text not in (None, False)}
 
 
 def _add_value_filters(p: argparse.ArgumentParser, report: type[nouns.Report]) -> None:
-    """`--min-FIELD` and `--max-FIELD` for every column of `report` with a value type: one flag each,
-    shown in `--help` as one block and in the usage line as one pair."""
+    """`--min-FIELD` and `--max-FIELD` for every column of `report` with a value type, and
+    `--include-unknown-FIELD` for those that can be unknown: one flag each, shown in `--help` as one
+    block and in the usage line as one of each."""
     columns = nouns.value_columns(report)
     fields: dict[nouns.ValueType, list[str]] = {}
     for c in columns:
         fields.setdefault(c.value_type, []).append(c.field)
     block = ["--min-FIELD N, --max-FIELD N",
              "    only rows from N up, or up to N, N included; a row must pass every filter",
-             *(f"    {', '.join(names)}: {kind.hint}" for kind, names in fields.items())]
+             *(f"    {', '.join(names)}: {kind.hint}" for kind, names in fields.items()),
+             *(f"    {col.field}: its {col.compared_as} is compared, $0 for some rows,\n"
+               "      so any minimum above 0 leaves them out" for col in columns if col.compared_as)]
+    unknown = [col for col in columns if col.can_be_unknown]
+    if unknown:
+        block += ["--include-unknown-FIELD",
+                  f"    with a limit on {' or '.join(col.field for col in unknown)}: keep rows where it is unknown"]
     p.add_argument_group("value filters", "\n".join(block))
     for c in columns:
         for bound in ("min", "max"):
             p.add_argument(f"--{bound}-{c.field}", metavar="N", help=argparse.SUPPRESS)
+    for col in unknown:
+        p.add_argument(col.include_unknown_flag, action="store_true", help=argparse.SUPPRESS)
     shown = argparse.ArgumentParser(add_help=False)  # for the usage line only: these flags do not parse
     p._actions.extend(shown.add_argument(f"--{bound}-FIELD", metavar="N", dest=argparse.SUPPRESS)
                       for bound in ("min", "max"))
+    if unknown:
+        p._actions.append(shown.add_argument("--include-unknown-FIELD", action="store_true",
+                                             dest=argparse.SUPPRESS))
 
 
 def _removed_order_line(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
@@ -1231,7 +1244,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                               "claude-cost extensions list --kind skill,mcp --top 5 --json")
     p_ext_list = add_cmd(p_ext_sub, "list", ext_text,
                          "claude-cost extensions list", "claude-cost extensions list --sort invocations:asc --sort cost:desc --top 5",
-                         "claude-cost extensions list --since 2026-10-01 --until 2026-10-31",
+                         "claude-cost extensions list --max-avg-per-invocation 0.50 --include-unknown-avg-per-invocation",
                          "claude-cost extensions list --started-since 2026-10-01T21:00 --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
                          short="spend by skill, agent and MCP server")
     period_help = "the Period, as on the dashboard, or all for all time (default " + DEFAULT_PERIOD_MODE + ")"
@@ -1251,6 +1264,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_project(p_ext_list)
     add_started_since(p_ext_list)
     add_sort(p_ext_list, nouns.ExtensionsReport, "default cost", "; sorting happens before --top")
+    _add_value_filters(p_ext_list, nouns.ExtensionsReport)
     add_no_by(p_ext_list, "extensions", nouns.ExtensionsReport)
     p_ext_show = add_cmd(p_ext_sub, "show", "one skill, agent or MCP server: its cost, requests and invocations. A known one with nothing "
         "under the Period and filters exits 0, prints no text (--json: zero figures) and says on stderr "
@@ -1341,7 +1355,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         "Avoidable spend overlaps between findings: never add it up. "
         "--session, --project and --started-since narrow each finding's figures, not the history it is judged by",
         "claude-cost drains list --sort avoidable --top 5",
-        "claude-cost drains list --sort kind:desc --sort attributed",
+        "claude-cost drains list --sort kind:desc --sort attributed --min-attributed 5",
         "claude-cost drains list --since 2026-10-01 --until 2026-10-31 --json",
         "claude-cost drains list --period all --project . --session 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
                             short="Drains then Opportunities, in one table")
@@ -1354,6 +1368,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     add_root(p_drains_list)
     add_sort(p_drains_list, nouns.DrainsReport, "default: Drains then Opportunities, in detector order; "
                                                 "avoidable ranks by its lower bound", "; sorting happens before --top")
+    _add_value_filters(p_drains_list, nouns.DrainsReport)
     add_no_by(p_drains_list, "drains", nouns.DrainsReport)
     p_drains_show = add_cmd(
         p_drains_sub, "show", "one Drain or Opportunity: its figures, formula, detail and rows. One that covers "
@@ -1463,11 +1478,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                               "claude-cost spotlight create Checkout")
     sp = add_cmd(spot_sub, "list", "every Spotlight with its total",
                  "claude-cost spotlight list", "claude-cost spotlight list --sort sessions --sort total:asc",
+                 "claude-cost spotlight list --min-total 5 --max-sessions 9",
                  "claude-cost spotlight list --dismissed")
     sp.add_argument("--json", action="store_true", help=json_help)
     sp.add_argument("--dismissed", action="store_true", help="list Dismissed keys instead")
     add_sort(sp, nouns.SpotlightsReport, "default total")
     add_root(sp)
+    _add_value_filters(sp, nouns.SpotlightsReport)
     for action, helptext, short in (
             ("dismiss-key", "hide a key's Auto-spotlight", None),
             ("restore-key", "show a Dismissed key's Auto-spotlight again (does nothing if not dismissed)",
@@ -1673,7 +1690,7 @@ def _run_drains(args, config, now_fn, env, err, out, selected, clock) -> int:
                               include_none=args.include_none, **common)
     else:
         code = nouns.run_list(nouns.DrainsReport(), kinds=None, sort=args.sort, top=args.top,
-                              since=args.since, until=args.until, **common)
+                              since=args.since, until=args.until, limits=_limits(args), **common)
     if code == 0:
         print(NOT_ADDITIVE_NOTE, file=err)
     return code
@@ -1743,7 +1760,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                 now=now_fn, preset=args.period, kinds=args.kind, sort=args.sort,
                 top=args.top, as_json=args.json, selected=selected, out=out, err=err,
                 reporting=lambda: _reporting(err, clock), since=args.since, until=args.until,
-                filters=_filter_values(args, env))
+                filters=_filter_values(args, env), limits=_limits(args))
     if args.command == "prices":
         common = dict(open_service=lambda progress: _service(config, None),
                       now=now_fn, preset=None, as_json=args.json, selected=[],
@@ -1755,7 +1772,8 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
     if args.command == "spotlight":
         try:
             if args.spotlight_action == "list" and args.dismissed:
-                for flag, given in (("--sort", args.sort), ("--root", args.root)):
+                for flag, given in (("--sort", args.sort), ("--root", args.root),
+                                    *((flag, True) for flag in _limits(args))):
                     if given:
                         print(f"claude-cost: --dismissed lists Dismissed keys, which {flag} does not apply to; "
                               f"drop {flag}", file=err)
@@ -1766,7 +1784,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
                     nouns.SpotlightsReport(), open_service=lambda progress: _service(config, selected),
                     now=now_fn, preset=DEFAULT_PERIOD_MODE, kinds=None,
                     sort=args.sort, top=None, as_json=args.json, selected=selected,
-                    out=out, err=err, reporting=lambda: _reporting(err, clock))
+                    out=out, err=err, reporting=lambda: _reporting(err, clock), limits=_limits(args))
             return cmd_spotlight(args, config, out, err, selected, ask, is_terminal)
         except UnknownSessionError as e:  # the store is as the last ingest left it: the Session may be new
             print(f"claude-cost: {e}; if it is a new session, run: claude-cost ingest", file=err)

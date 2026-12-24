@@ -69,6 +69,8 @@ class Column:
     sort_field: str = ""            # the row field sorted on, when that is not `key`
     old_sort_key: str | None = None  # a deprecated `--sort` key, accepted with a notice
     value_type: ValueType | None = None  # set: `list` takes value filters on this column
+    can_be_unknown: bool = False    # some rows have None here: the column gets `--include-unknown-{field}`
+    compared_as: str = ""           # what of the value is compared, when not all of it: the echo says it
 
     @property
     def sort_key(self) -> str:
@@ -84,6 +86,10 @@ class Column:
     def value(self, r) -> Any:
         """What `--sort` and the value filters read from a row."""
         return getattr(r, self.sort_field or self.key)
+
+    @property
+    def include_unknown_flag(self) -> str:
+        return f"--include-unknown-{self.field}"
 
     @property
     def align(self) -> str:
@@ -112,16 +118,36 @@ class ValueFilter:
     column: Column
     low: Decimal | None
     high: Decimal | None
+    include_unknown: bool = False   # rows with no value in the column pass
 
     def passes(self, r) -> bool:
         value, scale = self.column.value(r), self.column.value_type.scale
+        if value is None:
+            return self.include_unknown
         return ((self.low is None or value >= float(self.low / scale))
                 and (self.high is None or value <= float(self.high / scale)))
 
     def __str__(self) -> str:
         limits = (("min", self.low), ("max", self.high))
         return " ".join([self.column.sort_key]
-                        + [f"{word} {self.column.value_type.echo(n)}" for word, n in limits if n is not None])
+                        + [f"{word} {self.column.value_type.echo(n)}" for word, n in limits if n is not None]
+                        + ([f"({self.column.compared_as})"] if self.column.compared_as else [])
+                        + (["(unknown included)"] if self.include_unknown else []))
+
+
+def unknown_note(filters: Sequence[ValueFilter], rows: Sequence) -> str | None:
+    """The stderr line for the rows that pass every filter on their known values and are left out
+    only for unknown ones: how many, and every flag that would list them."""
+    left_out = [failed for r in rows
+                if (failed := [f.column for f in filters if not f.passes(r)])
+                and all(c.value(r) is None for c in failed)]
+    if not left_out:
+        return None
+    columns = [f.column for f in filters if any(f.column in failed for failed in left_out)]
+    one = len(left_out) == 1
+    return (f"Not shown: {len(left_out)} {'row' if one else 'rows'} with unknown "
+            f"{' and '.join(c.name for c in columns)} (add {'both ' if len(columns) == 2 else ''}"
+            f"{' and '.join(c.include_unknown_flag for c in columns)} to include {'it' if one else 'them'})")
 
 
 @dataclass(frozen=True)
@@ -287,6 +313,7 @@ def _date(d: date | None) -> str | None:
 
 class SpotlightsReport(Report):
     noun = "spotlight"
+    plural = "Spotlights"
     all_time = True                 # Spotlight totals are lifetime: no Period
     default_sort = "total"
     columns = (
@@ -295,9 +322,9 @@ class SpotlightsReport(Report):
         Column("key", "key", TEXT, lambda r: r.key or "—"),
         Column("kind", "kind", TEXT, lambda r: r.kind, 6),
         Column("locked", "locked", NUMBER, lambda r: "locked" if r.locked else "", 6),
-        Column("total", "total", NUMBER, lambda r: f"${r.total:.2f}", 10),
-        Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions)),
-        Column("includes", "includes", NUMBER, lambda r: str(r.includes)),
+        Column("total", "total", NUMBER, lambda r: f"${r.total:.2f}", 10, value_type=MONEY),
+        Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions), value_type=COUNT),
+        Column("includes", "includes", NUMBER, lambda r: str(r.includes), value_type=COUNT),
     )
 
     def rows(self, svc, scope: Scope, progress) -> list:
@@ -313,6 +340,7 @@ class SpotlightsReport(Report):
 
 class ExtensionsReport(Report):
     noun = "extensions"
+    plural = "Extensions"
     kinds = EXTENSION_KINDS
     session_filters = ("sessions", "projects", "started_since")
     default_sort = "cost"
@@ -321,13 +349,15 @@ class ExtensionsReport(Report):
         Column("kind", "kind", TEXT, lambda r: r.kind, 5),
         Column("name", "name", TEXT, lambda r: r.name),
         # an MCP result cost is an Estimated figure: shown with a leading ~
-        Column("cost", "cost", NUMBER, lambda r: f"{'~' if r.kind == 'mcp' else ''}${r.cost:.2f}", 10),
-        Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
-        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6),
-        Column("invocations", "invocations", NUMBER, lambda r: str(r.invocations)),
+        Column("cost", "cost", NUMBER, lambda r: f"{'~' if r.kind == 'mcp' else ''}${r.cost:.2f}", 10,
+               value_type=MONEY),
+        Column("requests", "requests", NUMBER, lambda r: str(r.requests), value_type=COUNT),
+        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6, value_type=SHARE),
+        Column("invocations", "invocations", NUMBER, lambda r: str(r.invocations), value_type=COUNT),
         Column("avg/invocation", "avg_per_invocation", NUMBER,
                lambda r: "—" if r.avg_per_invocation is None
-               else f"{'~' if r.kind == 'mcp' else ''}${r.avg_per_invocation:.2f}"),
+               else f"{'~' if r.kind == 'mcp' else ''}${r.avg_per_invocation:.2f}",
+               value_type=MONEY, can_be_unknown=True),
     )
 
     def rows(self, svc, scope: Scope, progress) -> list:
@@ -383,6 +413,7 @@ def finding_detail(f) -> list[str]:
 
 class DrainsReport(Report):
     noun = "drains"
+    plural = "Drains and Opportunities"
     session_filters = ("sessions", "projects", "started_since")
     judges_by_history = True        # learned figures and Unused startup item verdicts stay unfiltered
     by = tuple(explore.ITEM_BREAKDOWNS)  # the Breakdowns `show --by` accepts
@@ -391,12 +422,12 @@ class DrainsReport(Report):
         Column("id", "id", TEXT, lambda r: r.id),
         Column("kind", "kind", TEXT, lambda r: r.kind, 11),
         Column("title", "title", TEXT, lambda r: r.title),
-        Column("attributed", "attributed", NUMBER, lambda r: f"${r.attributed:.2f}", 10),
+        Column("attributed", "attributed", NUMBER, lambda r: f"${r.attributed:.2f}", 10, value_type=MONEY),
         Column("avoidable", "avoidable", NUMBER,
                lambda r: "n/a" if r.avoidable is None else format_avoidable(r.avoidable, r.avoidable_high, r.estimated),
-               9),
-        Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
-        Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions)),
+               9, value_type=MONEY, can_be_unknown=True, compared_as="lower bound"),
+        Column("requests", "requests", NUMBER, lambda r: str(r.requests), value_type=COUNT),
+        Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions), value_type=COUNT),
     )
 
     def rows(self, svc, scope: Scope, progress, only: tuple[str, ...] | None = None) -> list[DrainLine]:
@@ -1043,11 +1074,14 @@ def parse_value_filters(report: Report, limits: Mapping[str, str]) -> tuple[Valu
     for col in value_columns(report):
         lower, upper = f"--min-{col.field}", f"--max-{col.field}"
         low, high = read(lower, col.value_type), read(upper, col.value_type)
+        include_unknown = col.include_unknown_flag in limits
+        if include_unknown and low is None and high is None:
+            raise ValueFilterError(f"{col.include_unknown_flag} needs {lower} or {upper}; add one or drop it")
         if low is not None and high is not None and low > high:
             raise ValueFilterError(f"{lower} {limits[lower]} is above {upper} {limits[upper]}, so no row can pass; "
                                    "lower the minimum or raise the maximum")
         if low is not None or high is not None:
-            found.append(ValueFilter(col, low, high))
+            found.append(ValueFilter(col, low, high, include_unknown))
     return tuple(found)
 
 
@@ -1141,7 +1175,8 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None,
              filters: FilterValues = FilterValues(), limits: Mapping[str, str] | None = None) -> int:
-    """`<noun> list`. A bad `--sort` or value filter exits 2 before anything is read."""
+    """`<noun> list`. A bad `--sort` or value filter exits 2 before anything is read. `limits` maps
+    each value filter flag given to the text typed ("" for a flag that takes none)."""
     try:
         keys = parse_sort(report, sort or ())
         value_filters = parse_value_filters(report, limits or {}) if value_columns(report) else None
@@ -1177,6 +1212,8 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
         rows = rows[:limit]
     for line in report.notes(scope, all_rows, passing, rows):
         print(line, file=err)
+    if value_filters and (note := unknown_note(value_filters, all_rows)):
+        print(note, file=err)
     if all_rows and not passing:
         print(f"claude-cost: none of the {len(all_rows)} {report.plural} {_counted_when(scope.period)} "
               "passes the value filters", file=err)
