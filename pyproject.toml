@@ -1,6 +1,6 @@
 [project]
 name = "claude-cost"
-version = "1.1.0"
+version = "1.2.0"
 description = "Local, AI-free analysis of what Claude Code usage costs"
 requires-python = ">=3.11"
 dependencies = ["flask>=3.0,<4"]
