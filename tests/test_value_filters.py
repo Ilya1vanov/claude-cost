@@ -646,3 +646,8 @@ def test_a_field_startup_lacks_says_what_items_needs(startup_env, by):
         "claude-cost: unknown flag --min-foo; `claude-cost startup list` filters on tokens, cost, main-cost, "
         "subagent-cost, sessions-loaded, sessions-used, uses, items (--min-FIELD and --max-FIELD); "
         "items needs --by plugin\n")
+
+
+@pytest.mark.parametrize("argv", [["--json", "startup", "list"], ["session", "big", "list"]])
+def test_an_unlisted_field_is_refused_with_a_word_before_the_subcommand(shop, argv):
+    assert "claude-cost: unknown flag --min-foo; " in refused([*argv, "--min-foo", "1"], shop)

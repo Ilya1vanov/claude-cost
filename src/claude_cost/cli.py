@@ -1030,10 +1030,12 @@ def _absent_field_line(parser: argparse.ArgumentParser, argv: Sequence[str]) -> 
             fields = list(dict.fromkeys(f[len("--min-"):] for f in flags if _is_limit(f)))
             if fields:
                 noun, sub = argv[0], argv[1]
-                only_with = _subparsers(_subparsers(parser)[noun])[sub].get_default("only_with")
+                leaf = parser
+                for word in argv:  # the walk `_flags_typed` makes: `argv[1]` need not be the subcommand
+                    leaf = _subparsers(leaf).get(word, leaf)
                 return (f"claude-cost: unknown flag {name}; `claude-cost {noun} {sub}` filters on "
                         f"{', '.join(fields)} (--min-FIELD and --max-FIELD)"
-                        + "".join(f"; {field} needs {flag}" for field, flag in only_with.items()))
+                        + "".join(f"; {field} needs {flag}" for field, flag in leaf.get_default("only_with").items()))
     return None
 
 
