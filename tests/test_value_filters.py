@@ -142,7 +142,7 @@ def test_filters_combine_with_root(shop, root, configure, tmp_path):
     assert ids(["--min-cost", "2", "--root", "claude"], env) == ["big", "five", "near"]
 
 
-FIELDS = {"session": ("cost", "requests", "share"), "project": ("sessions", "cost", "requests", "share"),
+FIELDS = {"session": ("cost", "requests", "share", "main-peak-context"), "project": ("sessions", "cost", "requests", "share"),
           "extensions": ("cost", "requests", "share", "invocations", "avg-per-invocation"),
           "drains": ("attributed", "avoidable", "requests", "sessions"),
           "spotlight": ("total", "sessions", "includes"),
@@ -158,7 +158,7 @@ FORMS = {"cost": MONEY_FORM, "avg-per-invocation": MONEY_FORM, "attributed": MON
          "requests": "a whole number, such as 9",
          "sessions": "a whole number, such as 9",
          "share": "a percentage as a plain number, such as 5 for 5%",
-         "tokens": TOKENS_FORM, "main-cost": MONEY_FORM, "subagent-cost": MONEY_FORM,
+         "tokens": TOKENS_FORM, "main-peak-context": TOKENS_FORM, "main-cost": MONEY_FORM, "subagent-cost": MONEY_FORM,
          "sessions-loaded": "a whole number, such as 9", "sessions-used": "a whole number, such as 9",
          "uses": "a whole number, such as 9", "items": "a whole number, such as 9"}
 
@@ -183,7 +183,7 @@ def refused(argv, env):
 @pytest.mark.parametrize("noun,flag", EVERY)
 def test_a_bad_value_exits_2_with_the_accepted_form(shop, noun, flag, value):
     field = flag.split("-", 3)[3]
-    if field == "tokens" and value == "5k":
+    if field in ("tokens", "main-peak-context") and value == "5k":
         return  # a token count takes `k`
     wanted = f"claude-cost: {flag} takes {FORMS[field]}; got {value!r}\n"
     beside = NEEDS.get(field, [])
@@ -211,8 +211,8 @@ def test_a_flag_without_a_value_is_reported_as_missing_one(shop, capsys):
 @pytest.mark.parametrize("flag", ["--min-tokens", "--max-started", "--min-last-activity", "--max-sessions"])
 def test_a_field_the_command_lacks_exits_2_and_lists_its_fields(shop, flag):
     assert refused(["session", "list", flag, "5"], shop) == (
-        f"claude-cost: unknown flag {flag}; `claude-cost session list` filters on cost, requests, share "
-        "(--min-FIELD and --max-FIELD)\n")
+        f"claude-cost: unknown flag {flag}; `claude-cost session list` filters on cost, requests, share, "
+        "main-peak-context (--min-FIELD and --max-FIELD)\n")
 
 
 def test_a_shortened_value_flag_gets_the_suggestion(shop):
@@ -231,7 +231,8 @@ def test_other_commands_reject_value_filters(shop, argv, capsys):
     assert e.value.code == 2 and "unrecognized arguments: --min-cost 5" in capsys.readouterr().err
 
 
-HELP = {"session": ("requests: 9", "cost: dollars, 5 or 0.50", "share: a percentage, 5 for 5% (--json prints 0.05)"),
+HELP = {"session": ("requests: 9", "cost: dollars, 5 or 0.50", "share: a percentage, 5 for 5% (--json prints 0.05)",
+                    "main-peak-context: 1500, 1.5k or 1M"),
         "project": ("sessions, requests: 9", "cost: dollars, 5 or 0.50",
                     "share: a percentage, 5 for 5% (--json prints 0.05)"),
         "extensions": ("cost, avg-per-invocation: dollars, 5 or 0.50", "requests, invocations: 9",
@@ -251,7 +252,7 @@ def test_help_has_the_compact_block_and_an_example(noun, monkeypatch, capsys):
     text = capsys.readouterr().out
     usage = " ".join(text.split("\n\n")[0].split())
     assert "[--min-FIELD N] [--max-FIELD N]" in usage
-    assert ("include-unknown" in text) == (noun in ("extensions", "drains", "startup"))
+    assert ("include-unknown" in text) == (noun in ("session", "extensions", "drains", "startup"))
     assert ("value filters:\n"
             "  --min-FIELD N, --max-FIELD N\n"
             "      only rows from N up, or up to N, N included; a row must pass every filter\n") in text
@@ -372,7 +373,7 @@ def test_the_unknown_count_and_the_none_passes_message_both_print(tools):
 
 
 UNKNOWN = [("extensions", "avg-per-invocation"), ("drains", "avoidable"), ("startup", "uses"),
-           ("startup", "sessions-used")]
+           ("startup", "sessions-used"), ("session", "main-peak-context")]
 
 
 @pytest.mark.parametrize("noun,field", UNKNOWN)

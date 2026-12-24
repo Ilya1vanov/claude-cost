@@ -568,8 +568,13 @@ class PricesReport(Report):
         return None
 
 
+def fmt_recorded_tokens(n: int) -> str:
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
 def fmt_tokens(n: int) -> str:
-    return f"~{n / 1000:.1f}k" if n >= 1000 else f"~{n}"
+    """An estimated token figure."""
+    return "~" + fmt_recorded_tokens(n)
 
 
 def fmt_count(n: int | None) -> str:
@@ -791,6 +796,7 @@ class SessionLine:
     share: float                # of the Period's total spend
     parent: str | None
     link: str | None            # "side" | "fork"
+    main_peak_context: int | None = None  # the largest context of its own Requests in the Period
 
 
 @dataclass
@@ -885,7 +891,17 @@ class SessionsReport(ActivityReport):
         Column("cost", "cost", NUMBER, lambda r: f"${r.cost:.2f}", 10, value_type=MONEY),
         Column("requests", "requests", NUMBER, lambda r: str(r.requests), value_type=COUNT),
         Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6, value_type=SHARE),
+        Column("main peak context", "main_peak_context", NUMBER,
+               lambda r: "—" if r.main_peak_context is None else fmt_recorded_tokens(r.main_peak_context),
+               value_type=TOKENS, can_be_unknown=True),
     )
+
+    def rows(self, svc, scope: Scope, progress) -> Listed:
+        rows = super().rows(svc, scope, progress)
+        peaks = svc.main_peak_contexts(scope.period)
+        for r in rows.known.values():
+            r.main_peak_context = peaks.get(r.id)
+        return rows
 
     def group_of(self, activity) -> str:
         return activity.session_id

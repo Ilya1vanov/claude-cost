@@ -49,7 +49,8 @@ def test_session_list_is_costliest_first_with_every_column(shop):
     code, out, err = run(["session", "list"], shop)
     lines = out.splitlines()
     assert code == 0
-    assert lines[0].split() == ["id", "name", "project", "started", "last", "activity", "cost", "requests", "share"]
+    assert lines[0].split() == ["id", "name", "project", "started", "last", "activity", "cost", "requests", "share",
+                                "main", "peak", "context"]
     assert [l.split()[0] for l in lines[1:]] == ["main-1", "side", "forked"]
     assert "Fix the cart" in lines[1] and "2026-10-29 10:00" in lines[1] and "2026-10-30 09:00" in lines[1]
     assert "Period: 2026-10-24 to 2026-10-30 (last7)" in err.splitlines()
@@ -61,7 +62,7 @@ def test_session_json_has_the_figures_times_and_link(shop):
     assert main == {"id": "main-1", "name": "Fix\n  the   cart", "project": "shop",
                     "started": "2026-10-29T10:00:00+00:00", "last_activity": "2026-10-30T09:00:00+00:00",
                     "cost": pytest.approx(60.0), "requests": 3, "share": pytest.approx(60 / 75),
-                    "parent": None, "link": None}
+                    "parent": None, "link": None, "main_peak_context": 0}
     assert (side["parent"], side["link"], side["cost"]) == ("main-1", "side", pytest.approx(10.0))
     assert (fork["parent"], fork["link"], fork["cost"]) == ("main-1", "fork", pytest.approx(5.0))
 

@@ -1156,6 +1156,16 @@ class QueryService:
         return [Activity(r["sid"], r["project"], r["cost"], r["n"], r["first"], r["last"], r["first_counted"])
                 for r in rows]
 
+    def main_peak_contexts(self, p: Period) -> dict[str, int]:
+        """Session id -> the largest context of any one of its own Requests in the Period, without
+        Subagents and Advisor calls; a Session with no such Request is absent. Read apart from
+        `activity`, which the commands that never print it share."""
+        return {r["sid"]: r["peak"] for r in self._conn.execute(
+            f"SELECT {SESSION_ID_SQL} AS sid, MAX({CONTEXT_SQL}) AS peak FROM requests r {SESSION_JOIN} "
+            "LEFT JOIN request_surface a ON a.message_id = r.message_id "
+            f"WHERE r.ts_epoch >= ? AND r.ts_epoch < ? AND {NOT_ADVISOR_SQL} AND a.agent_id IS NULL "
+            "GROUP BY sid", self._bounds(p))}
+
     def _sums(self, p: Period) -> dict[str, float]:
         lo, hi = self._bounds(p)
         cols = ", ".join(f"COALESCE(SUM({c}), 0) AS {c}" for _, c in COMPONENTS)

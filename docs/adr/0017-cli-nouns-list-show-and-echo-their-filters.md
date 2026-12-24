@@ -36,7 +36,7 @@ Fields with value filters:
 
 | Command | Fields |
 | --- | --- |
-| `session list` | `cost`, `requests`, `share` |
+| `session list` | `cost`, `requests`, `share`, `main-peak-context` |
 | `project list` | `sessions`, `cost`, `requests`, `share` |
 | `startup list` | `tokens`, `cost`, `main-cost`, `subagent-cost`, `sessions-loaded`, `sessions-used`, `uses`; with `--by plugin` also `items` |
 | `extensions list` | `cost`, `requests`, `share`, `invocations`, `avg-per-invocation` |

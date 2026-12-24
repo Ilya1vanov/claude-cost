@@ -102,6 +102,10 @@ _Avoid_: transcript history, chat, history
 A strip beside the Timeline marking where its prompts, events, cold writes and Advisor calls fall, for jumping through a long session.
 _Avoid_: minimap, scrollbar markers, overview
 
+**Main peak context**:
+The largest context of any one of a Session's own requests in the Period, in tokens (input, cache reads and cache writes); Subagent requests and Advisor calls do not count.
+_Avoid_: peak context, max context, session size
+
 **Value filter**:
 A minimum or maximum on a numeric column of a list, limit included; it chooses which rows are listed and changes no figure.
 _Avoid_: threshold, range query, where clause
