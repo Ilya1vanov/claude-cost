@@ -88,7 +88,7 @@ def test_rows_missing_a_key_go_last_and_the_next_key_orders_them(startups, first
 
 @pytest.mark.parametrize("second", ["uses:asc", "uses:desc"])
 def test_a_missing_second_key_goes_last_in_either_direction(startups, second):
-    assert items(["--sort", "loaded", "--sort", second, "--sort", "name:desc"], startups) == [
+    assert items(["--sort", "sessions_loaded", "--sort", second, "--sort", "name:desc"], startups) == [
         "WebFetch", "Glob", "system prompt", "/repo/b", "/repo/a"]
 
 

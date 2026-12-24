@@ -1248,7 +1248,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     p_startup_list.add_argument("--by", type=_list_by("startup", nouns.StartupReport, only="plugin"), metavar="plugin",
                                 help="one row per Plugin instead of one per item, with everything it loads: its "
                                      "skills, agents and MCP servers. tokens is the median per start of their sum, "
-                                     "loaded and used count Sessions, and items of no Plugin are the (none) row. "
+                                     "sessions loaded and sessions used count Sessions, and items of no Plugin are the (none) row. "
                                      "A server whose Plugin has no skill or agent, or whose name fits two Plugins alike "
                                      "(a-b and a_b), is shown under its whole name. "
                                      "Text that a Plugin's hooks add at the start is not counted")

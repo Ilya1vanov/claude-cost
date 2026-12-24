@@ -152,7 +152,7 @@ def test_text_shows_loaded_used_and_uses_with_a_dash_where_usage_is_unseen(env):
     code, out, _ = run(["startup", "list"], env)
     lines = out.splitlines()
     assert code == 0
-    assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "subagent", "loaded", "used",
+    assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "cost", "subagent", "cost", "sessions", "loaded", "sessions", "used",
                                 "uses", "last", "loaded"]
     figures = {l.split()[1]: l.split()[-4:-1] for l in lines[1:]}  # loaded, used, uses
     assert figures["Bash"] == ["2", "1", "2"]

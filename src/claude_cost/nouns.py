@@ -47,6 +47,7 @@ class Column:
     width: int = 0                  # minimum cell width
     left: bool = False              # left-align a column whose natural order is NUMBER
     sort_field: str = ""            # the row field sorted on, when that is not `key`
+    old_sort_key: str | None = None  # a deprecated `--sort` key, accepted with a notice
 
     @property
     def sort_key(self) -> str:
@@ -482,6 +483,7 @@ def startup_item_json(r: ItemRow, day: Callable[[float], str]) -> dict:
     return {"kind": r.kind, "name": r.name, "est_tokens": r.tokens, "est_tokens_min": r.tokens_min,
             "est_tokens_max": r.tokens_max, "est_cost": r.cost, "est_main_cost": r.main_cost,
             "est_subagent_cost": r.subagent_cost, "loaded": r.loaded, "used": r.used,
+            "sessions_loaded": r.loaded, "sessions_used": r.used,
             "uses": r.uses, "last_loaded": day(r.last_loaded),
             **({"instructions": part(r.instructions) if r.instructions else None,
                 "tools": [tool(t) for t in r.tools]} if r.kind == "mcp" else {}),
@@ -515,10 +517,13 @@ class StartupReport(Report):
         Column("name", "name", TEXT, lambda r: r.name),
         Column("tokens", "tokens", NUMBER, lambda r: fmt_tokens(r.tokens), 7),
         Column("cost", "cost", NUMBER, lambda r: f"~${r.cost:.2f}", 8),
-        Column("main", "main_cost", NUMBER, lambda r: f"~${r.main_cost:.2f}", 8),
-        Column("subagent", "subagent_cost", NUMBER, lambda r: f"~${r.subagent_cost:.2f}", 8),
-        Column("loaded", "loaded", NUMBER, lambda r: str(r.loaded), 6),
-        Column("used", "used", NUMBER, lambda r: fmt_count(r.used), 4),
+        Column("main cost", "main_cost", NUMBER, lambda r: f"~${r.main_cost:.2f}", 8, old_sort_key="main"),
+        Column("subagent cost", "subagent_cost", NUMBER, lambda r: f"~${r.subagent_cost:.2f}", 8,
+               old_sort_key="subagent"),
+        Column("sessions loaded", "sessions_loaded", NUMBER, lambda r: str(r.loaded), 6,
+               sort_field="loaded", old_sort_key="loaded"),
+        Column("sessions used", "sessions_used", NUMBER, lambda r: fmt_count(r.used), 4,
+               sort_field="used", old_sort_key="used"),
         Column("uses", "uses", NUMBER, lambda r: fmt_count(r.uses), 5),
         Column("last loaded", "last_loaded", NUMBER, lambda r: r.day, left=True,
                sort_field="day"),   # not the epoch: rows showing one day tie
@@ -600,7 +605,8 @@ class PluginLine(PluginRow):
 def plugin_json(r: PluginLine) -> dict:
     return {"plugin": r.plugin, "items": r.items, "est_tokens": r.tokens, "est_cost": r.cost,
             "est_main_cost": r.main_cost, "est_subagent_cost": r.subagent_cost, "loaded": r.loaded,
-            "used": r.used, "uses": r.uses, "last_loaded": r.day}
+            "used": r.used, "sessions_loaded": r.loaded, "sessions_used": r.used,
+            "uses": r.uses, "last_loaded": r.day}
 
 
 class StartupPluginsReport(StartupReport):
@@ -904,8 +910,9 @@ def sort_keys(report: Report) -> list[str]:
 
 
 def find_column(report: Report, key: str) -> Column | None:
-    """The column `--sort key` names: by header or JSON key (`avg/invocation`, `avg_per_invocation`)."""
-    return next((c for c in report.columns if key in (c.name, c.key, c.sort_key)), None)
+    """The column `--sort key` names: by header or JSON key (`avg/invocation`, `avg_per_invocation`),
+    or by its deprecated key."""
+    return next((c for c in report.columns if key in (c.name, c.key, c.sort_key, c.old_sort_key)), None)
 
 
 class SortError(ValueError):
@@ -928,7 +935,10 @@ def one_key_each(report: Report, specs: Sequence[str]) -> list[str]:
             elif parts and ":" not in parts[-1]:
                 parts[-1] += f":{part}"
         for part in parts:
-            col = find_column(report, part.partition(":")[0])
+            name, colon, direction = part.partition(":")
+            col = find_column(report, name)
+            if col and name == col.old_sort_key:
+                part = col.sort_key + colon + direction
             found.setdefault(col.key if col else part, part)
     return list(found.values())
 
@@ -1052,6 +1062,9 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
     except SortError as e:
         print(f"claude-cost: {e}", file=err)
         return 2
+    for spec, (col, _) in zip(sort or (), keys):
+        if (name := spec.partition(":")[0]) == col.old_sort_key:
+            print(f"claude-cost: sort key {name!r} is deprecated; use {col.sort_key!r}", file=err)
     default = find_column(report, report.default_sort)  # None: the order `rows` returns
     if not keys and default:
         keys = [(default, default.natural)]

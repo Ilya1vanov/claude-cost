@@ -33,7 +33,7 @@ def test_one_line_per_item_costliest_first_with_estimates_marked(started):
     code, out, err = run(["startup", "list"], started)
     lines = out.splitlines()
     assert code == 0
-    assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "subagent", "loaded", "used", "uses",
+    assert lines[0].split() == ["kind", "name", "tokens", "cost", "main", "cost", "subagent", "cost", "sessions", "loaded", "sessions", "used", "uses",
                                 "last", "loaded"]
     assert lines[1].split() == ["system", "system", "prompt", "~10.0k", "~$0.05", "~$0.05", "~$0.00", "1", "—", "—", "2026-10-29"]
     assert lines[2].split()[:3] == ["tool", "WebFetch", "~5"]
@@ -135,8 +135,8 @@ def test_list_sorts_by_any_column_and_before_top(root, configure):
 def test_list_unknown_sort_key_exits_2_and_lists_the_valid_ones(started):
     code, out, err = run(["startup", "list", "--sort", "bogus"], started)
     assert (code, out) == (2, "")
-    assert err == ("claude-cost: unknown sort key 'bogus'; choose from kind, name, tokens, cost, main, "
-                   "subagent, loaded, used, uses, last_loaded\n")
+    assert err == ("claude-cost: unknown sort key 'bogus'; choose from kind, name, tokens, cost, main_cost, "
+                   "subagent_cost, sessions_loaded, sessions_used, uses, last_loaded\n")
 
 
 def test_list_echoes_its_filters_on_stderr(started):

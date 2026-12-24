@@ -58,13 +58,13 @@ def test_the_columns_in_text_and_json(root, configure):
     code, out, err = run(["startup", "list", "--by", "plugin"], env)
     assert code == 0, err
     header, row = out.splitlines()
-    assert header.split() == ["plugin", "items", "tokens", "cost", "main", "subagent", "loaded", "used", "uses",
+    assert header.split() == ["plugin", "items", "tokens", "cost", "main", "cost", "subagent", "cost", "sessions", "loaded", "sessions", "used", "uses",
                               "last", "loaded"]
     cells = row.split()
     assert (cells[:2], cells[-4:]) == (["my-plugin", "1"], ["1", "1", "1", "2026-10-29"])
     assert set(_plugins(env)["my-plugin"]) == {
         "plugin", "items", "est_tokens", "est_cost", "est_main_cost", "est_subagent_cost", "loaded", "used",
-        "uses", "last_loaded"}
+        "sessions_loaded", "sessions_used", "uses", "last_loaded"}
 
 
 def test_tokens_are_the_median_of_each_starts_sum_and_sessions_count_once(root, configure):
