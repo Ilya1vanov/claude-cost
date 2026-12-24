@@ -5,13 +5,14 @@
 - `claude-cost <noun> list [OPTIONS]` prints the table. `claude-cost <noun> show <item>` prints one item. `show` is used everywhere, including nouns that have no other verbs, so the surface stays the same as nouns gain verbs. `spotlight` already has `rename`, `create` and others, which a bare positional would collide with.
 - An item whose name is used by more than one kind is written `kind/name` (`mcp/claude_artifacts`). The part before the first `/` counts as a kind only when it names one. `:` cannot be the separator, because plugin skill and agent names contain it. An absolute file path starts with `/`, so it is never read as a kind. A bare name that matches more than one kind exits 2 and lists the qualified names. A name that matches nothing exits 1 and lists similar names; a finding id that was renamed is not such a name, and exits 2 like a removed command, naming the new id. Names are looked up in the whole store, not in the filtered rows: a known name with nothing under the filters exits 0 with an empty result, and stderr says so and when it was last active. This holds for every noun, and for Data roots.
 - `list` takes `--sort KEY[:asc|:desc]`, repeated for up to three keys, the first one ranking first; a fourth is a usage error. KEY is a column header, or its JSON key when the header has a space or slash (`last_loaded`), and the default direction is the column's natural one: numbers high to low, text A to Z. Sorting happens before `--top`. `--json` objects that carry `sort` list every key in effect, the default one included, as `{key, direction}`.
+- `session list` and `project list` take value filters: `--min-{field} N` and `--max-{field} N` on their numeric columns (table below), where the field is the `--sort` key with dashes. Both limits are included and a row must pass every filter. They choose which rows are listed, after the rows are computed and before `--sort` and `--top`, so `share` and the totals do not change. A column states its value type, and the flags, the accepted form and the unit on stderr follow from it: money and counts are plain numbers, a share is a percentage (`5` for 5%). The stored value is compared, not the rounded one on screen. A bad value or a minimum above its maximum exits 2 before the store is read. When no row passes, `list` exits 0 and says so. stderr always has one `Value filters:` line, `none` included. Dates and `show` take none.
 - `show` takes `--by DIM` where the item has spend to split, and splits it into a Breakdown, using the dimensions Explore uses. `--by project` prints the Project name, not the encoded folder name, so a row's value goes into `--project`; `--json` has the encoded one as `key`. It takes a Period where the figures belong to one. The table below says which noun takes what.
 - A Period is chosen with `--period` (presets) or with `--since/--until` (a Custom period), never both. Both take a date or a date with a time: a date counts whole local days, both ends included, and a time is an exact moment, left out at the end. A time without an offset is in the configured timezone. The forms are `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM[:SS]` with an optional `Z` or `±HH:MM`, and `Nd` (days back) for `--since`; an error lists them. A Period always selects Requests by their own time, in every noun. The default is the last 7 days in every noun that takes a Period, so a Drain that was fixed drops out of the default list; `--period all` counts all time.
 - `--session`, `--project` and `--started-since` narrow the Requests further, and each combines with the others and with the Period. `--session` takes the full id of a Session or of any of its transcripts, and covers its Subagents but not its Side sessions or Forks. `--project` takes, in this order, the Project name every command prints, a folder path (absolute, `~` or `./`) or the folder name Claude Code encodes it as, and counts the Requests filed under that Project; a worktree is a Project of its own. Both can be repeated. `--started-since` takes what `--since` takes and keeps the Sessions whose first Request is not earlier; Subagents follow their Session. What Drains learned from history is not narrowed (ADR-0021).
 - `startup list --by plugin` prints one row per Plugin instead of one per item. It is the only `--by` on a `list`, because a Plugin is a group of items and has no row to `show`. Any other `--by` on the `list` of a noun whose `show` takes `--by` exits 2 and names a `show <item> --by` command, and only `startup list --help` offers the flag.
 - `drains show` with one of these filters leaves out the finding's detail line and table, which describe the whole finding, and says so on stderr.
 - A Breakdown leaves out its `(none)` row, in `--json` too. `--include-none` brings it back, on `startup list --by plugin` and on `show --by` with a dimension that can have one; elsewhere it is a usage error. When a row is left out, stderr says so with its cost and Requests (`Not shown: (none) $1.20, 34 requests`; for Plugins, its number of items), and shares stay shares of the full total. A row that names something real, such as `(main)` for a Session's own Requests, is always shown.
-- Every command prints one `Label: value` line on stderr for each filter it accepts, with the value in effect, defaults included: `Period`, `Session`, `Project`, `Started since`, `Kinds`, `Sort`, `Model`, `Data roots` (even with one root). Commands that accept no filter print none. stdout stays only data, so scripts and `--json` parse the same as before.
+- Every command prints one `Label: value` line on stderr for each filter it accepts, with the value in effect, defaults included: `Period`, `Session`, `Project`, `Started since`, `Kinds`, `Sort`, `Value filters`, `Model`, `Data roots` (even with one root). Commands that accept no filter print none. stdout stays only data, so scripts and `--json` parse the same as before.
 - Any step that can take more than half a second shows progress on stderr: a bar or spinner on a terminal, and one plain line per slow step without one.
 
 What each noun accepts, besides `--json`, which all of them take:
@@ -26,6 +27,13 @@ What each noun accepts, besides `--json`, which all of them take:
 | `prices` | `--sort` | nothing: a price has no spend to split |
 | `spotlight` | `--sort`, `--root`; `--dismissed` with neither | `--root`: a Spotlight's total is lifetime |
 | `root`, `config` | nothing: short lists of settings | no `show`; `config get` reads one setting |
+
+Fields with value filters:
+
+| Command | Fields |
+| --- | --- |
+| `session list` | `cost`, `requests`, `share` |
+| `project list` | `sessions`, `cost`, `requests`, `share` |
 
 Session filters are `--session`, `--project` and `--started-since`; `session list` and `project list` take only the last two.
 
@@ -44,6 +52,8 @@ The same rules hold for every command, reporting or not:
 
 ## Considered Options
 
+- One generic `--min KEY:N` for value filters: fewer flags, but harder to guess, and `--help` could not say which keys or forms each takes. A pair of flags per field is found by name and rejects a field the command does not have.
+- An expression such as `--where 'cost>=5'`: an unquoted `>` redirects the output to a file.
 - `<noun> <item>` with no `show`: shorter, but it collides with the verbs of nouns like `spotlight`, so the CLI would have two shapes.
 - `kind:name`: the dashboard uses it internally, but it is ambiguous with plugin names such as `plugin:skill`.
 - Echo only filters the user set: shorter output, but a reader cannot see the defaults that shaped the result.

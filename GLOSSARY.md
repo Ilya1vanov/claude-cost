@@ -102,6 +102,10 @@ _Avoid_: transcript history, chat, history
 A strip beside the Timeline marking where its prompts, events, cold writes and Advisor calls fall, for jumping through a long session.
 _Avoid_: minimap, scrollbar markers, overview
 
+**Value filter**:
+A minimum or maximum on a numeric column of a list, limit included; it chooses which rows are listed and changes no figure.
+_Avoid_: threshold, range query, where clause
+
 **Breakdown**:
 Spend split by one dimension, such as date, project, model, tool or Extension, one row per value.
 _Avoid_: group by, pivot

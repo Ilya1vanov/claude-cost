@@ -13,8 +13,9 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from datetime import date, datetime, tzinfo
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from . import explore, localtime, pricing
 from .progress import quiet
@@ -39,6 +40,25 @@ PERIOD_CHOICES = (*PERIOD_MODES, ALL_PERIOD)  # what `--period` takes; the dashb
 
 
 @dataclass(frozen=True)
+class ValueType:
+    """What the numbers of a column are: the value filter flags, their parsing and their unit on
+    stderr all follow from it."""
+    pattern: str                    # what a limit may look like
+    accepts: str                    # the accepted form, for the error
+    hint: str                       # the accepted form, for `--help`
+    echo: Callable[[Decimal], str]  # a limit with its unit, never rounded
+    scale: int = 1                  # what the row holds is the typed number divided by this
+
+
+_NUMBER = r"[0-9]+(\.[0-9]*)?|\.[0-9]+"
+MONEY = ValueType(_NUMBER, "a dollar amount as a plain number, such as 5 or 0.50", "dollars, 5 or 0.50",
+                  lambda n: f"${n:.2f}" if n.as_tuple().exponent >= -2 else f"${n:f}")
+COUNT = ValueType(r"[0-9]+", "a whole number, such as 9", "9", lambda n: f"{n:f}")
+SHARE = ValueType(_NUMBER, "a percentage as a plain number, such as 5 for 5%",
+                  "a percentage, 5 for 5% (--json prints 0.05)", lambda n: f"{n:f}%", scale=100)
+
+
+@dataclass(frozen=True)
 class Column:
     name: str                       # the table header
     key: str                        # the row field it reads (and the `--json` key)
@@ -48,12 +68,22 @@ class Column:
     left: bool = False              # left-align a column whose natural order is NUMBER
     sort_field: str = ""            # the row field sorted on, when that is not `key`
     old_sort_key: str | None = None  # a deprecated `--sort` key, accepted with a notice
+    value_type: ValueType | None = None  # set: `list` takes value filters on this column
 
     @property
     def sort_key(self) -> str:
         """The `--sort` key `--help` and errors list: the header if it is shell-safe, else the JSON key
         (`last loaded` is `last_loaded`). The header and the JSON key are accepted too."""
         return self.name if re.fullmatch(r"[\w-]+", self.name) else self.key
+
+    @property
+    def field(self) -> str:
+        """The column's name in its value filter flags: `--min-{field}`."""
+        return self.sort_key.replace("_", "-")
+
+    def value(self, r) -> Any:
+        """What `--sort` and the value filters read from a row."""
+        return getattr(r, self.sort_field or self.key)
 
     @property
     def align(self) -> str:
@@ -77,6 +107,24 @@ class SortKey:
 
 
 @dataclass(frozen=True)
+class ValueFilter:
+    """The limits one column's `--min-` and `--max-` flags gave, as typed; None for a flag not given."""
+    column: Column
+    low: Decimal | None
+    high: Decimal | None
+
+    def passes(self, r) -> bool:
+        value, scale = self.column.value(r), self.column.value_type.scale
+        return ((self.low is None or value >= float(self.low / scale))
+                and (self.high is None or value <= float(self.high / scale)))
+
+    def __str__(self) -> str:
+        limits = (("min", self.low), ("max", self.high))
+        return " ".join([self.column.sort_key]
+                        + [f"{word} {self.column.value_type.echo(n)}" for word, n in limits if n is not None])
+
+
+@dataclass(frozen=True)
 class FilterValues:
     """The Session filter values as the command line gave them; a field is None when its flag was not
     given. `open_scope` looks them up and turns them into `SessionFilters`."""
@@ -96,6 +144,7 @@ class Scope:
     all_kinds: tuple[str, ...]
     sorts: tuple[SortKey, ...]      # ranking first; () for `show`
     roots: tuple[str, ...]          # names of the Data roots counted; () prints no line (`prices` reads none)
+    value_filters: tuple[ValueFilter, ...] | None = None  # None: the command takes none
     model: str | None = None        # "all" or an id; None: the noun has no model filter
     today: date | None = None
     dated: bool = True              # False: no Period line (`prices` has no Period at all)
@@ -123,6 +172,8 @@ class Scope:
             lines.append("Kinds: " + ("all" if set(self.kinds) == set(self.all_kinds) else ",".join(self.kinds)))
         if self.sorts:
             lines.append("Sort: " + ", ".join(f"{s.key} {s.direction}" if s.direction else s.key for s in self.sorts))
+        if self.value_filters is not None:
+            lines.append("Value filters: " + (", ".join(map(str, self.value_filters)) or "none"))
         if self.model is not None:
             lines.append(f"Model: {self.model}")
         if self.roots:
@@ -134,6 +185,7 @@ class Report:
     """What a noun supplies to the runner. Set the fields and implement `rows` and `ident`; every other
     hook has a default here, so a noun overrides only what differs."""
     noun: str
+    plural: str                     # what its rows are, in notes; needed with value filters
     columns: tuple[Column, ...]
     default_sort: str
     kinds: tuple[str, ...] = ()     # () when the noun has none
@@ -211,8 +263,9 @@ class Report:
         """The stderr line that explains the figures of `detail`, if they need one."""
         return None
 
-    def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
-        """Lines for stderr before the table."""
+    def notes(self, scope: Scope, all_rows: list, passing: Sequence, shown: Sequence) -> list[str]:
+        """Lines for stderr before the table. `passing` are the rows of `all_rows` that pass the
+        value filters, `shown` those of them that `--top` leaves."""
         return []
 
     def closing_notes(self, all_rows: list, shown: Sequence) -> list[str]:
@@ -367,7 +420,7 @@ class DrainsReport(Report):
         found = resolve(item, [("", d.id) for d in all_findings()], ())  # every id, run or not
         return found if isinstance(found, Miss) else next(r for r in getattr(rows, "known", rows) if r.id == item)
 
-    def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
+    def notes(self, scope: Scope, all_rows: list, passing: Sequence, shown: Sequence) -> list[str]:
         if all_rows:
             return []
         under = " under the Session filters" if scope.filters.narrows else ""
@@ -583,7 +636,7 @@ class StartupReport(Report):
                             period_label=scope.preset, kinds=list(scope.kinds), sort=scope.sort_json,
                             data_roots=list(scope.roots), **scope.filters.json(scope.accepts))
 
-    def notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
+    def notes(self, scope: Scope, all_rows: StartupRows, passing: Sequence, shown: Sequence) -> list[str]:
         if not all_rows:
             return [f"claude-cost: no startup items in {scope.period}"]
         if len(shown) < len(all_rows):
@@ -646,7 +699,7 @@ class StartupPluginsReport(StartupReport):
             "est_unaccounted_tokens": ledger.unaccounted_median,
             "plugins_total": len(all_rows), "plugins": [plugin_json(r) for r in shown]}, indent=2)
 
-    def notes(self, scope: Scope, all_rows: StartupRows, shown: Sequence) -> list[str]:
+    def notes(self, scope: Scope, all_rows: StartupRows, passing: Sequence, shown: Sequence) -> list[str]:
         if not all_rows.ledger.rows:
             return [f"claude-cost: no startup items in {scope.period}"]
         cut = [f"claude-cost: showing {len(shown)} of {len(all_rows)} Plugins; "
@@ -730,12 +783,13 @@ class ActivityReport(Report):
     def item_json(self, svc, r) -> dict:
         return self.row_json(r)
 
-    def notes(self, scope: Scope, all_rows: list, shown: Sequence) -> list[str]:
+    def notes(self, scope: Scope, all_rows: list, passing: Sequence, shown: Sequence) -> list[str]:
         if not all_rows:
             under = " under the Session filters" if scope.filters.narrows else ""
             return [f"claude-cost: no {self.plural} with Requests in {scope.period}{under}"]
-        if len(shown) < len(all_rows):
-            return [f"claude-cost: showing {len(shown)} of {len(all_rows)} {self.plural}; "
+        if len(shown) < len(passing):
+            that = " that pass the value filters" if scope.value_filters else ""
+            return [f"claude-cost: showing {len(shown)} of {len(passing)} {self.plural}{that}; "
                     "use --top N for more or --all for every one"]
         return []
 
@@ -756,9 +810,9 @@ class SessionsReport(ActivityReport):
         Column("project", "project", TEXT, lambda r: r.project),
         Column("started", "started", NUMBER, lambda r: _when(r.started), left=True),
         Column("last activity", "last_activity", NUMBER, lambda r: _when(r.last_activity), left=True),
-        Column("cost", "cost", NUMBER, lambda r: f"${r.cost:.2f}", 10),
-        Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
-        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6),
+        Column("cost", "cost", NUMBER, lambda r: f"${r.cost:.2f}", 10, value_type=MONEY),
+        Column("requests", "requests", NUMBER, lambda r: str(r.requests), value_type=COUNT),
+        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6, value_type=SHARE),
     )
 
     def group_of(self, activity) -> str:
@@ -795,11 +849,11 @@ class ProjectsReport(ActivityReport):
     columns = (
         Column("name", "name", TEXT, lambda r: r.name),
         Column("path", "path", TEXT, lambda r: r.path or "—"),
-        Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions)),
+        Column("sessions", "sessions", NUMBER, lambda r: str(r.sessions), value_type=COUNT),
         Column("last activity", "last_activity", NUMBER, lambda r: _when(r.last_activity), left=True),
-        Column("cost", "cost", NUMBER, lambda r: f"${r.cost:.2f}", 10),
-        Column("requests", "requests", NUMBER, lambda r: str(r.requests)),
-        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6),
+        Column("cost", "cost", NUMBER, lambda r: f"${r.cost:.2f}", 10, value_type=MONEY),
+        Column("requests", "requests", NUMBER, lambda r: str(r.requests), value_type=COUNT),
+        Column("share", "share", NUMBER, lambda r: f"{r.share:.1%}", 6, value_type=SHARE),
     )
 
     def __init__(self, home: Path):
@@ -967,10 +1021,40 @@ def parse_sort(report: Report, specs: Sequence[str]) -> list[tuple[Column, str]]
     return keys
 
 
+class ValueFilterError(ValueError):
+    """A bad value filter; the command exits 2."""
+
+
+def value_columns(report: Report) -> list[Column]:
+    return [c for c in report.columns if c.value_type]
+
+
+def parse_value_filters(report: Report, limits: Mapping[str, str]) -> tuple[ValueFilter, ...]:
+    """The filters of `limits` (flag to the text typed), in column order. Needs no data."""
+    def read(flag: str, kind: ValueType) -> Decimal | None:
+        text = limits.get(flag)
+        if text is None:
+            return None
+        if not re.fullmatch(kind.pattern, text):
+            raise ValueFilterError(f"{flag} takes {kind.accepts}; got {text!r}")
+        return Decimal(text)
+
+    found = []
+    for col in value_columns(report):
+        lower, upper = f"--min-{col.field}", f"--max-{col.field}"
+        low, high = read(lower, col.value_type), read(upper, col.value_type)
+        if low is not None and high is not None and low > high:
+            raise ValueFilterError(f"{lower} {limits[lower]} is above {upper} {limits[upper]}, so no row can pass; "
+                                   "lower the minimum or raise the maximum")
+        if low is not None or high is not None:
+            found.append(ValueFilter(col, low, high))
+    return tuple(found)
+
+
 def sort_rows(rows: list, col: Column, order: str) -> list:
     """Sort by a column; a missing value (None or "") goes last in either order. Stable, so ties keep the order
     given: sorting by the last key first makes the first key rank first."""
-    value = lambda r: getattr(r, col.sort_field or col.key)
+    value = col.value
     present = [r for r in rows if value(r) not in (None, "")]
     missing = [r for r in rows if value(r) in (None, "")]
     return sorted(present, key=value, reverse=order == "desc") + missing
@@ -992,6 +1076,7 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
                preset: str | None, since: str | None, until: str | None, kinds: tuple[str, ...] | None,
                sorts: tuple[SortKey, ...], selected: Sequence[DataRootInfo], err,
                model: str = "all", verb: str = "list",
+               value_filters: tuple[ValueFilter, ...] | None = None,
                values: FilterValues = FilterValues()) -> tuple[Any, Scope]:
     """The start `list` and `show` share: check the Period options, open the service, resolve the Period and
     the Session filters, and print the filter lines on stderr. With filters the service returned is narrowed
@@ -1041,7 +1126,7 @@ def open_scope(report: Report, progress, *, open_service: Callable[[Any], Any], 
         progress(None)  # before the lines below, which a bar would run into
     scope = Scope(period, preset, (kinds or report.kinds) or None, report.kinds, sorts,
                   tuple(r.name for r in selected) if report.roots else (),
-                  filters=filters, lifetime=lifetime, selection=selection,
+                  filters=filters, lifetime=lifetime, selection=selection, value_filters=value_filters,
                   accepts=report.session_filters if verb == "list" or report.show_takes_filters else (),
                   **({"model": model, "today": svc.today(now()), "dated": False} if report.has_model else {}))
     for line in (*scope.header_lines(), last_ingest_line(svc), *idle):
@@ -1055,11 +1140,12 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
              show_all: bool = False,
              reporting: Callable[[], Any] = lambda: contextlib.nullcontext(quiet),
              since: str | None = None, until: str | None = None,
-             filters: FilterValues = FilterValues()) -> int:
-    """`<noun> list`. A bad `--sort` exits 2 before anything is read."""
+             filters: FilterValues = FilterValues(), limits: Mapping[str, str] | None = None) -> int:
+    """`<noun> list`. A bad `--sort` or value filter exits 2 before anything is read."""
     try:
         keys = parse_sort(report, sort or ())
-    except SortError as e:
+        value_filters = parse_value_filters(report, limits or {}) if value_columns(report) else None
+    except (SortError, ValueFilterError) as e:
         print(f"claude-cost: {e}", file=err)
         return 2
     for spec, (col, _) in zip(sort or (), keys):
@@ -1073,7 +1159,7 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
         with reporting() as progress:
             svc, scope = open_scope(report, progress, open_service=open_service, now=now, preset=preset,
                                     since=since, until=until, kinds=kinds, sorts=sorts,
-                                    selected=selected, err=err, values=filters)
+                                    selected=selected, err=err, values=filters, value_filters=value_filters)
             all_rows = report.rows(svc, scope, progress)
     except PeriodError as e:
         print(f"claude-cost: {e}", file=err)
@@ -1081,14 +1167,19 @@ def run_list(report: Report, *, open_service: Callable[[Any], Any], now: Callabl
     except UnknownValue as e:
         print(f"claude-cost: {e}", file=err)
         return e.miss.exit_code
-    rows = all_rows
+    # the one place rows are filtered: it chooses what is listed and changes no figure
+    passing = [r for r in all_rows if all(f.passes(r) for f in value_filters)] if value_filters else all_rows
+    rows = passing
     for col, direction in reversed(keys):
         rows = sort_rows(rows, col, direction)
     limit = None if show_all else top or report.default_top
     if limit:
         rows = rows[:limit]
-    for line in report.notes(scope, all_rows, rows):
+    for line in report.notes(scope, all_rows, passing, rows):
         print(line, file=err)
+    if all_rows and not passing:
+        print(f"claude-cost: none of the {len(all_rows)} {report.plural} {_counted_when(scope.period)} "
+              "passes the value filters", file=err)
     if as_json:
         print(report.to_json(svc, scope, all_rows, rows), file=out)
     elif rows or report.table_when_empty:

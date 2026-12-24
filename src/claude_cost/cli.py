@@ -951,8 +951,22 @@ def _mark_project_keys(argv: list[str]) -> list[str]:
     if argv[:2] == ["project", "show"]:  # its argument: the first word that is no option nor an option's value
         at.add(next((i for i in range(2, len(argv)) if not argv[i].startswith("--")
                      and argv[i - 1] not in ("--period", "--since", "--until", "--root", "--by")), -1))
-    return [_DASHED + a if i in at and len(a) > 2 and a[0] == "-" and a[1] != "-" else a
-            for i, a in enumerate(argv)]
+    marked = [_DASHED + a if i in at and len(a) > 2 and a[0] == "-" and a[1] != "-" else a
+              for i, a in enumerate(argv)]
+    return _join_dashed_limits(marked)
+
+
+def _join_dashed_limits(argv: list[str]) -> list[str]:
+    """`--min-cost -5%` as `--min-cost=-5%`: argparse would read such a value as an option (which ones
+    it does differs between Python versions), and the value filter's own error would be lost."""
+    joined: list[str] = []
+    for word in argv:
+        if (joined and joined[-1].startswith(("--min-", "--max-")) and "=" not in joined[-1]
+                and word.startswith("-") and not word.startswith("--") and word != "-h"):
+            joined[-1] += f"={word}"
+        else:
+            joined.append(word)
+    return joined
 
 
 def _unmarked(value: str) -> str:
@@ -994,10 +1008,53 @@ def _shortened_flag(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str
     for name, flags in _flags_typed(parser, argv):
         if not name.startswith("--") or name in flags:
             continue
-        full = sorted(f for f, a in flags.items() if f.startswith(name) and a.help != argparse.SUPPRESS)
+        full = sorted(f for f, a in flags.items()
+                      if f.startswith(name) and (a.help != argparse.SUPPRESS or _is_limit(f)))
         if full:
             return f"claude-cost: unknown flag {name}; flags are not shortened: use {' or '.join(full)}"
     return None
+
+
+def _is_limit(flag: str) -> bool:
+    """A value filter's flag, which is in the help of no command as an entry of its own."""
+    return flag.startswith(("--min-", "--max-"))
+
+
+def _unknown_limit(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
+    """The line for a `--min-` or `--max-` flag of a field that a command with value filters lacks."""
+    for name, flags in _flags_typed(parser, argv):
+        if _is_limit(name) and name not in flags:
+            fields = list(dict.fromkeys(f[len("--min-"):] for f in flags if _is_limit(f)))
+            if fields:
+                noun, sub = argv[0], argv[1]
+                return (f"claude-cost: unknown flag {name}; `claude-cost {noun} {sub}` filters on "
+                        f"{', '.join(fields)} (--min-FIELD and --max-FIELD)")
+    return None
+
+
+def _limits(args: argparse.Namespace) -> dict[str, str]:
+    """The value filter flags given, each with the text typed."""
+    return {"--" + dest.replace("_", "-"): text for dest, text in vars(args).items()
+            if dest.startswith(("min_", "max_")) and text is not None}
+
+
+def _add_value_filters(p: argparse.ArgumentParser, report: type[nouns.Report]) -> None:
+    """`--min-FIELD` and `--max-FIELD` for every column of `report` with a value type: one flag each,
+    shown in `--help` as one block and in the usage line as one pair."""
+    columns = nouns.value_columns(report)
+    fields: dict[nouns.ValueType, list[str]] = {}
+    for c in columns:
+        fields.setdefault(c.value_type, []).append(c.field)
+    block = ["--min-FIELD N, --max-FIELD N",
+             "    only rows from N up, or up to N, N included; a row must pass every filter",
+             *(f"    {', '.join(names)}: {kind.hint}" for kind, names in fields.items())]
+    p.add_argument_group("value filters", "\n".join(block))
+    for c in columns:
+        for bound in ("min", "max"):
+            p.add_argument(f"--{bound}-{c.field}", metavar="N", help=argparse.SUPPRESS)
+    shown = argparse.ArgumentParser(add_help=False)  # for the usage line only: these flags do not parse
+    p._actions.extend(shown.add_argument(f"--{bound}-FIELD", metavar="N", dest=argparse.SUPPRESS)
+                      for bound in ("min", "max"))
 
 
 def _removed_order_line(parser: argparse.ArgumentParser, argv: Sequence[str]) -> str | None:
@@ -1321,7 +1378,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
              "Sessions with their cost, Requests and share of the Period's spend. A Session's figures include "
              "its Subagents, not its Side sessions or Forks, which are Sessions of their own",
              ("claude-cost session list", "claude-cost session list --since 30d --sort last_activity --top 5 --json",
-              "claude-cost session list --project ~/code/app",
+              "claude-cost session list --project ~/code/app --min-cost 5 --max-requests 50",
               "claude-cost session list --started-since 2026-10-01T21:00 --sort project --sort cost"),
              ("claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05",
               "claude-cost session show 0f8c2b1e-5d7a-4c39-9a41-2f6b8e1d7c05 --by model --json"),
@@ -1332,7 +1389,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
              "Project of its own",
              ("claude-cost project list", "claude-cost project list --period month --sort sessions --sort cost:asc --json",
               "claude-cost project list --project app --project lib",
-              "claude-cost project list --started-since 7d"),
+              "claude-cost project list --started-since 7d --min-sessions 2 --max-share 50"),
              ("claude-cost project show .", "claude-cost project show ~/code/app --by session",
               "claude-cost project show app --since 30d --json"),
              "a Project: the name `project list` prints, its folder's path (absolute, ~ or ./), or the folder "
@@ -1353,6 +1410,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         add_started_since(p_list)
         add_root(p_list)
         add_sort(p_list, report, "default cost", "; sorting happens before --top")
+        _add_value_filters(p_list, report)
         add_no_by(p_list, noun, report, f"<{noun}>")
         p_show = add_cmd(group_sub, "show", f"one {noun.title()}: the fields of its `{noun} list` row. A known one "
                          "with nothing in the Period exits 0, prints no text (--json: zero figures) and says on "
@@ -1547,7 +1605,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             if noun in _WAS_BARE:
                 print(f"claude-cost: `claude-cost {noun}` needs a subcommand; {_WAS_BARE[noun]}", file=err)
             return 2
-    refusal = None if wants_help else _removed_order_line(parser, argv) or _shortened_flag(parser, argv)
+    refusal = None if wants_help else (_removed_order_line(parser, argv) or _shortened_flag(parser, argv)
+                                       or _unknown_limit(parser, argv))
     if refusal:
         print(refusal, file=err)
         return 2
@@ -1669,7 +1728,7 @@ def _dispatch(args, config, now_fn, env, out, err, run_server, open_browser, foc
         if getattr(args, f"{args.command}_action") == "show":
             return nouns.run_show(report, args.item, by=args.by, include_none=args.include_none, **common)
         return nouns.run_list(report, kinds=None, sort=args.sort, top=args.top,
-                              show_all=args.all, **common)
+                              show_all=args.all, limits=_limits(args), **common)
     if args.command == "extensions":
         selected = select_roots(config.roots, args.root, config_mod.home(env))
         if args.extensions_action == "show":
